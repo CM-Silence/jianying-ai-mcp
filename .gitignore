@@ -3,9 +3,7 @@
 .build/
 build/
 .jianying-mcp/
-runtime/*/node_modules/
-runtime/installed/
-runtime/python/
+/runtime/
 .pytest_cache/
 __pycache__/
 *.py[cod]
@@ -13,6 +11,7 @@ __pycache__/
 backups/
 vendor/
 scripts/
+!/skills/jianying-click-zoom/scripts/
 jianying_boundary_current.png
 screen_before_refresh.png
 .agents/
