@@ -1,5 +1,44 @@
 # 剪映 AI 编辑 MCP + Skill
 
+把**本页的 GitHub 地址**发给能在你的 Windows 电脑上运行终端的 AI，即可让它按下文安装 `jianying-ai` MCP 和 `jianying-ai-editor` Skill。给地址也可以附上一句话：「帮我安装这个仓库，并在当前客户端验证 MCP 和 Skill 都已加载。」使用开发分支时，发该分支的页面地址。
+
+## 给 AI 的安装指令
+
+用户把本仓库链接发给你来安装时，按以下顺序实际执行，完成后报告安装位置和验证结果。
+
+1. **定位宿主和仓库。** 在能访问本机剪映和素材的 Windows x64 环境中执行。识别用户正在使用的客户端及项目目录。复用已有的同仓库检出，或用 `git clone <仓库克隆地址>` 克隆到用户有写权限的长期目录。用户给的是分支、标签或提交页面时，检出该引用。保留检出目录，客户端会用其中的绝对路径启动 MCP。只有网页访问能力的会话需要切到可操作本机的客户端才能接入。
+2. **执行安装。** 在仓库根目录用 PowerShell 运行以下命令。首次安装需要联网下载运行时、浏览器、字体和离线转写模型。等脚本退出并确认成功，再读安装输出中的配置路径。默认输出目录为 `runtime/installed/`，若环境已设置 `JIANYING_RUNTIME_HOME`，使用安装器报告的实际路径。
+
+   ```powershell
+   & .\install.ps1
+   if ($LASTEXITCODE -ne 0) { throw "安装失败，退出码 $LASTEXITCODE" }
+   ```
+
+3. **注册 MCP。** 按下表，把安装器生成的 `jianying-ai` 条目合并到当前宿主实际读取的配置。保留 `command`、`args`、环境变量和配置支持的超时，保留已有其他服务器。重复安装时更新同名条目，避免重复注册。
+
+   | 宿主 | 来源和配置位置 |
+   | --- | --- |
+   | Codex 桌面端或 CLI | 从 `codex-mcp.toml` 合并 `[mcp_servers.jianying-ai]` 和 `[mcp_servers.jianying-ai.env]` 到用户的 `~/.codex/config.toml`，或 `$env:CODEX_HOME` 指定目录下的 `config.toml`。仅当前项目需要时，可用已受信任项目的 `.codex/config.toml`。用 `codex mcp get jianying-ai` 检查注册。 [Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) |
+   | VS Code | Copilot 宿主在 **Chat: Open Customizations → MCP Servers** 中添加 `mcp-stdio.json` 的 `mcpServers.jianying-ai` 条目。使用编辑器管理的 MCP 时，将 `vscode-mcp.json` 的 `servers.jianying-ai` 合并到 `.vscode/mcp.json` 或当前配置档的用户 `mcp.json`。 [VS Code MCP 配置](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) |
+   | OpenCode | 先用 `opencode --version` 确定主版本。1.x 从 `opencode.json` 合并 `mcp.jianying-ai`，2.x 从 `opencode-v2.json` 合并 `mcp.servers.jianying-ai`。配置写入当前 OpenCode 项目的 `opencode.json` 或实际使用的用户配置。 [OpenCode MCP 文档](https://opencode.ai/docs/mcp-servers/) |
+   | 其他支持本机 stdio 的宿主 | 按客户端格式导入 `mcp-stdio.json` 中的 `jianying-ai` 条目。 |
+
+4. **安装 Skill。** 将 [`skills/jianying-ai-editor/`](skills/jianying-ai-editor/) 整个目录复制到宿主的 Skill 发现目录，连同 `SKILL.md`、引用和其他附带文件一起保留。Codex 可放到 `~/.agents/skills/jianying-ai-editor/`，也可放到用户剪辑项目的 `.agents/skills/jianying-ai-editor/`。OpenCode 可用项目的 `.opencode/skills/jianying-ai-editor/`。VS Code 在 **Chat: Open Customizations → Skills** 查看当前宿主支持的位置。录屏点击变焦和卖家分镜是可选 Skill，按需以同样方式安装。 [Codex Skills](https://learn.chatgpt.com/docs/build-skills) · [OpenCode Skills](https://opencode.ai/docs/skills/) · [VS Code Agent Skills](https://code.visualstudio.com/docs/agent-customization/agent-skills)
+5. **分两步验收。** 先从仓库根目录通过本地 CLI 查找工具并调用能力查询。若安装时覆盖了默认位置，把 `$jy` 改成该 Python 环境的 `Scripts/jianying-ai-mcp.exe` 路径，并把 `$mcpConfig` 改成安装器输出的 `stdio_config` 路径。
+
+   ```powershell
+   $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
+   $mcpConfig = '.\runtime\installed\mcp-stdio.json'
+   & $jy tools get_jianying_capabilities --config $mcpConfig --timeout 30
+   & $jy call get_jianying_capabilities --config $mcpConfig --timeout 30
+   ```
+
+   再让当前宿主重新加载配置，必要时开启新会话。在宿主里调用 `get_jianying_capabilities`，并在 Skill 列表中找到 `jianying-ai-editor` 或显式调用它。CLI 调用成功只确认本机 stdio 服务可用。若宿主需要用户批准启动或重新打开会话，报告具体待办和已经验证的部分。最后回复用户 MCP 名称、Skill 名称和安装路径，并附上 `paths.draft_root` 与 `installation.local_asr.ready` 的探测结果。
+
+接入验收只需要能力查询，无需创建草稿、导出 MP4 或登录剪映。开始剪辑后，剪映桌面版、网页素材授权和后台导出引擎按任务需要检查。
+
+## 项目能力
+
 Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素材制作剪映专业版草稿。你可以用自然语言描述剪辑需求，让 Agent 盘点素材、按原片时码选段、编排字幕和音画，再把结果交给剪映继续编辑或导出。
 
 - **看素材、选镜头。** 批量读取媒体参数、对白和代表帧，查找重复口播，检索已索引的剪映库存镜头。
@@ -17,9 +56,7 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 口播发布前，Agent 会核对源片切点、字幕逐行入点和可见构图。规划回执的 `dialogue_cut_review` 列出首尾 cue、片外漏句和换录次的位置，`composition_review` 把连续同种构图合为一段。逐字稿和入轨原声有差异时先复听再导出，长字幕缺入点时按源时码补齐。
 
-Windows x64 在仓库根目录运行 `./install.ps1`。安装器准备 Python 3.12 环境、FFmpeg/ffprobe、Node/npm、OpenFilm、匹配的 Chromium、中文字体、离线 Whisper large-v3-turbo、URL 下载和在线配音用的客户端，以及独立的剪映桌面 CLI。首次安装需要联网。完成后，从 `runtime/installed/` 取对应条目加入客户端。通用 stdio 用 `mcp-stdio.json`，Codex 用 `codex-mcp.toml`，VS Code 编辑器用 `vscode-mcp.json`，OpenCode 1.x 和 2.x 分别用 `opencode.json` 与 `opencode-v2.json`。配置已包含本机实际路径。
-
-Whisper 默认权重存放在工具的 `runtime/installed/models/` 下。MCP 启动后直接从该目录读模型，转写可全程离线。`get_jianying_capabilities` 中的 `local_asr.ready` 和 `model_path` 显示本次启动找到的模型。
+Whisper 默认权重存放在工具的 `runtime/installed/models/` 下。MCP 启动后直接从该目录读模型，转写可全程离线。`get_jianying_capabilities` 返回的 `installation.local_asr` 包含 `ready` 和 `model_path`，可核对模型是否就绪及其位置。
 
 收到新需求时，用 `plan_video_script` 写带时码的视听脚本。对照带时码原话选择开场，发布版在 `spec.publication` 填标题、封面文案与证据镜号。实拍可直接收尾，栏目需要双页结尾时设 `require_summary=true`。按表达需要安排实景上下分屏，优先选用户上传的场景。上传素材缺镜时写 `stock.query`，依次查本地剪映索引和网页库存。需要登录就主动打开一次性授权页。选定镜头后用 `execute_video_script` 入轨。[脚本编写与样例](src/jianying_ai_mcp/workflow_guides/making-storyboard.md)
 
@@ -338,7 +375,7 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
 
 ## 安装入口和兼容环境
 
-Windows 使用文首的一键安装。已有 uv 的环境也可从仓库执行 `uv run --locked --python 3.12 jianying-ai-mcp setup`。命令返回生成的客户端配置路径。运行 `doctor` 或调用 `get_jianying_capabilities` 可查看本机媒体工具、语音模型、字体和浏览器状态。首次安装或补装都使用同一入口。
+Windows 使用文首的[安装指令](#给-ai-的安装指令)。已有 uv 的环境也可从仓库执行 `uv run --locked --python 3.12 jianying-ai-mcp setup`。命令返回生成的客户端配置路径。运行 `doctor` 或调用 `get_jianying_capabilities` 可查看本机媒体工具、语音模型、字体和浏览器状态。首次安装或补装都使用同一入口。
 
 Python 的主环境和桌面 CLI 分别使用自己的 uv 锁。Node 来自 Python wheel，OpenFilm 与 Playwright 使用包内 npm 锁。安装阶段下载对应的 Chromium、固定提交的 Whisper large-v3-turbo 权重及 Noto Sans/Serif SC 字体，校验字体 SHA-256，并实际启动浏览器、加载语音模型。生成的绝对路径配置可用于从其他工作目录启动的客户端。
 
