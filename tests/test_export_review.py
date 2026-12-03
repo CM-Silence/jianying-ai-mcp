@@ -33,7 +33,11 @@ class ExportReviewTests(unittest.TestCase):
         self.assertEqual(result["range"], {"start_ms": 1000, "end_ms": 3000})
         self.assertEqual(result["black_segments"], [])
         frame_times = [frame["time_ms"] for frame in result["frames"]]
-        self.assertEqual(frame_times, [1000, 1500, 2000, 2500])
+        self.assertEqual(frame_times[0], 1000)
+        self.assertTrue(2950 <= frame_times[-1] < 3000)
+        self.assertEqual(len(frame_times), 4)
+        for i in (1, 2):
+            self.assertAlmostEqual(frame_times[i], 1000 + i * (frame_times[-1] - 1000) / 3, delta=35)
         for sample in result["frames"]:
             frame = Path(sample["path"])
             self.assertTrue(frame.is_relative_to(self.settings.work_root / "export_reviews"))
@@ -64,6 +68,20 @@ class ExportReviewTests(unittest.TestCase):
         self.assertFalse(report["audio"]["has_audio"])
         self.assertIsNone(report["audio"]["integrated_lufs"])
         self.assertIsNone(report["audio"]["true_peak_dbtp"])
+
+    def test_188_second_export_includes_both_closing_pages_and_last_frame(self):
+        from PIL import Image
+        path = self.settings.work_root / "two-pages.mp4"
+        args = [str(self.settings.ffmpeg_exe), "-v", "error", "-nostdin"]
+        for color, length in [("black", 180), ("red", 4), ("blue", 4)]:
+            args.extend(["-f", "lavfi", "-i", f"color={color}:s=64x48:r=5:d={length}"])
+        subprocess.run([*args, "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "mpeg4", str(path)], check=True)
+        frames = review_export(self.settings, str(path), max_frames=12, focus_times=[182, 186])["frames"]
+        lookup = {s["time_ms"]: s["path"] for s in frames}
+        self.assertEqual((len(frames), min(lookup), max(lookup)), (12, 0, 187800))
+        for ms, channel in [(182000, 0), (186000, 2)]:
+            with Image.open(lookup[ms]) as image:
+                self.assertGreater(image.getpixel((30, 20))[channel], 240)
 
     def test_invalid_range_and_non_video_fail_before_output(self) -> None:
         video = ASSETS / "compat_test_video.mp4"

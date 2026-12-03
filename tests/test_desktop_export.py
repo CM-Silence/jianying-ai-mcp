@@ -1,3 +1,4 @@
+import json
 import runpy
 import sys
 import unittest
@@ -5,6 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+
+from pyJianYingDraft import FontType
 
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.desktop_export import _EXPORT_LOCK, export_desktop_mp4, export_or_handoff
@@ -76,6 +79,72 @@ class DesktopExportTests(unittest.TestCase):
         export_desktop_mp4(self.settings, self.draft_name, framerate=29.97)
         args = self.cli.call_args.args[1]
         self.assertEqual(args[args.index("--framerate") + 1], "29.97")
+
+    def test_configured_headless_engine_uses_snapshot_and_checks_result(self):
+        self.media["video_frames"] = 90
+        settings = replace(self.settings, headless_export_home=self.root / "headless")
+        content = self.draft / "draft_content.json"
+        content.write_text(json.dumps({"new_version": "110.0.0", "duration": 3000000,
+                                       "canvas_config": {"width": 1080, "height": 1920}}))
+        def render(exe, args, env, **kwargs):
+            copied = Path(args[1])
+            self.assertNotEqual(copied, content)
+            self.assertEqual(copied.read_bytes(), content.read_bytes())
+            self.assertEqual(args[args.index("--size") + 1], "1080x1920")
+            Path(args[args.index("-o") + 1]).write_bytes(b"new video")
+        status = {"ready": True, "home": str(settings.headless_export_home)}
+        with patch(f"{MODULE}.headless_export_status", return_value=status), patch(f"{MODULE}._capture", side_effect=render):
+            result = export_or_handoff(settings, self.draft_name, resolution="original")
+            self.assertEqual(result["adapter"], "windows_headless")
+            self.media["video_duration"] = 0.5
+            failed = export_or_handoff(settings, self.draft_name)
+            self.assertEqual(failed["status"], "manual_export_required")
+            self.assertIn("时长", failed["error"])
+        self.assertTrue(content.exists())
+        self.probe.assert_not_called()
+        self.cli.assert_not_called()
+
+    def test_headless_export_resolves_caption_fonts_only_in_snapshot(self):
+        self.media["video_frames"] = 90
+        settings = replace(self.settings, headless_export_home=self.root / "headless")
+        local = self.root / "Local"
+        cache = local / "JianyingPro" / "User Data" / "Cache" / "effect"
+        meta = FontType["优设标题黑"].value
+        font = cache / meta.resource_id / meta.md5 / "优设标题黑.ttf"
+        font.parent.mkdir(parents=True)
+        font.touch()
+        styles = [{"font": {"id": meta.resource_id, "path": "D:"}} for _ in range(2)]
+        content = self.draft / "draft_content.json"
+        source = json.dumps({
+            "new_version": "110.0.0", "duration": 3000000, "canvas_config": {"width": 1080, "height": 1920},
+            "materials": {"texts": [{"type": "subtitle", "content": json.dumps({"styles": styles})}]},
+        })
+        content.write_text(source, encoding="utf-8")
+
+        def render(exe, args, env, **kwargs):
+            draft = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+            material = json.loads(draft["materials"]["texts"][0]["content"])
+            self.assertEqual([run["font"]["path"] for run in material["styles"]], [font.as_posix()] * 2)
+            Path(args[args.index("-o") + 1]).write_bytes(b"new video")
+
+        status = {"ready": True, "home": str(settings.headless_export_home)}
+        with (patch.dict("os.environ", {"LOCALAPPDATA": str(local)}),
+              patch(f"{MODULE}.Path.home", return_value=self.root / "user"),
+              patch(f"{MODULE}.headless_export_status", return_value=status),
+              patch(f"{MODULE}._capture", side_effect=render) as capture):
+            self.assertTrue(export_desktop_mp4(settings, self.draft_name, resolution="original")["success"])
+            font.unlink()
+            result = export_or_handoff(settings, self.draft_name, resolution="original")
+            self.assertEqual(result["status"], "manual_export_required")
+            self.assertIn("后台导出缺少本机字库：优设标题黑", result["error"])
+            capture.assert_called_once()
+        self.assertEqual(content.read_text(encoding="utf-8"), source)
+
+    def test_incomplete_headless_setup_never_opens_desktop(self):
+        result = export_or_handoff(replace(self.settings, headless_export_home=self.root), self.draft_name)
+        self.assertEqual(result["status"], "manual_export_required")
+        self.assertIn("后台导出组件", result["error"])
+        self.cli.assert_not_called()
 
     def test_rejects_wrong_reported_path_even_when_job_file_exists(self):
         unrelated = self.root / "unrelated.mp4"
@@ -150,6 +219,12 @@ class DesktopExportTests(unittest.TestCase):
         self.assertEqual(result["desktop_version_baseline"], "11.4.2.14459")
         self.assertFalse(result["desktop_version_baseline_matched"])
         self.assertIn("11.8.0.14778", result["version_notice"])
+
+    def test_ready_adapter_does_not_warn_about_a_different_baseline(self):
+        self.probe.return_value.update(installed_version="11.8.0.14778", desktop_version_baseline="11.4.2.14459")
+        result = export_desktop_mp4(self.settings, self.draft_name)
+        self.assertTrue(result["success"])
+        self.assertNotIn("version_notice", result)
 
     def test_version_override_requires_detected_app_and_aligned_existing_root(self):
         for installed_version, prerequisites_ok in ((None, False), (None, True), ("11.8.0.14778", False)):

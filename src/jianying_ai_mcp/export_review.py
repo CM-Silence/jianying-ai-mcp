@@ -97,6 +97,7 @@ def review_export(
     start: str | float | int | None = None,
     end: str | float | int | None = None,
     max_frames: int = 12,
+    focus_times: list[float] | None = None,
     target_loudness: float | None = None,
 ) -> dict[str, Any]:
     """Measure a local finished video's picture and audio, without changing the file."""
@@ -115,6 +116,9 @@ def review_export(
     if not (math.isfinite(from_s) and math.isfinite(to_s) and 0 <= from_s < to_s <= duration):
         raise ExportReviewError("检查范围须位于视频内，且结束时间晚于起始时间")
     length = to_s - from_s
+    focus_times = focus_times or []
+    if any(type(t) not in (int, float) or not from_s <= t < to_s for t in focus_times):
+        raise ExportReviewError("focus_times 须为检查区间内的成片秒数")
     if length > MAX_REVIEW_SECONDS:
         raise ExportReviewError(f"单次最多检查 {MAX_REVIEW_SECONDS} 秒。请给出较短的 start 和 end。")
 
@@ -130,17 +134,8 @@ def review_export(
     root.mkdir(parents=True, exist_ok=True)
     review_dir = Path(tempfile.mkdtemp(prefix="review-", dir=root))
     try:
-        filters = BLACK_FILTER
-        output = ["-f", "null", "-"]
-        if max_frames:
-            interval = length / max_frames
-            filters += (
-                f",select='lt(selected_n,{max_frames})*(isnan(prev_selected_t)+gte(t-prev_selected_t,{interval:.9f}))'"
-                ",scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,showinfo=checksum=0"
-            )
-            output = ["-fps_mode", "vfr", "-q:v", "3", "-f", "image2", str(review_dir / "frame-%03d.jpg")]
-        graph = f"[0:V:0]split[image][green];[green]{GREEN_GRID},nullsink;[image]{filters}[review]"
-        log = _run_ffmpeg(command, ["-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[review]", *output], "检测画面")
+        graph = f"[0:V:0]split[image][green];[green]{GREEN_GRID},nullsink;[image]{BLACK_FILTER}[review]"
+        log = _run_ffmpeg(command, ["-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[review]", "-f", "null", "-"], "检测画面")
         green_segments, green_detection = _green_report(log, from_s, to_s, info.get("frame_rate"))
         if not green_detection["frames_checked"] and from_s < (info.get("video_duration") or duration) - 1 / (info.get("frame_rate") or 1):
             raise ExportReviewError("未能读取区间内的逐帧颜色检测结果")
@@ -148,8 +143,29 @@ def review_export(
         def absolute_ms(timestamp: str) -> int:
             return round((from_s + min(length, max(0.0, float(timestamp)))) * 1000)
 
+        times = [float(t) for _, t in GREEN_FRAME.findall(log)]
+        frame_log = ""
+        if times and max_frames:
+            indices = {0, len(times)-1} if max_frames >= 2 else {0}
+            def nearest(target):
+                return min(range(len(times)), key=lambda i: abs(times[i] - target))
+            indices.update(nearest(t - from_s) for t in focus_times)
+            if len(indices) > max_frames:
+                raise ExportReviewError("max_frames 不足以覆盖首尾和指定的片尾页，请增加抽帧数")
+            slots = min(max_frames, len(times)) - len(indices)
+            for step in range(1, slots + 1):
+                indices.add(nearest(times[0] + (times[-1] - times[0]) * step / (slots + 1)))
+            while len(indices) < min(max_frames, len(times)):
+                a, b = max(zip(sorted(indices), sorted(indices)[1:]), key=lambda pair: pair[1] - pair[0])
+                indices.add((a + b) // 2)
+            select = "+".join(f"eq(n,{i})" for i in sorted(indices))
+            filters = f"select='{select}',scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,showinfo=checksum=0"
+            frame_log = _run_ffmpeg(command, ["-map", "0:V:0", "-vf", filters, "-fps_mode", "vfr", "-q:v", "3",
+                                             "-f", "image2", str(review_dir / "frame-%03d.jpg")], "抽取审片帧")
+        elif focus_times:
+            raise ExportReviewError("指定的目检时刻缺少可输出的画面或帧预算")
         frame_files = sorted(review_dir.glob("frame-*.jpg"))
-        frame_times = FRAME_PATTERN.findall(log)
+        frame_times = FRAME_PATTERN.findall(frame_log)
         if len(frame_files) != len(frame_times):
             raise ExportReviewError("预览帧数量与报告的时间戳不一致")
         frames = [{"time_ms": absolute_ms(t), "path": str(p)} for t, p in zip(frame_times, frame_files)]
