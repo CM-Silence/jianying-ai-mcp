@@ -11,6 +11,7 @@ from typing import Any
 from .asset_batch import collect_local_media
 from .config import Settings
 from .media_info import parse_media_info
+from .production_graphics import create_output_folder
 
 
 def run_ffmpeg(settings: Settings, args: list[str], *, timeout: int = 1800) -> None:
@@ -20,6 +21,27 @@ def run_ffmpeg(settings: Settings, args: list[str], *, timeout: int = 1800) -> N
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"FFmpeg 处理失败: {result.stderr.strip()[-1200:]}")
+
+
+def loop_scene_video(settings: Settings, source: Path, start: float, frames: int, fps: int) -> Path:
+    """Repeat the selected secondary footage from its authored in-point, with no source audio."""
+    folder = create_output_folder(settings, "scene_loops")
+    output = folder / "scene.mp4"
+    with TemporaryDirectory(dir=folder) as scratch:
+        part = Path(scratch) / "range.mp4"
+        if start:
+            run_ffmpeg(settings, ["-protocol_whitelist", "file", "-ss", f"{start:.6f}", "-i", str(source),
+                                  "-map", "0:V:0", "-an", "-vf", _visual_filter(None, None, "cover", fps, video=True),
+                                  "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p", str(part)])
+        else:
+            part = source
+        temporary = Path(scratch) / "scene.mp4"
+        run_ffmpeg(settings, ["-protocol_whitelist", "file", "-stream_loop", "-1", "-i", str(part),
+                              "-map", "0:V:0", "-an", "-vf", _visual_filter(None, None, "cover", fps, video=True),
+                              "-frames:v", str(frames), "-c:v", "libx264", "-preset", "fast", "-crf", "17",
+                              "-pix_fmt", "yuv420p", str(temporary)])
+        temporary.replace(output)
+    return output
 
 
 def _visual_filter(width: int | None, height: int | None, fit: str, fps: int | None, *, video: bool) -> str:

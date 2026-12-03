@@ -5,6 +5,7 @@ import math
 import shutil
 import subprocess
 from collections import Counter
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from fractions import Fraction
@@ -17,13 +18,19 @@ import pyJianYingDraft as draft
 from .config import Settings
 from .caption_faces import protect_captions
 from .draft_ops import _safe_name
-from .episode_broll import broll_preview, broll_tracks, plan_broll
+from .episode_broll import broll_preview, broll_tracks, plan_broll, speaker_panel_windows
 from .editing_modules.callouts import get_callout_defaults
 from .editing_modules.captions import CaptionTheme, get_caption_theme
+from .editing_modules.captions.contrast import with_caption_contrast
 from .editing_modules.captions.highlights import COLOR as HIGHLIGHT_COLOR, highlight_ranges
 from .jianying_audio_assets import resolve_jianying_audio
+from .jianying_stock import register_stock_scene, stock_origin, stock_roots, web_stock_record
 from .media_info import parse_media_info
-from .picture_pacing import check_picture_pacing
+from .media_prepare import run_ffmpeg
+from .overlay_media import alpha_decoder
+from .picture_pacing import PORTRAIT_SCENE_LAYOUTS, PortraitPacing, PortraitShot, check_layout_spacing, check_picture_pacing
+from .editing_modules.layouts.rounded_face_box import ID as ROUNDED_FACE_BOX
+from .portrait_focus import NoPortraitDetected, portrait_layers, portrait_options
 from .production_graphics import (
     ProductionError,
     absolute_file,
@@ -36,10 +43,19 @@ from .production_layouts import (
     DEFAULT_LAYOUT_ID,
     InterviewLayout,
     draw_layout_background,
+    face_panel_crop,
+    fit_scene_split,
+    overlap_panel,
     prepare_layout_panel,
+    render_split_return,
     read_interview_layout,
+    split_return_windows,
 )
-from .production_styles import EDITORIAL_COLOR, SELLER_HIGHLIGHT, ProductionStyle, StylePreset, get_production_style
+from .production_styles import (
+    DEFAULT_CAPTION_FONT, EDITORIAL_COLOR, SELLER_HIGHLIGHT, ProductionStyle, StylePreset, get_production_style,
+)
+from .scene_timing import fit_source_duration, read_scene_speed
+from .stock_scene import stock_scene_crop
 from .video_observer import parse_subtitle_file
 
 
@@ -133,13 +149,18 @@ def _target(clock: _Clock, first: int, last: int) -> dict[str, int]:
 
 def _segment(
     clock: _Clock, item: dict[str, Any], material: _Material, first: int, last: int, label: str, *,
-    default_volume: float, natural_duration: bool = False,
+    default_volume: float, natural_duration: bool = False, scene_fit: bool = False,
 ) -> dict[str, Any]:
     source_first = _frame(item.get("source_start_frame", 0), f"{label}.source_start_frame")
     span = _target(clock, first, last)
     start_us = clock.us(source_first)
     available = material.duration - start_us
     source_frames = item.get("source_frames")
+    speed = read_scene_speed(item.get("speed"), f"{label}.speed") if scene_fit else None
+    if speed is not None and source_frames is not None:
+        raise ProductionError(f"{label} 的 speed 与 source_frames 须择一")
+    if material.is_photo and speed not in (None, 1):
+        raise ProductionError(f"{label} 静态图通过镜头时长调整停留")
     if material.is_photo and (source_first or source_frames is not None):
         raise ProductionError(f"{label} 静态图片不接受 source_start_frame 或 source_frames")
     if natural_duration:
@@ -147,6 +168,13 @@ def _segment(
     requested = span["duration"] if source_frames is None else (
         clock.us(source_first + _frame(source_frames, f"{label}.source_frames", minimum=1)) - start_us
     )
+    if scene_fit and not material.is_photo and source_frames is None:
+        fitted = fit_source_duration(requested, available, speed)
+        if fitted is None and (speed is not None or available + 1_000 < requested):
+            raise ProductionError(f"{label} 源区间超出素材时长（剩余 {max(0, available) / US_PER_SECOND:.3f} 秒）。"
+                                  "请调整 speed、缩短分屏区间或换镜。适合重复的场景可以设 layout.with.media.loop=true。")
+        if fitted is not None:
+            requested = fitted
     # MediaInfo duration can round file boundaries to milliseconds. Keep the timeline
     # boundary intact and trim this sub-millisecond rounding error from the source.
     if available <= 0 or requested > available + 1_000:
@@ -193,7 +221,8 @@ def _video_overlays(
         else:
             material = materials.open(item, prefix)
             entry = _segment(clock, item, material, start, stop, prefix, default_volume=0)
-            entry.update({key: item[key] for key in ("clip", "mix_mode", "keyframes", "animations", "filter", "effects", "chroma") if key in item})
+            entry.update({key: item[key] for key in ("clip", "mix_mode", "keyframes", "animations", "filter", "effects", "chroma",
+                                                    "panel_rect", "_point_overlay", "_overlay_alpha") if key in item})
             video.append(entry)
 
 
@@ -415,8 +444,8 @@ def _audio_job(settings: Settings, folder: Path, output: Path, args: list[str], 
 
 
 def _music_parameters(item: dict[str, Any]) -> tuple[float, float, bool]:
-    volume = _volume(item.get("volume"), "bgm.volume", 0.24)
-    duck = _volume(item.get("duck_volume"), "bgm.duck_volume", volume * 0.40)
+    volume = _volume(item.get("volume"), "bgm.volume", 0.32)
+    duck = _volume(item.get("duck_volume"), "bgm.duck_volume", volume * 0.72)
     if duck > volume:
         raise ProductionError("bgm.duck_volume 须小于或等于 bgm.volume")
     loop = item.get("loop", True)
@@ -545,10 +574,13 @@ def _background_preview(
 def _transition_plan(
     clock: _Clock, shots: list[dict[str, Any]], visual_data: list[tuple[dict[str, Any], _Material]],
     shot_ranges: list[dict[str, Any]], chapters: list[dict[str, Any]], profile: ProductionStyle | None,
+    skip: set[int],
 ) -> dict[int, dict[str, Any]]:
     chapter_indexes = {chapter["shot_index"] for chapter in chapters}
     plan = {}
     for index, shot in enumerate(shots):
+        if shot_ranges[index]["end_frame"] in skip:
+            continue
         previous, _ = visual_data[index]
         choice = shot.get("portable_transition")
         next_is_chapter = profile is not None and not profile.reference_dialogue and index + 2 in chapter_indexes
@@ -582,16 +614,44 @@ def _transition_plan(
     return plan
 
 
-def _openfilm_manifest(manifest: dict[str, Any], transitions: dict[int, dict[str, Any]]) -> dict[str, Any]:
+def _openfilm_manifest(settings: Settings, folder: Path, manifest: dict[str, Any], transitions: dict[int, dict[str, Any]],
+                       kinds: dict[str, bool]) -> dict[str, Any]:
     tracks = []
     for track in manifest["tracks"]:
         segments = []
         for segment_index, clip in enumerate(track["segments"]):
             removed = {"transition"} if track["name"] == "主画面" and segment_index in transitions else set()
+            if clip.get("_story_push"):
+                # OpenFilm's video element has no native transform track. Bake
+                # this one preview clip; the editable draft retains its keys.
+                stage = manifest["draft"]
+                w, h, fps = stage["width"], stage["height"], stage["fps"]
+                scales = [k["value"] for k in clip["keyframes"] if k["property"] == "scale_x"]
+                frames = max(2, round(clip["duration"] * fps / 1e6))
+                zoom = f"{scales[0]}+({scales[-1]}-{scales[0]})*on/{frames-1}"
+                vf = (f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+                      f"setsar=1,zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=1:s={w}x{h}:fps={fps}")
+                output = str(folder / f"preview-push-{segment_index}.mp4")
+                run_ffmpeg(settings, ["-ss", f"{clip['source_start']/1e6:.6f}", "-i", clip["source"], "-an",
+                                      "-vf", vf, "-frames:v", str(frames), "-pix_fmt", "yuv420p", output])
+                kinds[output] = False
+                clip = {**clip, "source": output, "source_start": 0}
+                removed.update(("_story_push", "keyframes", "clip"))
+            if clip.get("_overlay_alpha") and not kinds[clip["source"]]:
+                source = clip["source"]
+                info = parse_media_info(settings, source)["media_info"]
+                output = str(folder / f"preview-alpha-{len(tracks)}-{segment_index}.webm")
+                length = clip["source_duration"]
+                run_ffmpeg(settings, ["-protocol_whitelist", "file", "-ss", f"{clip['source_start'] / 1e6:.6f}",
+                                      *alpha_decoder(info), "-i", source, "-t", f"{length / 1e6:.6f}", "-an",
+                                      "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0:color=black@0", "-pix_fmt", "yuva420p",
+                                      "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "24", "-auto-alt-ref", "0", output])
+                kinds[output] = False
+                clip = {**clip, "source": output, "source_start": 0}
             if track["type"] == "text":
-                # OpenFilm draws text as a page: keyframes and native resources do not apply,
-                # and the portable entrance replaces the native animation.
-                removed.add("keyframes")
+                # Only generated caption transforms have a portable keyframe mapping.
+                if not clip.get("portable_caption_transform"):
+                    removed.add("keyframes")
                 if "portable_serif" in clip:
                     removed.add("font")
                 if clip.get("portable_animation") or clip.get("portable_exit_animation"):
@@ -624,9 +684,12 @@ def compile_video_timeline(
     caption_decoration: dict[str, Any] | None = None,
     portable_caption_animation: str | dict[str, Any] | None = None,
     caption_theme: CaptionTheme | None = None,
-    caption_items: list[dict[str, Any]] | None = None,
+    caption_items: list[dict[str, Any]] | Callable[[list[tuple]], list[dict[str, Any]]] | None = None,
     broll: list[dict[str, Any]] | None = None,
     min_scene_seconds: float | None = None,
+    split_return_transition: bool = True,
+    enforce_layout_spacing: bool = False,
+    portrait_skip_reason: str | None = None,
 ) -> dict[str, Any]:
     """Compile one frame-indexed timeline into a directly buildable editable draft manifest."""
     name = _safe_name(name, "草稿名称")
@@ -644,14 +707,18 @@ def compile_video_timeline(
     theme = get_caption_theme(caption_theme)
     profile = get_production_style(style_preset)
     highlight_color = SELLER_HIGHLIGHT if profile and profile.reference_dialogue else HIGHLIGHT_COLOR
-    decoration = {"font": profile.font, **profile.caption_decoration} if profile else {}
+    decoration = {"font": profile.font, **profile.caption_decoration} if profile else {"font": DEFAULT_CAPTION_FONT}
     if theme:
         if not theme.inherit_background:
             decoration.pop("background", None)
         decoration.update(deepcopy(theme.decoration))
     if caption_decoration is not None:
-        decoration.update(_object(caption_decoration, "字幕装饰"))
-    portable_decoration = {key: decoration[key] for key in ("border", "background", "shadow") if key in decoration}
+        overrides = _object(caption_decoration, "字幕装饰")
+        if overrides.get("shadow") and "border" not in overrides:
+            decoration["border"] = False
+        decoration.update(overrides)
+    caption_appearance = with_caption_contrast(decoration)
+    portable_decoration = {key: caption_appearance[key] for key in ("border", "background", "shadow") if key in caption_appearance}
     if ((theme and not theme.inherit_background) or (profile and profile.reference_dialogue)) and portable_decoration.get("background") is None:
         portable_decoration["background"] = False
     if profile and profile.serif:
@@ -668,7 +735,7 @@ def compile_video_timeline(
     if font and ("台北" in font or "_TC" in font or font.endswith("TC")):
         warnings.append(
             f"字幕字体 {font} 是繁体（台湾）规范字形，逗号句号位于字格中央，简体字幕会显得标点偏高；"
-            "建议改用 HarmonyOS_Sans_SC_Bold 等简体字体。"
+            f"建议改用 {DEFAULT_CAPTION_FONT}。"
         )
     current = 0
     video, text, visual_data, shot_ranges = [], [], [], []
@@ -684,21 +751,22 @@ def compile_video_timeline(
         end = current + _frame(shot.get("frames"), f"{label}.frames", minimum=1)
         material = materials.open(shot, label)
         segment = _segment(clock, shot, material, current, end, label, default_volume=1)
-        segment.update({key: shot[key] for key in ("transition", "clip", "keyframes", "animations", "filter", "effects") if key in shot})
+        segment.update({key: shot[key] for key in ("transition", "clip", "keyframes", "animations", "filter", "effects",
+                                                 "_caption_talk", "_story_push") if key in shot})
         if "layout" in shot:
             layout = read_interview_layout(shot["layout"], width, height, label)
             if layout is not None:
                 if segment.get("clip") and set(_object(segment["clip"], f"{label}.clip")) - {"alpha"}:
                     raise ProductionError(f"{label} 分屏可通过 focus 裁切，clip 仅适用 alpha")
                 top_material = materials.open(layout.top_source, f"{label}.layout.top")
-                top = _segment(clock, layout.top_source, top_material, current, end, f"{label}.layout.top", default_volume=0)
+                if layout.kind == ROUNDED_FACE_BOX:
+                    if material.is_photo or top_material.is_photo:
+                        raise ProductionError(f"{label} 的圆角人脸框需要讲者视频和上方场景动画或视频")
+                    if portrait_options(shot.get("portrait_focus")):
+                        raise ProductionError(f"{label} 的圆角人脸框与白边人物请分开安排")
+                top = _segment(clock, layout.top_source, top_material, current, end, f"{label}.layout.top", default_volume=0,
+                               scene_fit=True)
                 layouts[index - 1] = layout, top, top_material
-                crop = _panel_crop(settings, top_material, layout)
-                if crop is not None:
-                    warnings.append(
-                        f"{label} 的副画面会被裁掉约 {crop:.0%}（素材与栏位宽高比差异大）。"
-                        "动效卡请按栏位尺寸渲染，或设 layout.top.fit=\"contain\"。"
-                    )
             layout_counts[layout.kind if layout else DEFAULT_LAYOUT_ID] += 1
         if "overlays" in shot:
             _video_overlays(clock, shot["overlays"], current, end, label, materials, video, text, callout_roles)
@@ -716,19 +784,57 @@ def compile_video_timeline(
         shot_ranges.append({"index": index, "source": str(material.path), "start_frame": current, "end_frame": end})
         current = end
     duration = clock.us(current)
-    placements = plan_broll(settings, broll, fps=fps, total_frames=current, width=width, height=height)
+    seen_stock_scenes = set()
+    panel_crops = {}
+    resolved_splits = {}
+    if layouts:
+        roots = stock_roots(settings)
+        for index, (layout, top, material) in layouts.items():
+            original_scene = Path(shots[index].get("_scene_original") or material.path)
+            stock_scene = stock_origin(roots, original_scene)
+            if stock_scene:
+                register_stock_scene(original_scene, web_stock_record(settings, original_scene), seen_stock_scenes, f"镜头 {index + 1}")
+            automatic = layout.kind == "stacked" and shots[index]["layout"].get("top_fraction", "auto") == "auto"
+            size = None
+            if not material.is_photo and (stock_scene or automatic):
+                info = parse_media_info(settings, top["source"])["media_info"]
+                source_crop = stock_scene_crop(settings, top, info) if stock_scene else None
+                if source_crop:
+                    panel_crops[index] = source_crop
+                size = source_crop[2:] if source_crop else (info["display_width"], info["display_height"])
+                layout = fit_scene_split(layout, size, width, height, automatic=automatic)
+                layouts[index] = layout, top, material
+                if layout.kind == "stacked":
+                    resolved_splits[index] = {"resolved_split": layout.top[3] / height,
+                                              "panel": list(layout.secondary_rect[2:])}
+            if top["source_duration"] != top["duration"]:
+                resolved_splits.setdefault(index, {}).update(
+                    scene_speed=top["source_duration"] / top["duration"],
+                    scene_source_range_us={"start": top["source_start"], "duration": top["source_duration"]},
+                )
+            crop = _panel_crop(settings, material, layout, size=size)
+            if crop is not None:
+                warnings.append(f"镜头 {index + 1} 的副画面会被裁掉约 {crop:.0%}。请预览主体与裁切重心，或改用更合适的素材。")
+    placements = plan_broll(settings, broll, fps=fps, total_frames=current, width=width, height=height,
+                            seen_stock_scenes=seen_stock_scenes)
+    if callable(caption_items):
+        windows = speaker_panel_windows(placements, fps=fps, width=width, height=height)
+        windows.extend((shot_ranges[i]["start_frame"], shot_ranges[i]["end_frame"], panel.main_rect)
+                       for i, (panel, _, _) in layouts.items() if panel.kind not in ("scene_window", ROUNDED_FACE_BOX))
+        caption_items = caption_items(windows)
     if any("native_size" in row for row in placements) and (preview_frames or openfilm_project):
         warnings.append("原生官方素材需在剪映中预览和导出，本次生成可编辑草稿清单。")
         preview_frames, openfilm_project = 0, False
-    check_picture_pacing([{**shot, "_still_image": material.is_photo}
-                          for shot, (_, material) in zip(shots, visual_data)],
-                         placements, fps, style_preset, min_scene_seconds)
-    portable_transitions = _transition_plan(clock, shots, visual_data, shot_ranges, chapters, profile)
+    returns = split_return_windows(shots, shot_ranges, layouts, placements, fps) if split_return_transition else []
+    portable_transitions = _transition_plan(clock, shots, visual_data, shot_ranges, chapters, profile,
+                                            {cut for _, cut, _ in returns})
 
     cues, highlights = [], {}
     for raw_cue in _array([] if captions is None else captions, "captions"):
         cue = _object(raw_cue, "字幕")
         row = _caption(clock, cue, current, "字幕")
+        if cue.get("_speech_only") is True:
+            continue
         cues.append(row)
         selected = highlight_ranges(cue.get("highlights", []), row[2])
         if selected:
@@ -745,29 +851,97 @@ def compile_video_timeline(
 
     folder = create_output_folder(settings, "timelines")
     try:
+        portraits = {}
+        portrait_shots = []
+        for index, shot in enumerate(shots):
+            clip, material = visual_data[index]
+            request = shot.get("portrait_focus")
+            if portrait_options(request) and material.is_photo:
+                raise ProductionError(f"镜头 {index + 1} 的 portrait_focus 需要人物实拍视频")
+            panel = layouts.get(index)
+            has_scene = (panel is not None and panel[0].kind in PORTRAIT_SCENE_LAYOUTS
+                         and not panel[2].is_photo and not shot.get("_graphic_panel")
+                         and panel[2].path.suffix.lower() != ".gif")
+            span = shot_ranges[index]
+            portrait_shots.append(PortraitShot(index + 1, span["start_frame"], span["end_frame"], has_scene,
+                                                request, shot.get("_auto_portrait", False) and not material.is_photo
+                                                and not (panel and panel[0].kind == ROUNDED_FACE_BOX)))
+        portrait_pacing = PortraitPacing(fps, placements, resolved=True)
+        selected, skipped_portraits, portrait_review = portrait_pacing.select(portrait_shots, portrait_skip_reason)
+        scene_inserts = [row for row in placements if "inset_rect" not in row]
+        composition_review = check_picture_pacing([{**shot, "_still_image": material.is_photo}
+                                                   for shot, (_, material) in zip(shots, visual_data)],
+                                                  scene_inserts, fps, style_preset, min_scene_seconds,
+                                                  enforce_layout_spacing=enforce_layout_spacing, portrait_beats=selected)
+        automatic = portrait_review["status"] == "automatic"
+        temporal_reviews = []
+        for number, request in selected.items():
+            index = number - 1
+            try:
+                background, portraits[index] = portrait_layers(settings, visual_data[index][0], width, height, fps,
+                                                               portrait_options(request))
+            except NoPortraitDetected as exc:
+                if not automatic:
+                    raise
+                skipped_portraits.append({"beat": number, "reason": str(exc)})
+                portrait_review = {"status": "no_subject", "reason": str(exc)}
+                continue
+            temporal_reviews.append({"beat": number, **portraits[index].pop("_temporal_review")})
+            visual_data[index] = background, materials.open(background, "虚化实拍背景")
+        if enforce_layout_spacing and len(portraits) != len(selected):
+            composition_review = check_layout_spacing(shots, scene_inserts, fps, {i + 1 for i in portraits})
+        if automatic and portraits:
+            portrait_review = {"status": "automatic", "beats": [i + 1 for i in portraits]}
+        for i, shot in enumerate(shots):
+            if shot.get("beauty"):
+                portraits.get(i, visual_data[i][0])["beauty"] = shot["beauty"]
         inserts = broll_tracks(settings, folder, placements, [(clip, mat.is_photo) for clip, mat in visual_data],
-                               width=width, height=height, fps=fps)
-        background_segments, top_segments = [], []
+                               width=width, height=height, fps=fps, portrait_shots=portraits.keys())
+        background_segments, top_segments, stock_preprocessing = [], [], []
         for index, (layout, top, top_material) in layouts.items():
             lower, lower_material = visual_data[index]
-            matte = folder / f"panel-{index + 1:03d}-background.png"
-            draw_layout_background(matte, layout, width, height)
-            background_segments.append({
-                "source": str(matte), "start": lower["start"], "duration": lower["duration"],
-                "source_start": 0, "source_duration": lower["duration"], "volume": 0,
-            })
+            radius = layout.bottom_radius
+            face_crop = face_panel_crop(lower, layout.bottom) if radius and "bottom_focus" not in shots[index]["layout"] else None
+            if radius:
+                resolved_splits.setdefault(index, {}).update(
+                    speaker_box=list(layout.bottom), background_image=layout.background_image,
+                    face_crop=list(face_crop) if face_crop else None,
+                    face_framing=("detected" if face_crop else "manual" if "bottom_focus" in shots[index]["layout"] else "default"),
+                )
+                if resolved_splits[index]["face_framing"] == "default":
+                    warnings.append(f"镜头 {index + 1} 的圆角框未检测到人脸。请检查取景，必要时填写 layout.focus。")
+            if index not in portraits and layout.kind != "scene_window":
+                matte = folder / f"panel-{index + 1:03d}-background.png"
+                draw_layout_background(matte, layout, width, height)
+                background_segments.append({
+                    "source": str(matte), "start": lower["start"], "duration": lower["duration"],
+                    "source_start": 0, "source_duration": lower["duration"], "volume": 0,
+                })
             for panel_name, clip, material, rect, focus, fit in (
                 ("top", top, top_material, layout.secondary_rect, layout.top_focus, layout.top_fit),
                 ("bottom", lower, lower_material, layout.main_rect, layout.bottom_focus, "cover"),
             ):
+                if panel_name == "bottom" and index in portraits:
+                    continue
+                rect, edge = overlap_panel(layout, rect)
+                source_crop = panel_crops.get(index) if panel_name == "top" else face_crop
                 panel = prepare_layout_panel(
                     settings, folder, clip, material.is_photo, rect, focus,
                     name=f"panel-{index + 1:03d}-{panel_name}", width=width, height=height, fps=fps,
-                    fit=fit, background=layout.background,
+                    fit=fit, background=layout.background, edge=edge if panel_name == "top" else None,
+                    source_crop=source_crop,
+                    corner_radius=radius if panel_name == "bottom" else 0,
                 )
+                if panel_name == "top" and source_crop:
+                    stock_preprocessing.append({"beat": index + 1, "track": "分屏上方画面", "source": clip["source"],
+                                                "source_start_us": clip["source_start"], "target_start_us": clip["start"],
+                                                "track_media_path": panel["source"],
+                                                "source_crop": list(source_crop)})
                 if panel_name == "top":
                     top_segments.append(panel)
                 else:
+                    if radius:
+                        panel["_caption_outside_panel"] = True
                     visual_data[index] = panel, materials.open(panel, f"分屏 {index + 1} 下半画面")
         tracks = []
         if background_segments:
@@ -775,16 +949,64 @@ def compile_video_timeline(
         tracks.append({"type": "video", "name": "主画面", "segments": [clip for clip, _ in visual_data]})
         if top_segments:
             tracks.append({"type": "video", "name": "分屏上方画面", "segments": top_segments})
-        tracks.extend(_lanes("video", "叠加素材", video))
+        points = [clip for clip in video if clip.get("_point_overlay")]
+        tracks.extend(_lanes("video", "叠加素材", [clip for clip in video if not clip.get("_point_overlay")]))
         tracks.extend(inserts)
+        if portraits:
+            tracks.append({"type": "video", "name": "白边人物", "segments": list(portraits.values())})
+        tracks.extend(_lanes("video", "论点动画", points))
+        return_clips, return_media = [], {}
+        for first, _, last in returns:
+            frames = last - first
+            if frames not in return_media:
+                return_media[frames] = str(render_split_return(settings, folder, width, height, fps, frames))
+            span = _target(clock, first, last)
+            return_clips.append({**span, "source": return_media[frames], "source_start": 0,
+                                 "source_duration": span["duration"], "volume": 0, "_overlay_alpha": True,
+                                 "panel_rect": [0, 0, width, height]})
+        tracks.extend(_lanes("video", "回全屏转场", return_clips))
         tracks.extend(_lanes("text", "图文", text))
         caption_safety = None
         if caption_items:
-            caption_items = deepcopy(caption_items)
+            # Independently timed lines also inherit the default font and explicit overrides.
+            line_overrides = {key: decoration[key] for key in ("font", "border", "shadow")
+                              if key in (caption_decoration or {}) or (theme and key in theme.decoration)
+                              or (key == "border" and decoration.get("border") is False)}
+            caption_items = [with_caption_contrast({"font": decoration["font"], **item, **line_overrides})
+                             for item in deepcopy(caption_items)]
+            original_captions = deepcopy(caption_items) if points else None
             caption_safety = protect_captions(caption_items, tracks, width, height)
+            if original_captions is not None:
+                blocked = [issue for issue in caption_safety["review"] if issue["code"] == "no_safe_space"]
+                removed = set()
+                omitted_beats = []
+                omitted_ranges = []
+                for shot in shot_ranges:
+                    first, last = clock.us(shot["start_frame"]), clock.us(shot["end_frame"])
+                    if not any(issue["start_us"] < last and first < issue["end_us"] for issue in blocked):
+                        continue
+                    overlays = [clip for clip in points if first <= clip["start"] < last]
+                    if overlays:
+                        removed.update(id(clip) for clip in overlays)
+                        omitted_beats.append(shot["index"])
+                        omitted_ranges.append((first, last))
+                if removed:
+                    for track in tracks:
+                        track["segments"] = [clip for clip in track["segments"] if id(clip) not in removed]
+                    tracks[:] = [track for track in tracks if track["segments"]]
+                    caption_items = original_captions
+                    for item in caption_items:
+                        if item.get("_caption_card_band") and any(a <= item["start"] < b for a, b in omitted_ranges):
+                            item.pop("_caption_region", None)
+                            item["_caption_dialogue_top"] = .60 * height
+                    caption_safety = protect_captions(caption_items, tracks, width, height)
+                    caption_safety["omitted_point_beats"] = omitted_beats
+                    warnings.append(f"第 {'、'.join(map(str, omitted_beats))} 镜优先保留清晰字幕，分点卡已撤下。")
             for issue in caption_safety["review"]:
                 warnings.append(f'{issue["start_us"]/1e6:.2f}–{issue["end_us"]/1e6:.2f}s：{issue["reason"]}')
             tracks.extend(_lanes("text", "字幕", caption_items))
+        for clip, _ in visual_data:
+            clip.pop("_caption_talk", None)
         tracks.extend(_lanes("audio", "旁白", voice))
         tracks.extend(_lanes("audio", "音效", sounds))
         manifest = {"draft": {"name": name, "width": width, "height": height, "fps": fps}, "tracks": tracks}
@@ -801,7 +1023,7 @@ def compile_video_timeline(
                 "source": str(srt), "track_name": "字幕", "mode": srt_mode,
                 "style": {**style, **(profile.caption_style if profile else {}), **theme_style, **(caption_style or {})},
                 "clip": {"transform_y": position, **(caption_clip or {})},
-                **({"decoration": decoration} if decoration else {}),
+                "decoration": caption_appearance,
             }]
             if highlights:
                 manifest["srt_imports"][0].update(
@@ -833,13 +1055,15 @@ def compile_video_timeline(
             kinds = {str(material.path): material.is_photo for _, material in visual_data}
             kinds.update({clip["source"]: materials.open(clip, "叠加素材").is_photo for clip in [*video, *top_segments]})
             kinds.update({clip["source"]: True for clip in background_segments})
+            kinds.update({clip["source"]: False for clip in return_clips})
+            kinds.update({clip["source"]: False for clip in portraits.values()})
             for track in inserts:
                 for clip in track["segments"]:
                     kinds[clip["source"]] = materials.open(clip, track["name"]).is_photo
             if highlights:
                 portable_decoration["highlight_color"] = list(highlight_color)
             project = write_openfilm_project(
-                folder, _openfilm_manifest(manifest, portable_transitions), kinds,
+                folder, _openfilm_manifest(settings, folder, manifest, portable_transitions, kinds), kinds,
                 [] if caption_items else [(clock.us(a), clock.us(b), text) for a, b, text in cues],
                 audio_path, duration,
                 portable_transitions=list(portable_transitions.values()), caption_decoration=portable_decoration,
@@ -847,7 +1071,7 @@ def compile_video_timeline(
             )
         preview, preview_count = None, 0
         if preview_frames:
-            if placements or (profile and profile.reference_dialogue and video):
+            if placements or layouts or portraits or points or (profile and profile.reference_dialogue and video):
                 preview, preview_count = broll_preview(settings, folder, tracks, width, height, preview_frames)
             else:
                 preview, preview_count = _background_preview(settings, folder, visual_data, preview_frames)
@@ -856,6 +1080,12 @@ def compile_video_timeline(
         timeline_path.write_text(json.dumps({
             "fps": fps, "total_frames": current, "duration_us": duration, "shots": shot_ranges,
             "caption_safety": caption_safety,
+            "portrait_review": portrait_review,
+            **({"portrait_temporal_review": temporal_reviews} if temporal_reviews else {}),
+            **({"portrait_beats": [i + 1 for i in portraits]} if portraits else {}),
+            **({"portrait_skipped": skipped_portraits} if skipped_portraits else {}),
+            **({"resolved_split_layouts": resolved_splits} if resolved_splits else {}),
+            **({"stock_scene_preprocessing": stock_preprocessing} if stock_preprocessing else {}),
             **({"broll": placements} if placements else {}),
             "captions": [{"start_frame": a, "end_frame": b, "text": text} for a, b, text in sorted(cues)],
             "narration": voice, "audio": sounds,
@@ -875,6 +1105,15 @@ def compile_video_timeline(
         "openfilm_project_path": str(project) if project else None,
         "total_frames": current, "duration_us": duration, "shot_count": len(shots), "caption_count": len(cues),
         "caption_safety": caption_safety,
+        "portrait_review": portrait_review,
+        **({"composition_review": composition_review} if composition_review is not None else {}),
+        **({"portrait_temporal_review": temporal_reviews} if temporal_reviews else {}),
+        **({"portrait_beats": [i + 1 for i in portraits]} if portraits else {}),
+        **({"portrait_skipped": skipped_portraits} if skipped_portraits else {}),
+        **({"split_return_transitions": [{"at": cut / fps, "duration": (z - a) / fps} for a, cut, z in returns]}
+           if returns else {}),
+        **({"resolved_split_layouts": resolved_splits} if resolved_splits else {}),
+        **({"stock_scene_preprocessing": stock_preprocessing} if stock_preprocessing else {}),
         "preview_frames": preview_count, "fast_caption_count": fast_cues,
         **({"broll": placements} if placements else {}),
         "source_caption_count": len(material_cues), "source_caption_omitted_count": len(mapped_cues) - len(material_cues),
@@ -910,18 +1149,21 @@ def compile_video_timeline(
 PANEL_CROP_WARNING = 0.3
 
 
-def _panel_crop(settings: Settings, material: _Material, layout: InterviewLayout) -> float | None:
+def _panel_crop(settings: Settings, material: _Material, layout: InterviewLayout, *,
+                size: tuple[int, int] | None = None) -> float | None:
     """Share of the secondary picture that a cover fit would crop away, if large."""
     if layout.top_fit != "cover" or material.path is None:
         return None
-    try:
-        info = parse_media_info(settings, str(material.path))["media_info"]
-    except Exception:  # noqa: BLE001 - a probe failure must not block compiling
-        return None
-    width, height = info.get("display_width") or info.get("width"), info.get("display_height") or info.get("height")
+    if size is None:
+        try:
+            info = parse_media_info(settings, str(material.path))["media_info"]
+        except Exception:  # noqa: BLE001 - a probe failure must not block compiling
+            return None
+        size = info.get("display_width") or info.get("width"), info.get("display_height") or info.get("height")
+    width, height = size
     if not width or not height:
         return None
-    _, _, panel_w, panel_h = layout.secondary_rect
+    _, _, panel_w, panel_h = overlap_panel(layout, layout.secondary_rect)[0]
     source_ratio, panel_ratio = width / height, panel_w / panel_h
     crop = 1 - min(source_ratio, panel_ratio) / max(source_ratio, panel_ratio)
     return crop if crop > PANEL_CROP_WARNING else None

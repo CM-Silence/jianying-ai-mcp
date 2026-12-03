@@ -112,12 +112,15 @@ class CoreTests(unittest.TestCase):
         }
 
     def test_capabilities_and_version(self) -> None:
-        self.assertIn("create_draft", capability_report()["verified"])
+        report = capability_report()
+        self.assertIn("create_draft", report["verified"])
+        self.assertNotIn("tested_versions", report)
         self.assertTrue(compatibility_notice(self.settings)["matches_tested_version"])
 
     def test_manifest_dry_run_and_publish(self) -> None:
         preview = build_manifest(self.settings, self.manifest(), dry_run=True)
         self.assertTrue(preview["success"])
+        self.assertNotIn("compatibility", preview)
         self.assertIsNone(preview["draft_path"])
         result = build_manifest(self.settings, self.manifest(), dry_run=False)
         output = Path(result["draft_path"])

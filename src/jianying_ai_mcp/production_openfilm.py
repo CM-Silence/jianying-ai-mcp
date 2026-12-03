@@ -7,7 +7,9 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+from .caption_placement import CAPTION_TRANSFORM_PROPERTIES
 from .managed_fonts import font_face
+from .openfilm import JIANYING_PREVIEW_MARKER
 from .production_graphics import ProductionError
 
 
@@ -51,14 +53,15 @@ def _placement(value: Any) -> tuple[float, float, float, float, float, float]:
     )
 
 
-def _video_css(clip: dict[str, Any], width: int, height: int) -> str:
+def _video_css(clip: dict[str, Any], width: int, height: int, *, allow_bleed: bool = False) -> str:
     x, y, rotation, sx, sy, alpha = _placement(clip.get("clip"))
     if "panel_rect" in clip:
         rect = clip["panel_rect"]
         if not isinstance(rect, list) or len(rect) != 4 or any(type(value) is not int for value in rect):
             raise ProductionError("OpenFilm panel_rect 必须是四个整数 [x, y, w, h]")
         left, top, w, h = rect
-        if left < 0 or top < 0 or w <= 0 or h <= 0 or left + w > width or top + h > height:
+        outside = left < 0 or top < 0 or left + w > width or top + h > height
+        if w <= 0 or h <= 0 or (outside and not allow_bleed):
             raise ProductionError("OpenFilm panel_rect 必须位于画布内且宽高大于零")
         rotation = 0
     else:
@@ -194,6 +197,14 @@ def _title_css(item: dict[str, Any], width: int, height: int, length_ms: int) ->
         css.extend([f"max-width:{max_width * 100:.4f}%", "overflow-wrap:anywhere"])
     css.extend(_decoration_css(item.get("border") or None, item.get("background") or None, item.get("shadow") or None))
     entrance_style, entrance_rules = _entrance_css(item.get("portable_animation"), alpha, length_ms)
+    if item.get("portable_caption_transform"):
+        transform_timing, transform_rule = _caption_transform_css(item.get("keyframes"), length_ms * 1000)
+        rule = "," + transform_timing if entrance_style else "animation:" + transform_timing
+        if entrance_style:
+            entrance_style[0] += rule
+        else:
+            entrance_style.append(rule)
+        entrance_rules += transform_rule
     exit_timing, exit_rules = _exit_css(item.get("portable_exit_animation"), alpha, length_ms)
     if exit_timing:
         # OpenFilm holds both keyframe animations on the iframe's local time.
@@ -202,6 +213,30 @@ def _title_css(item: dict[str, Any], width: int, height: int, length_ms: int) ->
         else:
             entrance_style.append("animation:" + exit_timing)
     return ";".join([*css, *entrance_style]), entrance_rules + exit_rules
+
+
+def _caption_transform_css(keyframes, clip_length_us):
+    stages = {}
+    for raw in keyframes or []:
+        key = _options(raw, {"property", "time", "value"}, "字幕变换关键帧")
+        name = key.get("property")
+        if name not in CAPTION_TRANSFORM_PROPERTIES:
+            raise ProductionError("OpenFilm 字幕变换仅支持旋转和缩放")
+        at = _number(key.get("time"), "字幕变换时码", minimum=0, maximum=clip_length_us)
+        value = _number(key.get("value"), name, minimum=-180 if name == "rotation" else .001, maximum=180)
+        stages.setdefault(at, {})[name] = value
+    times = sorted(stages)
+    if len(times) < 2 or times[0] != 0 or any(set(stage) != set(CAPTION_TRANSFORM_PROPERTIES) for stage in stages.values()):
+        raise ProductionError("OpenFilm 字幕变换需要从零开始的完整关键帧")
+    stop = times[-1]
+    samples = []
+    for at in times:
+        stage = stages[at]
+        samples.append(f"{at / stop * 100:.6f}%{{transform:translate(-50%,-50%) "
+                       f"rotate({stage['rotation']:.5f}deg) scale({stage['scale_x']:.5f},{stage['scale_y']:.5f})}}")
+    return f"jianying-caption-transform {stop / 1_000_000:.6f}s linear both", (
+        "@keyframes jianying-caption-transform{" + "".join(samples) + "}"
+    )
 
 
 def _unsupported(item: dict[str, Any], fields: tuple[str, ...], label: str) -> None:
@@ -430,7 +465,10 @@ def write_openfilm_project(
             target_length = _target_ms(clip["start"] + clip["duration"]) - target_at
             attrs = {"id": identifier, "at": _decimal(target_at)}
             if track_type == "text":
-                _unsupported(clip, ("font", "animations", "keyframes", "bubble", "flower_text_resource_id"), "文字叠加")
+                extra = ("font", "animations", "bubble", "flower_text_resource_id")
+                if not clip.get("portable_caption_transform"):
+                    extra += ("keyframes",)
+                _unsupported(clip, extra, "文字叠加")
                 css, rules = _title_css(clip, width, height, target_length)
                 page = scenes / f"{identifier}.html"
                 _title_page(
@@ -441,7 +479,9 @@ def write_openfilm_project(
                 attrs["src"] = f"scenes/{page.name}#t=0,{_decimal(target_length)}"
                 tags.append(_tag("iframe", attrs))
                 continue
-            _unsupported(clip, ("transition", "keyframes", "animations", "filter", "effects", "mix_mode", "chroma"), "画面片段")
+            screen = clip.get("mix_mode") == "滤色"
+            _unsupported(clip, ("transition", "keyframes", "animations", "filter", "effects", "chroma")
+                         + (() if screen else ("mix_mode",)), "画面片段")
             source = Path(clip["source"])
             still = kinds[str(source)]
             allowed = STILL_EXTENSIONS if still else VIDEO_EXTENSIONS
@@ -463,7 +503,8 @@ def write_openfilm_project(
                 attrs.update({"src": f"{relative}#t={_decimal(in_ms)},{_decimal(out_ms)}", "volume": "0"})
                 if playback != 1:
                     attrs["speed"] = f"{playback:.12f}"
-            attrs["style"] = _video_css(clip, width, height)
+            css = _video_css(clip, width, height, allow_bleed=track["name"] == "白边人物")
+            attrs["style"] = css + (";mix-blend-mode:screen" if screen else "")
             tags.append(_tag("img" if still else "video", attrs, void=still))
         sections.append(f'<section title="{escape(track["name"], quote=True)}">\n' + "\n".join(tags) + "\n</section>")
 
@@ -482,4 +523,5 @@ def write_openfilm_project(
         '</head>\n<body>\n' + "\n".join(sections) + "\n</body>\n</html>\n",
         encoding="utf-8",
     )
+    (root / JIANYING_PREVIEW_MARKER).touch()
     return root

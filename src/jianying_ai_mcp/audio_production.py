@@ -60,13 +60,15 @@ def create_music_bed(
 
     output = create_output_folder(settings, "music") / "bed.wav"
     total = round(duration * rate)
+    rms = math.sqrt(sum(value * value for value in loop) / len(loop))
+    gain = min(.17 / rms, .80 / max(abs(value) for value in loop))
     with wave.open(str(output), "wb") as wav:
         wav.setparams((1, 2, rate, total, "NONE", "not compressed"))
         for start in range(0, total, rate):
             samples = array.array("h")
             for index in range(start, min(start + rate, total)):
                 fade = min(1.0, index / (rate * 0.15), (total - 1 - index) / (rate * 0.45))
-                samples.append(round(loop[index % len(loop)] * fade * 32767))
+                samples.append(round(loop[index % len(loop)] * fade * gain * 32767))
             # WAV uses little-endian PCM.
             if sys.byteorder != "little":
                 samples.byteswap()
@@ -206,7 +208,9 @@ def _normalized(value: str) -> str:
     value = unicodedata.normalize("NFKC", value).casefold()
     if any(_is_han(character) for character in value):
         value = _simplifier().convert(value)
-    return "".join(character for character in value if character.isalnum())
+    return "".join(character for index, character in enumerate(value)
+                   if character.isalnum() or (character == "." and 0 < index < len(value) - 1
+                                              and value[index - 1].isdigit() and value[index + 1].isdigit()))
 
 
 @lru_cache(maxsize=256)
@@ -270,26 +274,47 @@ def _fuzzy_span(target: str, actual: str) -> tuple[float, int, int]:
 
 def _cue_evidence(cues: list[tuple[dict[str, Any], str]], actual: str, start: int, end: int, method: str) -> dict[str, Any]:
     matched = []
+    word_spans = []
     offset = 0
     for cue, value in cues:
         next_offset = offset + len(value)
         if next_offset > start and offset < end:
             matched.append(cue)
+            words = cue.get("words") or []
+            fragments = [_normalized(word["text"]) for word in words]
+            if words and "".join(fragments) == value:
+                position = offset
+                retained = []
+                for word, fragment in zip(words, fragments):
+                    stop = position + len(fragment)
+                    if fragment and stop > start and position < end:
+                        retained.append(word)
+                    position = stop
+                if retained:
+                    word_spans.append((retained[0]["start_ms"], retained[-1]["end_ms"]))
         offset = next_offset
     evidence = {
         "start_ms": matched[0]["start_ms"], "end_ms": matched[-1]["end_ms"],
         "time_precision": "cue", "text": " ".join(cue["text"] for cue in matched)[:260],
         "matched_text": actual[start:end][:300], "match_method": method,
     }
+    if word_spans and len(word_spans) == len(matched):
+        evidence.update(start_ms=word_spans[0][0], end_ms=word_spans[-1][1], time_precision="word")
     if any(cue.get("quality") == "review" for cue in matched):
         evidence["quality"] = "review"
     return evidence
 
 
-def _compare_cue(cues: list[dict[str, Any]], target: str) -> tuple[float, dict[str, Any] | None]:
+def _word_outside_window(evidence: dict[str, Any], start: int, end: int | None) -> bool:
+    return evidence["time_precision"] == "word" and (
+        evidence["start_ms"] < start - 250 or (end is not None and evidence["end_ms"] > end + 250)
+    )
+
+
+def _compare_cue(cues: list[dict[str, Any]], target: str, start_ms: int, end_ms: int | None) -> tuple[float, dict[str, Any] | None]:
     normalized = [(cue, _normalized(cue["text"])) for cue in cues]
     normalized = [(cue, value) for cue, value in normalized if value]
-    best_key = 0, 0.0, False
+    best_key = 0, 0.0, False, False
     best = None
     for index in range(len(normalized)):
         joined = []
@@ -301,7 +326,16 @@ def _compare_cue(cues: list[dict[str, Any]], target: str) -> tuple[float, dict[s
             actual += value
             start = actual.find(target)
             if start >= 0:
-                score, end, method, priority = 1.0, start + len(target), "exact_text", 3
+                for match in re.finditer(re.escape(target), actual):
+                    evidence = _cue_evidence(joined, actual, match.start(), match.end(), "exact_text")
+                    in_window = not _word_outside_window(evidence, start_ms, end_ms)
+                    confident = evidence.get("quality") != "review"
+                    if in_window and confident:
+                        return 1.0, evidence
+                    key = 3, 1.0, in_window, confident
+                    if key > best_key:
+                        best_key, best = key, evidence
+                continue
             elif phonetic := _homophone_span(target, actual):
                 score, start, end = phonetic
                 method, priority = "homophone", 2
@@ -312,9 +346,7 @@ def _compare_cue(cues: list[dict[str, Any]], target: str) -> tuple[float, dict[s
                 method, priority = "approximate_text", 1
             evidence = _cue_evidence(joined, actual, start, end, method)
             confident = evidence.get("quality") != "review"
-            if method == "exact_text" and confident:
-                return score, evidence
-            key = priority, score, confident
+            key = priority, score, not _word_outside_window(evidence, start_ms, end_ms), confident
             if key > best_key:
                 best_key, best = key, evidence
     return best_key[1], best
@@ -351,13 +383,15 @@ def verify_audio_dialogue(
     for index, row in enumerate(expected):
         start, end = row.get("start_ms", 0), row.get("end_ms")
         window = [cue for cue in cues if cue["end_ms"] >= start and (end is None or cue["start_ms"] <= end)]
-        score, evidence = _compare_cue(window, _normalized(row["text"]))
+        score, evidence = _compare_cue(window, _normalized(row["text"]), start, end)
         method = evidence["match_method"] if evidence else None
         if status in {"unavailable", "disabled"}:
             result, reason = "unavailable", "transcription_unavailable"
         elif method == "exact_text":
             if evidence.get("quality") == "review":
                 result, reason = "review", "asr_low_confidence"
+            elif _word_outside_window(evidence, start, end):
+                result, reason = "review", "spoken_outside_caption_window"
             else:
                 result, reason = "matched", None
         elif method == "homophone":
@@ -368,7 +402,7 @@ def verify_audio_dialogue(
             result, reason = "not_matched", "dialogue_not_found"
         results.append({
             "index": index, "status": result, "similarity": round(score, 3), "evidence": evidence,
-            "match_method": method, "review_reason": reason, "needs_manual_review": result in {"review", "unavailable"},
+            "match_method": method, "review_reason": reason, "needs_manual_review": result != "matched",
         })
     return {
         "transcript_status": status, "transcript_warning": analysis.get("transcript_warning"),

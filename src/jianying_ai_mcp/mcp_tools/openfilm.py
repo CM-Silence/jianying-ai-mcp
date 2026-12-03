@@ -48,7 +48,7 @@ async def render_openfilm(
     fps: float | None = None,
     preview_renderer: bool = True,
 ) -> dict[str, Any]:
-    """按工程预览逐帧渲染全部或指定区间并返回 MP4。fps 默认 30。preview_renderer=false 可选用快速素材直读。"""
+    """将独立 OpenFilm 工程渲染为入轨素材 MP4。剪映时间线预览工程用 look_openfilm 检查，成片交给剪映原生导出。fps 默认 30。"""
     return await run_tool(
         ctx,
         ["检查 OpenFilm 项目和运行时", "返回渲染的 MP4"],

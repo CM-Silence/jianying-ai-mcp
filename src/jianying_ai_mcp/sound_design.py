@@ -17,9 +17,10 @@ from typing import Any
 import numpy as np
 
 from .config import Settings
-from .jianying_audio_assets import resolve_jianying_audio
+from .jianying_audio_assets import inspect_jianying_audio, resolve_jianying_audio
+from .media_info import parse_media_info
 from .motion_library import motion_item_starts
-from .production_graphics import ProductionError, create_output_folder
+from .production_graphics import ProductionError, absolute_file, create_output_folder
 
 
 SAMPLE_RATE = 48_000
@@ -43,7 +44,64 @@ CUES: dict[str, Cue] = {
     "swell": Cue("swell", "渐强", 0.75, "画面揭示、数字出现"),
     "keyboard": Cue("keyboard", "键盘", 0.55, "需求表、清单、文字型信息"),
     "swipe": Cue("swipe", "擦除", 0.30, "遮罩转场、左右切换"),
+    "chime": Cue("chime", "轻提示铃", 0.25, "确认、分点完成"),
 }
+
+CAPTION_SOUNDS = ("tick", "pop", "chime")
+TRANSITION_SOUNDS = ("whoosh", "swipe", "swell")
+
+
+def audio_library_plan(settings: Settings, spec: dict) -> dict:
+    """Read an authorized collection draft and group available audio by edit use."""
+    library = spec.get("audio_library")
+    if spec.get("auxiliary_sources") == "provided_only" or library is None:
+        return {"music": [], "caption": [], "transition": [], "selected_bgm": None}
+    if not isinstance(library, dict) or library.keys() - {"draft_path", "bgm_keyword", "caption_keywords", "transition_keywords"}:
+        raise ProductionError("audio_library 支持 draft_path、bgm_keyword、caption_keywords、transition_keywords")
+    keyword = library.get("bgm_keyword", "")
+    if not isinstance(keyword, str):
+        raise ProductionError("audio_library.bgm_keyword 需要配乐关键词")
+    selectors = {
+        "caption": library.get("caption_keywords", ["轻响", "提示", "叮", "点按", "啵", "确认"]),
+        "transition": library.get("transition_keywords", ["转场", "风声", "划过", "滑动", "抡", "呼", "擦除"]),
+    }
+    if any(not isinstance(words, list) or any(not isinstance(word, str) or not word.strip() for word in words)
+           for words in selectors.values()):
+        raise ProductionError("音效关键词需要非空文字组成的数组")
+    index = inspect_jianying_audio(settings, library.get("draft_path"), limit=100)
+    assets = list(index["assets"])
+    offset = index["next_offset"]
+    while offset is not None:
+        page = inspect_jianying_audio(settings, index["draft_path"], offset=offset, limit=100)
+        assets.extend(page["assets"])
+        offset = page["next_offset"]
+    candidates = {"music": [], "caption": [], "transition": [], "selected_bgm": None}
+    seen = set()
+    for asset in assets:
+        if asset["availability"] != "local_file" or asset["library_id"] in seen:
+            continue
+        seen.add(asset["library_id"])
+        row = {**{key: asset[key] for key in ("library_id", "name", "duration_us")},
+               "jianying_audio": {"draft_path": index["draft_path"], "material_id": asset["material_id"]}}
+        name = asset["name"].casefold()
+        if asset["kind"] == "music":
+            if keyword.strip().casefold() in name:
+                candidates["music"].append(row)
+        else:
+            for role, words in selectors.items():
+                if any(word.strip().casefold() in name for word in words):
+                    candidates[role].append(row)
+    if candidates["music"] and (keyword.strip() or len(candidates["music"]) == 1):
+        candidates["selected_bgm"] = candidates["music"][0]
+    return candidates
+
+
+def automatic_sound(settings: Settings, catalog: list[dict], index: int, fallback: tuple[str, ...]) -> tuple[dict, float]:
+    if catalog and (len(catalog) > 1 or index % 2 == 0):
+        asset = catalog[index % len(catalog)]
+        return {"jianying_audio": asset["jianying_audio"]}, min(.45, asset["duration_us"] / 1_000_000)
+    cue = synthesize_sfx(settings, fallback[index % len(fallback)])
+    return {"source": cue["path"]}, cue["seconds"]
 
 
 def _seed(name: str) -> np.random.Generator:
@@ -108,6 +166,8 @@ def _render(name: str) -> np.ndarray:
     elif name == "swipe":
         air = _band_noise(rng, seconds, 600, 4500)
         wave_ = air * (np.sin(np.pi * t / seconds) ** 1.4)
+    elif name == "chime":
+        wave_ = (np.sin(math.tau * 880 * t) + .32 * np.sin(math.tau * 1320 * t)) * _envelope(t, .005, .055)
     else:  # pragma: no cover - guarded by callers
         raise ProductionError(f"未知音效 {name!r}")
     peak = float(np.max(np.abs(wave_))) or 1.0
@@ -157,6 +217,60 @@ def list_sfx() -> dict[str, Any]:
     ]}
 
 
+def read_sound_cues(raw: Any, frames: int, fps: int) -> list[dict]:
+    if not isinstance(raw, list):
+        raise ProductionError("sound_cues 需要音效数组")
+    choices = {"name", "source", "jianying_audio"}
+    cues = []
+    for cue in raw:
+        if not isinstance(cue, dict) or cue.keys() - (choices | {"at", "duration", "volume", "purpose"}):
+            raise ProductionError("sound_cues 支持 at、duration、volume、purpose 及一种音效来源")
+        sources = choices & cue.keys()
+        if len(sources) != 1:
+            raise ProductionError("音效来源须为 name、source、jianying_audio 中的一项")
+        key = next(iter(sources))
+        if key != "jianying_audio" and (not isinstance(cue[key], str) or not cue[key].strip()):
+            raise ProductionError("音效名称或文件路径须为非空文字")
+        if key == "jianying_audio" and not isinstance(cue[key], dict):
+            raise ProductionError("剪映音效需要 jianying_audio={draft_path,material_id}")
+        at, volume, duration = cue.get("at"), cue.get("volume", .22), cue.get("duration", .4)
+        if any(type(n) not in (int, float) or not math.isfinite(n) for n in (at, volume, duration)):
+            raise ProductionError("音效入点、音量和时长需要有限数值")
+        if not 0 <= at < frames / fps or not 0 <= volume <= 1 or duration <= 0:
+            raise ProductionError("音效需要镜内入点、0–1 音量和正时长")
+        start = round(at * fps)
+        if start >= frames:
+            raise ProductionError("音效入点排帧后超出当前镜头")
+        cues.append({**cue, "at": start / fps, "volume": volume, "duration": duration})
+    return cues
+
+
+def scripted_sound_tracks(settings: Settings, cues: list[dict], first: int, frames: int, fps: int) -> list[dict]:
+    tracks = []
+    for cue in cues:
+        if "jianying_audio" in cue:
+            asset = resolve_jianying_audio(settings, cue["jianying_audio"])
+            if asset["kind"] != "sound_effect":
+                raise ProductionError("sound_cues 需要剪映音效，配乐填 bgm")
+            media = {"jianying_audio": cue["jianying_audio"]}
+            seconds = asset["duration_us"] / 1_000_000
+        elif "source" in cue:
+            path = str(absolute_file(cue["source"], "本地音效"))
+            info = parse_media_info(settings, path)["media_info"]
+            if not info["has_audio"] or not info["duration"]:
+                raise ProductionError("本地音效需要可读音频流")
+            media, seconds = {"source": path}, info["duration"]
+        else:
+            asset = synthesize_sfx(settings, cue["name"])
+            media, seconds = {"source": asset["path"]}, asset["seconds"]
+        offset = round(cue["at"] * fps)
+        length = min(frames - offset, math.floor(min(seconds, cue["duration"]) * fps + 1e-7))
+        if length < 1:
+            raise ProductionError("音效片段至少需要一帧")
+        tracks.append({**media, "start_frame": first + offset, "frames": length, "volume": cue["volume"]})
+    return tracks
+
+
 DEFAULT_MAP: dict[str, str] = {
     "transition": "whoosh",
     "chapter": "impact",
@@ -200,25 +314,26 @@ def plan_sound(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return placements
 
 
-def item_accent_tracks(settings: Settings, recipe: str, data: dict, first: int, frames: int, fps: int) -> list[dict]:
-    """Place one subdued tick on each distinct item entrance inside the card."""
+def item_accent_tracks(settings: Settings, recipe: str, data: dict, first: int, frames: int, fps: int,
+                       *, catalog: list[dict] = ()) -> list[dict]:
+    """Place a subdued cue on each distinct item entrance."""
     starts = {round(at * fps) for at in motion_item_starts(recipe, data.get("items", []))}
     starts = sorted(at for at in starts if 0 <= at < frames)
     if not starts:
         return []
-    tick = synthesize_sfx(settings, "tick")
-    length = int(tick["seconds"] * fps)
-    if length < 1:
-        return []
-    return [{"source": tick["path"], "start_frame": first + at, "frames": min(length, frames - at), "volume": 0.18}
-            for at in starts]
+    tracks = []
+    for index, at in enumerate(starts):
+        media, seconds = automatic_sound(settings, catalog, index, CAPTION_SOUNDS)
+        length = min(int(seconds * fps), frames - at)
+        if length > 0:
+            tracks.append({**media, "start_frame": first + at, "frames": length, "volume": 0.18})
+    return tracks
 
 
 def caption_accent_tracks(settings: Settings, groups: list[tuple], fps: int, total_frames: int,
-                         occupied: list[int], *, reference_dialogue: bool = False) -> list[dict[str, Any]]:
+                         occupied: list[int], *, reference_dialogue: bool = False, catalog: list[dict] = ()) -> list[dict[str, Any]]:
     """Accent marked phrases, spacing sounds away from edits and card entrances."""
     tracks = []
-    tick = None
     last = -3 * fps
     for cues, terms, choice in groups:
         if choice is False or not terms:
@@ -237,10 +352,7 @@ def caption_accent_tracks(settings: Settings, groups: list[tuple], fps: int, tot
                 material = {"jianying_audio": choice}
                 seconds = min(0.4, native["duration_us"] / 1_000_000)
             else:
-                if tick is None:
-                    tick = synthesize_sfx(settings, "tick", gain_db=0)
-                material = {"source": tick["path"]}
-                seconds = tick["seconds"]
+                material, seconds = automatic_sound(settings, catalog, len(tracks), CAPTION_SOUNDS)
             frames = min(int(seconds * fps), total_frames - start, cue["end_frame"] - start)
             if frames > 0:
                 tracks.append({**material, "start_frame": start, "frames": frames, "volume": 0.18})

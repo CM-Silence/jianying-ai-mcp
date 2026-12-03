@@ -13,7 +13,7 @@ from typing import Any
 
 from .audio_production import create_music_bed
 from .config import Settings
-from .desktop_export import export_or_handoff, manual_export
+from .desktop_export import export_draft_at_canvas, manual_export
 from .draft_ops import build_manifest
 from .edit_recipe import EditRecipe, read_edit_inputs
 from .export_review import GREEN_PERCENT, GREEN_SIMILARITY, MAX_REVIEW_SECONDS, review_export
@@ -25,7 +25,7 @@ from .production_graphics import ProductionError, absolute_file, create_output_f
 from .caption_placement import zone_anchor
 from .episode_broll import speaker_panel_windows
 from .editing_modules.layouts import read_interview_layout
-from .caption_text import caption_entities
+from .caption_wrap import fit_caption_rows, fitted_caption_entities
 from .production_styles import get_production_style
 from .sound_design import caption_accent_tracks, item_accent_tracks
 from .storyboard import CAPTION_SIZE, _caption_items, compile_split_layout
@@ -133,14 +133,12 @@ def _review(settings: Settings, path: str, recipe: EditRecipe, project: str | Ca
             "expected_frames": recipe.total_frames, "media_info": info, "ranges": ranges, "warnings": warnings}
 
 
-def _recipe_captions(settings: Settings, recipe: EditRecipe) -> tuple[list[dict], list[dict]]:
-    rows = [c.model_dump() for c in recipe.captions]
+def _recipe_captions(settings: Settings, recipe: EditRecipe, *, defer_placement: bool = False):
+    rows = [c.model_dump(exclude_none=True) for c in recipe.captions]
     profile = get_production_style(recipe.style_preset)
     reference = profile.reference_dialogue
-    windows = speaker_panel_windows([row.placement("", recipe.fps) for row in recipe.broll],
-                                   fps=recipe.fps, width=recipe.width, height=recipe.height)
     styled = reference or any(cut.caption_mode != "single" for cut in recipe.cuts)
-    items, sounds, accents = [], [], []
+    caption_groups, panel_windows, sounds, accents = [], [], [], []
     first = 0
     for cut in recipe.cuts:
         last = first + cut.frames
@@ -150,29 +148,44 @@ def _recipe_captions(settings: Settings, recipe: EditRecipe) -> tuple[list[dict]
         sounds.append((cues, terms, choice))
         if reference and cut.panel and choice is not False:
             accents.extend(item_accent_tracks(settings, cut.panel.recipe, cut.panel.data, first, cut.frames, recipe.fps))
-        if (styled or windows or recipe.adaptive_captions) and cues:
-            entities = caption_entities([(c["start_frame"] / recipe.fps, c["end_frame"] / recipe.fps, c["text"])
-                                         for c in cues], mode=cut.caption_mode, groups=[c["caption_group"] for c in cues])
+        if cues:
             zone = "upper" if cut.panel and cut.panel.main == "top" else "bottom"
             anchor = zone_anchor(zone).as_dict()
             if (reference and not cut.panel) or not styled:
                 anchor["transform_y"] = profile.caption_position
-            cut_windows = list(windows)
-            if cut.panel:
-                panel = read_interview_layout({"kind": cut.panel.kind, "main": cut.panel.main,
-                                               "top_fraction": cut.panel.split, "top": {"source": "graphic"}},
-                                              recipe.width, recipe.height, "panel")
-                cut_windows.append((first, last, panel.main_rect))
-            items.extend(_caption_items(entities, fps=recipe.fps, anchor=anchor,
-                                        width=recipe.width, height=recipe.height,
-                                        size=profile.caption_style.get("size", 6) if reference or not styled else CAPTION_SIZE,
-                                        terms=terms, total_frames=recipe.total_frames, profile=profile,
-                                        speaker_windows=cut_windows, use_srt_style=not styled,
-                                        adaptive=recipe.adaptive_captions))
+            caption_groups.append((cues, anchor, terms, cut))
+        if cut.panel and not defer_placement:
+            panel = read_interview_layout({"kind": cut.panel.kind, "main": cut.panel.main,
+                                           "top_fraction": cut.panel.split, "top": {"source": "graphic"}},
+                                          recipe.width, recipe.height, "panel")
+            panel_windows.append((first, last, panel.main_rect))
         first = last
     accents.extend(caption_accent_tracks(settings, sounds, recipe.fps, recipe.total_frames,
                                          [s["start_frame"] for s in accents], reference_dialogue=reference))
-    return items, accents
+
+    def make_items(windows):
+        if not (styled or windows or recipe.adaptive_captions):
+            return []
+        items = []
+        for cues, anchor, terms, cut in caption_groups:
+            size = profile.caption_style.get("size", 6) if reference or not styled else CAPTION_SIZE
+            fitted, _ = fit_caption_rows(cues, width=recipe.width, height=recipe.height, size=size,
+                                         serif=profile.serif, windows=windows or (), terms=terms,
+                                         multi=cut.caption_mode != "single")
+            entities = fitted_caption_entities(fitted, recipe.fps, cut.caption_mode)
+            items.extend(_caption_items(entities, fps=recipe.fps, anchor=anchor,
+                                        width=recipe.width, height=recipe.height,
+                                        size=size,
+                                        terms=terms, total_frames=recipe.total_frames, profile=profile,
+                                        speaker_windows=windows, use_srt_style=not styled,
+                                        adaptive=recipe.adaptive_captions, presentation=cut.caption_presentation))
+        return items
+
+    if defer_placement:
+        return make_items, accents
+    windows = speaker_panel_windows([row.placement("", recipe.fps) for row in recipe.broll],
+                                   fps=recipe.fps, width=recipe.width, height=recipe.height)
+    return make_items([*windows, *panel_windows]), accents
 
 
 def deliver_edit(settings: Settings, recipe_path: str, *, media_root: str | None = None,
@@ -210,15 +223,16 @@ def deliver_edit(settings: Settings, recipe_path: str, *, media_root: str | None
         if recipe.music:
             length = recipe.total_frames / recipe.fps
             bed = create_music_bed(settings, min(600, max(1, length)), preset=recipe.music)
-            bgm = {"source": bed["audio_path"], "loop": length > 600, "volume": 0.18, "duck_volume": 0.07}
+            bgm = {"source": bed["audio_path"], "loop": length > 600}
         stage = "compile_video_timeline"
-        caption_items, accents = _recipe_captions(settings, recipe)
+        caption_items, accents = _recipe_captions(settings, recipe, defer_placement=True)
         built = compile_video_timeline(
             settings, recipe.name, shots, width=recipe.width, height=recipe.height, fps=recipe.fps,
             captions=[c.model_dump() for c in recipe.captions], bgm=bgm, style_preset=recipe.style_preset,
             openfilm_project=False, include_manifest=True, caption_items=caption_items or None, audio=accents or None,
             broll=broll or None,
             min_scene_seconds=recipe.min_scene_seconds,
+            enforce_layout_spacing=True,
         )
         result.update({k: built[k] for k in ("manifest_path", "timeline_path", "srt_path", "openfilm_project_path")})
         if built["srt_path"]:
@@ -237,14 +251,14 @@ def deliver_edit(settings: Settings, recipe_path: str, *, media_root: str | None
         manifest["draft"] = {**manifest["draft"], "name": draft_name}
         Path(built["manifest_path"]).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         draft = build_manifest(settings, manifest, dry_run=False)
+        if beauty := draft.get("beauty_review"):
+            result["beauty_review"] = beauty
+            if beauty["status"] == "resource_missing":
+                result["warnings"].append(beauty["next_action"])
         path = Path(draft["draft_path"])
         result.update(draft_name=path.name, draft_path=str(path), draft_ready=True, renderer="jianying")
         stage = "export_jianying_mp4"
-        resolution = {720: "720P", 1080: "1080P", 1440: "2K", 2160: "4K"}.get(min(recipe.width, recipe.height))
-        if resolution is None:
-            export = manual_export(path, f"剪映自动导出菜单没有配方所需的 {recipe.width}×{recipe.height} 尺寸。")
-        else:
-            export = export_or_handoff(settings, path.name, resolution=resolution, framerate=recipe.fps)
+        export = export_draft_at_canvas(settings, path, recipe.width, recipe.height, recipe.fps)
         result["native_export"] = export
         if not export["success"]:
             result.update(export, failed_stage=stage)
@@ -259,7 +273,8 @@ def deliver_edit(settings: Settings, recipe_path: str, *, media_root: str | None
             preview = compile_video_timeline(settings, recipe.name, shots, width=recipe.width, height=recipe.height,
                                             fps=recipe.fps, captions=[c.model_dump() for c in recipe.captions],
                                             style_preset=recipe.style_preset, caption_items=caption_items or None,
-                                            openfilm_project=True, broll=broll or None, min_scene_seconds=recipe.min_scene_seconds)
+                                            openfilm_project=True, broll=broll or None, min_scene_seconds=recipe.min_scene_seconds,
+                                            enforce_layout_spacing=True)
             return preview["openfilm_project_path"]
 
         review = _review(replace(settings, work_root=job), result["mp4_path"], recipe, reference_picture_project,

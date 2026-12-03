@@ -9,6 +9,7 @@ StylePreset = Literal["editorial", "documentary", "broadcast", "clean", "seller_
 GraphicShape = Literal["rule", "dot", "block", "line"]
 AnimationMotion = Literal["none", "slide_in", "photo_reveal", "count_up", "fade_in", "slide_right", "wipe_in"]
 EDITORIAL_COLOR = "#172C24"
+DEFAULT_CAPTION_FONT = "仓耳舒圆体W02"
 SELLER_HIGHLIGHT = (1.0, 245 / 255, 137 / 255)
 
 
@@ -47,10 +48,10 @@ STYLES: dict[StylePreset, ProductionStyle] = {
     "editorial": ProductionStyle(
         label="编辑感", use="知识口播、访谈和分段观点", serif=False, graphic_shape="rule", animation_motion="slide_in",
         palette={"background": "#F4F2E8", "panel": "#E8E7DC", "foreground": "#192825", "muted": "#455B53", "accent": "#E2F185", "accent_text": "#1D3025"},
-        font="HarmonyOS_Sans_SC_Bold", caption_style={"color": [0.98, 0.98, 0.91], "max_line_width": 0.78}, caption_position=-0.62,
+        font=DEFAULT_CAPTION_FONT, caption_style={"color": [0.98, 0.98, 0.91], "max_line_width": 0.78}, caption_position=-0.62,
         caption_decoration={
             "background": _background(EDITORIAL_COLOR, 0.9, 0.25),
-            "border": {"color": [0.03, 0.07, 0.04], "alpha": 0.72, "width": 10},
+            "border": {"color": [0, 0, 0]},
         },
         caption_entrance=None, chapter_style={"color": [0.9, 0.96, 0.64]}, chapter_clip={"transform_y": 0.68},
         chapter_background=_background(EDITORIAL_COLOR, 0.92, 0.23), chapter_seconds=2.4,
@@ -60,10 +61,10 @@ STYLES: dict[StylePreset, ProductionStyle] = {
     "documentary": ProductionStyle(
         label="暖调纪实", use="人物故事、历史讲解和纪实访谈", serif=True, graphic_shape="dot", animation_motion="fade_in",
         palette={"background": "#F0E5D2", "panel": "#E4D3B8", "foreground": "#34291E", "muted": "#69543F", "accent": "#BB733F", "accent_text": "#21170E"},
-        font="思源中宋", caption_style={"color": [1, 0.93, 0.81], "size": 5.7, "bold": False, "max_line_width": 0.82}, caption_position=-0.68,
+        font="烟波宋", caption_style={"color": [1, 0.93, 0.81], "size": 5.7, "bold": False, "max_line_width": 0.82}, caption_position=-0.68,
         caption_decoration={
             "background": _background("#34271D", 0.86, 0.08),
-            "border": {"color": [0.18, 0.12, 0.08], "alpha": 0.85, "width": 12},
+            "border": {"color": [0, 0, 0]},
             "animations": [{"category": "text_intro", "name": "渐显", "duration": 180_000}],
         },
         caption_entrance={"kind": "fade", "duration_us": 180_000}, chapter_style={"color": [1, 0.9, 0.7], "bold": False, "size": 8.2},
@@ -87,7 +88,7 @@ STYLES: dict[StylePreset, ProductionStyle] = {
     "clean": ProductionStyle(
         label="清爽极简", use="操作教程、产品演示和简洁信息流", serif=False, graphic_shape="line", animation_motion="wipe_in",
         palette={"background": "#F6F7FA", "panel": "#E8EDF6", "foreground": "#192544", "muted": "#465681", "accent": "#C9D8FA", "accent_text": "#192544"},
-        font="仓耳舒圆体W02", caption_style={"color": [0.07, 0.12, 0.25], "bold": False, "size": 5.8, "max_line_width": 0.76}, caption_position=-0.63,
+        font=DEFAULT_CAPTION_FONT, caption_style={"color": [0.07, 0.12, 0.25], "bold": False, "size": 5.8, "max_line_width": 0.76}, caption_position=-0.63,
         caption_decoration={
             "background": _background("#F1F4FF", 0.94, 0.56),
             "animations": [{"category": "text_intro", "name": "向右擦除", "duration": 145_000}],
@@ -101,9 +102,7 @@ STYLES: dict[StylePreset, ProductionStyle] = {
         label="卖家案例口播", use="客户故事、前后对照、项目复盘", serif=True, graphic_shape="rule", animation_motion="slide_in",
         palette={"background": "#292822", "panel": "#3C3A32", "foreground": "#FFFCF1", "muted": "#D8D4C4", "accent": "#FFF589", "accent_text": "#29271F"},
         font="烟波宋", caption_style={"color": [1, 1, 1], "size": 12, "max_line_width": 0.90},
-        caption_position=-0.435, caption_decoration={"shadow": {
-            "color": [0, 0, 0], "alpha": 0.60, "diffuse": 2.5, "distance": 5, "angle": -45,
-        }},
+        caption_position=-0.435, caption_decoration={"border": {"color": [0, 0, 0]}},
         caption_entrance=None, chapter_style={"color": [1, 1, 1]}, chapter_clip={"transform_y": 0.68},
         chapter_background=_background("#302E28", 0.82, 0.12), chapter_seconds=2.0,
         chapter_intro="向右缓入", chapter_entrance="slide_right", chapter_intro_us=266_667,

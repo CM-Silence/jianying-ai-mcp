@@ -12,6 +12,15 @@ from jianying_ai_mcp.workflow import WorkflowProfile, load_video_workflow
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_prompts_are_available_as_an_optional_bundled_section(self) -> None:
+        guides = files("jianying_ai_mcp").joinpath("workflow_guides")
+        prompts = guides.joinpath("prompts.md").read_text(encoding="utf-8")
+        self.assertTrue(prompts.strip())
+        self.assertEqual(load_video_workflow(section="prompts"), {
+            "profile": "general", "workflow": prompts, "profile_notes": None,
+        })
+        self.assertNotIn(prompts, load_video_workflow(detail="brief")["workflow"])
+
     def test_general_and_specific_profiles_return_the_bundled_text(self) -> None:
         guides = files("jianying_ai_mcp").joinpath("workflow_guides")
         shared = guides.joinpath("production.md").read_text(encoding="utf-8")

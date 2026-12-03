@@ -87,6 +87,28 @@ class AudioProductionTests(unittest.TestCase):
         self.assertEqual(checked[3]["review_reason"], "asr_low_confidence")
         self.assertTrue(all(item["needs_manual_review"] for item in checked[1:]))
 
+    def test_exact_dialogue_phrase_must_fall_in_the_caption_time_window(self) -> None:
+        source = self.root / "mixed.wav"
+        source.touch()
+        report = self.root / "analysis.json"
+        report.write_text(json.dumps({"transcript": [{
+            "start_ms": 100, "end_ms": 5000, "text": "先看报价。不含税。不含税。", "words": [
+                {"start_ms": 100, "end_ms": 850, "text": "先看报价。"},
+                {"start_ms": 1900, "end_ms": 2340, "text": "不含税。"},
+                {"start_ms": 4500, "end_ms": 5000, "text": "不含税。"},
+            ],
+        }]}, ensure_ascii=False), encoding="utf-8")
+        with patch("jianying_ai_mcp.audio_production.analyze_video", return_value={
+            "analysis_id": "fixture", "report_path": str(report), "transcript_status": "available",
+        }):
+            missing, correct = verify_audio_dialogue(self.settings, str(source), [
+                {"text": "不含税", "start_ms": 200, "end_ms": 1000},
+                {"text": "不含税", "start_ms": 4300, "end_ms": 5100},
+            ])["checks"]
+        self.assertEqual(missing["review_reason"], "spoken_outside_caption_window")
+        self.assertEqual(correct["status"], "matched")
+        self.assertEqual(correct["evidence"]["start_ms"], 4500)
+
 
 if __name__ == "__main__":
     unittest.main()

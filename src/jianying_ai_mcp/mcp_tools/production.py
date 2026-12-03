@@ -99,18 +99,24 @@ async def compile_video_timeline(
     单镜可用 layout.kind 选择构图。调用 list_video_editing_modules(category="layout") 列出构图，传 module_id 查看参数和示例。
     transcript_srt_path 用源素材的绝对时间戳，随裁切和变速自动映射。时间冲突优先使用显式字幕和旁白字幕。
     overlays 每项写 {offset_frame?,frames?,source 或 text,clip?,style?}，用于独立图片或可编辑文字轨。
-    broll 在成片时间上叠加静音镜头。每项 {shot_id 或 source, at, duration, source_start?, layout?}，
-    at/duration/source_start 均以秒计。默认全屏，layout={kind:"stacked",main:"bottom",split:0.48} 可分屏。
+    broll 在成片时间上叠加静音镜头。每项 {shot_id 或 source, at, duration, source_start?, layout?, speed?}，
+    at/duration/source_start 均以秒计。默认全屏，layout={kind:"stacked",main:"bottom"} 可分屏。
     文字可选 role，生成可调整的样式和独立入场、退场。标注模块查 category="callout"。
     narration/audio 每项写 {source 或 jianying_audio,start_frame,frames?,source_start_frame?,source_frames?,volume?}。
     旁白可加 text 和 subtitle_end_frame 自动生成字幕。额外 captions 接收 {start_frame,end_frame,
     text,highlights?,duck_bgm?}，不得重叠。字幕模块查 category="caption"。
     bgm 接收 {source 或 jianying_audio,volume?,duck_volume?,loop?}，根据旁白和标记字幕压低音量。
-    从 list_jianying_audio_assets 取素材，生成 jianying_audio={draft_path,material_id}。混音或 OpenFilm 导出需要本地可用素材。
+    从 list_jianying_audio_assets 取素材，生成 jianying_audio={draft_path,material_id}。混音和 OpenFilm 预览需要本地可用素材。
     preview_frames 选择各镜头基础素材生成一张预览拼图，供检查构图和覆盖。mixdown 输出试听 WAV，清单仍保留独立轨。
-    openfilm_project=true 额外生成可直接渲染的本地 OpenFilm 项目，包含混音、字幕与文字页面。
+    openfilm_project=true 额外生成可用 look_openfilm 检查的项目，包含混音、字幕与文字页面。成片用剪映原生导出。
     style_preset 配置字幕与转场，shots[].chapter 记录小节起点。
     min_scene_seconds 设置可见分镜的最短停留，seller_reference 默认为 4 秒。
+    配有场景视频的重点镜头可用 shots[].portrait_focus=true 或 {framing,height,x,y,outline,blur}。
+    该效果默认描实白边，宽为短边的 1.8%。可用于多个相邻的场景镜头，按通用分镜节奏安排。省略原因见 portrait_skipped。
+    framing 默认 upper_body，对准头肩至腰部；height 控制大小，x 定水平中心，y 定下沿。
+    上层场景可用 stacked 或 scene_window，后者用 rect=[左,上,宽,高] 指定画框比例。
+    rounded_face_box 的 top.source 是场景动画，background_image 是静态底图，主镜头放进下方圆角人脸框。
+    相邻两次白边人物、上下分屏或方框类构图之间至少隔两个其他分镜。
     可通过 shots[].transition 指定剪映转场，通过 portable_transition={kind,frames,color?} 指定 MP4 对应的 dip/wipe_left/wipe_right。
     caption_decoration 可指定剪映字体、气泡、花字、动画、描边、阴影或底板。
     可移植字幕入场支持 rise/fade/slide_right/wipe_in，也可用 none 关闭。
@@ -126,6 +132,7 @@ async def compile_video_timeline(
             preview_frames=preview_frames, mixdown=mixdown, include_manifest=include_manifest, openfilm_project=openfilm_project,
             style_preset=style_preset, caption_decoration=caption_decoration, portable_caption_animation=portable_caption_animation,
             caption_theme=caption_theme, broll=broll, min_scene_seconds=min_scene_seconds,
+            enforce_layout_spacing=True,
         ),
         threaded=True,
     )

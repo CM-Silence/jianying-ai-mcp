@@ -13,16 +13,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Settings
+from .caption_placement import CaptionPresentation
 from .draft_ops import _safe_name
 from .editing_modules.layouts import read_interview_layout
 from .episode_broll import plan_broll
 from .jianying_audio_assets import _draft_file, resolve_jianying_audio
 from .media_info import parse_media_info
 from .motion_library import scene_html
-from .picture_pacing import check_picture_pacing
+from .picture_pacing import check_picture_pacing, review_repeated_takes
 from .production_graphics import ProductionError, absolute_file, create_output_folder, validate_canvas
 from .production_styles import StylePreset
-from .storyboard import MAX_BEATS, text_cues, transcript_cues
+from .portrait_beauty import beauty_strength
+from .storyboard import CAPTION_SYNC_ISSUES, MAX_BEATS, caption_mode_for, caption_transcripts, group_reviewed_cues, source_caption_cues, spoken_caption_rows, text_cues
 from .video_observer import analyze_video
 
 
@@ -58,8 +60,12 @@ class EditClip(_Record):
     sound: bool = Field(default=True, description="保留视频原声，关闭时也跳过自动转写。")
     caption: str | None = Field(default=None, description="定稿字幕。省略时读取原声字幕或本地转写，空串关闭。")
     chapter: str | None = Field(default=None, max_length=2000, description="小节编排标记，仅写入时间线元数据。")
+    repeat_reason: str | None = Field(default=None, description="用户确认使用同一原片区间回放的具体原因。")
     caption_mode: Literal["single", "stack", "blocks", "words"] | None = Field(
         default=None, description="默认按语义决定。普通陈述为单句，递进或列举逐项淡入。")
+    multi_captions: bool = Field(default=True, description="仅在用户要求该镜禁用多字幕时填 false。")
+    caption_presentation: CaptionPresentation | None = None
+    beauty: bool | float | None = Field(default=None, description="剪映原生磨皮开关或强度 0–1。卖家口播有对白时默认 0.20。")
     caption_sfx: bool | SoundReference = Field(default=True, description="只在标注的重点字幕入点使用。可指定真实剪映音效或关闭。")
     highlights: list[str] = Field(default_factory=list, description="字幕中需要强调的原词。")
     panel: PanelCard | None = Field(default=None, description="可选分屏图卡，用内置配方随镜头呈现要点。")
@@ -77,8 +83,11 @@ class Cut(_Record):
     frames: int = Field(gt=0)
     sound: bool
     chapter: str | None
+    repeat_reason: str | None = None
     panel: PanelCard | None = None
     caption_mode: Literal["single", "stack", "blocks", "words"] = "single"
+    caption_presentation: CaptionPresentation = "plain"
+    beauty: float = Field(default=0, ge=0, le=1)
     caption_sfx: bool | SoundReference = False  # Recipes saved before accent tracks stay silent.
     caption_sfx_relative: str | None = None
 
@@ -90,6 +99,8 @@ class Caption(_Record):
     highlights: list[str] = Field(default_factory=list)
     duck_bgm: bool = False
     caption_group: int | None = None
+    word_reveals: list[tuple[int, int]] | None = None
+    wrap_onsets: dict[int, int] = Field(default_factory=dict)
 
 
 class BrollCut(_Record):
@@ -99,6 +110,7 @@ class BrollCut(_Record):
     source_start: float = Field(ge=0)
     at_frame: int = Field(ge=0)
     frames: int = Field(gt=0)
+    speed: float | None = Field(default=None, ge=.1, le=100)
     layout: dict | None = None
 
     def placement(self, path: str, fps: int) -> dict:
@@ -109,6 +121,8 @@ class BrollCut(_Record):
             item["shot_id"] = self.shot_id
         if self.layout:
             item["layout"] = self.layout
+        if self.speed is not None:
+            item["speed"] = self.speed
         return item
 
 
@@ -200,12 +214,23 @@ def plan_edit(
                               relative=path.relative_to(root).as_posix() if root and path.is_relative_to(root) else None)
         catalog[path] = key, parse_media_info(settings, str(path))["media_info"]
 
-    cuts, captions, warnings = [], [], []
-    transcripts: dict[Path, list] = {}
-    cursor = 0
+    ranges = []
     for clip, path in zip(clips, paths, strict=True):
-        key, info = catalog[path]
+        _, info = catalog[path]
         first, frames = _source_frames(clip, info, fps)
+        ranges.append((first, frames))
+    repeats = review_repeated_takes([{"source": str(path), "start": first / fps, "end": (first + frames) / fps,
+                                      "repeat_reason": clip.repeat_reason}
+                                     for clip, path, (first, frames) in zip(clips, paths, ranges, strict=True)], fps)
+    if repeats:
+        detail = "、".join(f"第 {r['scene']} 镜复用第 {r['previous_scene']} 镜" for r in repeats)
+        raise ProductionError(f"原片选段重复（{detail}）。请重选源区间，有意回放时填写 repeat_reason。")
+
+    cuts, captions, warnings = [], [], []
+    transcripts = caption_transcripts(settings)
+    cursor = 0
+    for clip, path, (first, frames) in zip(clips, paths, ranges, strict=True):
+        key, info = catalog[path]
         sound = clip.sound and info["has_audio"]
         chapter = (clip.chapter or "").strip() or None
         if clip.panel:
@@ -228,30 +253,41 @@ def plan_edit(
                 raise ProductionError("caption_sfx 需要剪映音效素材")
             if root and file.is_relative_to(root):
                 relative = file.relative_to(root).as_posix()
+        requested = {"mode": clip.caption_mode} if clip.caption_mode is not None else {}
+        presentation = clip.caption_presentation or ("slant_stack" if clip.caption_mode == "stack" else "auto")
+        mode, authored_mode = caption_mode_for({**requested, "multi_captions": clip.multi_captions}, {})
         cuts.append(Cut(source_id=key, first=first, frames=frames, sound=sound, chapter=chapter, panel=clip.panel,
-                        caption_mode=clip.caption_mode or "blocks", caption_sfx=accent, caption_sfx_relative=relative))
+                        repeat_reason=clip.repeat_reason,
+                        caption_mode=mode, caption_presentation=presentation,
+                        caption_sfx=accent, caption_sfx_relative=relative))
         options = dict(offset=cursor / fps, fps=fps, highlights=clip.highlights, duck=sound,
-                       max_chars=14 if height >= width else 20, mode=clip.caption_mode or "blocks")
-        if clip.caption is None and sound:
-            if path not in transcripts:
+                       max_chars=14 if height >= width else 20, mode=mode)
+        if sound and clip.caption != "":
+            dialogue = source_caption_cues(transcripts, str(path))
+            if clip.caption is None and not dialogue:
                 analysis = analyze_video(settings, str(path), detail="transcript", max_frames=0,
                                          transcription="local", transcript_limit=0)
                 if analysis["transcript_status"] == "unavailable":
                     raise ProductionError(f"{path.name} 本地转写不可用: {analysis['transcript_warning']}")
-                transcripts[path] = json.loads(Path(analysis["report_path"]).read_text(encoding="utf-8"))["transcript"]
-            rows = transcript_cues(transcripts[path], source_start=first / fps,
-                                   source_end=(first + frames) / fps, **options)
-            if not rows:
-                warnings.append(f"镜头 {len(cuts)} 的选段未识别到对白，请复听。")
+                dialogue = json.loads(Path(analysis["report_path"]).read_text(encoding="utf-8"))["transcript"]
+                transcripts[str(path)] = dialogue
+            rows, sync = spoken_caption_rows(dialogue, clip.caption, None, source_start=first / fps,
+                                            source_end=(first + frames) / fps, punctuation="spaced",
+                                            group_source_cues=group_reviewed_cues({**requested, "presentation": presentation}), **options)
+            warnings.extend(f"镜头 {len(cuts)} 字幕{CAPTION_SYNC_ISSUES[issue]}" for issue in sync["issues"])
+            if sync["method"] == "source_transcript" and mode == "words" and not any(row.get("word_reveals") for row in rows):
+                cuts[-1].caption_mode = "single"
         else:
             rows = text_cues(clip.caption or "", seconds=frames / fps, **options)
-        if clip.caption_mode is None and not any(r.get("caption_group") is not None for r in rows):
+        cuts[-1].beauty = beauty_strength(clip.beauty if clip.beauty is not None else
+                                         bool(sound and rows and style_preset == "seller_reference"))
+        if not authored_mode and not any(r.get("caption_group") is not None for r in rows):
             cuts[-1].caption_mode = "single"
         for row in rows:
             row["start_frame"] = max(row["start_frame"], captions[-1].end_frame if captions else 0)
             row["end_frame"] = min(row["end_frame"], cursor + frames)
             if row["end_frame"] > row["start_frame"]:
-                captions.append(Caption(**row))
+                captions.append(Caption(wrap_onsets=row.pop("_wrap_onsets", {}), **row))
         cursor += frames
     inserts = []
     planned = []
@@ -273,11 +309,13 @@ def plan_edit(
             inserts.append(BrollCut(source_id=source_ids[path], shot_id=row.get("shot_id"),
                                     native_stock="native_size" in row,
                                     source_start=row["source_start"], at_frame=row["start_frame"],
-                                    frames=row["end_frame"] - row["start_frame"], layout=row.get("layout")))
+                                    frames=row["end_frame"] - row["start_frame"], layout=row.get("layout"),
+                                    speed=row["speed"] if abs(row["speed"] - 1) > 1e-6 else None))
     check_picture_pacing([{"source": c.source_id, "source_start_frame": c.first, "frames": c.frames,
+                           "kind": "talk" if c.sound else "media",
                            "_still_image": catalog[path][1]["type"] == "image",
                            "layout": c.panel.model_dump() if c.panel else None} for c, path in zip(cuts, paths)],
-                         planned, fps, style_preset, min_scene_seconds)
+                         planned, fps, style_preset, min_scene_seconds, enforce_layout_spacing=True)
     recipe = EditRecipe(schema_version=1, producer_version=version("jianying-ai-mcp"), name=name,
                         min_scene_seconds=min_scene_seconds, adaptive_captions=True,
                         width=width, height=height, fps=fps, style_preset=style_preset, music=music,
@@ -326,7 +364,8 @@ def read_edit_inputs(
         if cut.source_id not in paths:
             raise ProductionError(f"镜头引用未知素材 {cut.source_id}")
         shots.append({"source": paths[cut.source_id], "frames": cut.frames, "source_start_frame": cut.first,
-                      "volume": int(cut.sound), "chapter": cut.chapter or None})
+                      "volume": int(cut.sound), "kind": "talk" if cut.sound else "media", "chapter": cut.chapter or None,
+                      **({"beauty": cut.beauty} if cut.beauty else {})})
     inserts = []
     for cut in recipe.broll:
         if cut.source_id not in paths:

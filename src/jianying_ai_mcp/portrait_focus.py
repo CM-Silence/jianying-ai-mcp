@@ -1,0 +1,275 @@
+"""Offline moving portrait matte and a separate defocused camera plate for Jianying."""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from contextlib import contextmanager
+from functools import lru_cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import cv2
+import numpy as np
+
+from .caption_faces import _detect
+from .media_info import parse_media_info
+from .media_prepare import run_ffmpeg
+from .openfilm_runtime import runtime_roots
+from .production_graphics import ProductionError
+from .production_layouts import ALPHA_MOV
+
+
+class NoPortraitDetected(ProductionError):
+    pass
+
+
+def portrait_options(value):
+    if value is None or value is False:
+        return None
+    raw = {} if value is True else value
+    limits = {"height": (.64, .25, 1.), "x": (.50, 0., 1.), "y": (1., 0., 1.25), "outline": (.018, .002, .035),
+              "blur": (.035, .008, .09)}
+    if not isinstance(raw, dict) or raw.keys() - limits.keys() - {"framing"}:
+        raise ProductionError("portrait_focus 支持 true 或含 framing、height、x、y、outline、blur 的对象")
+    framing = raw.get("framing", "upper_body")
+    if framing not in ("upper_body", "full"):
+        raise ProductionError("portrait_focus.framing 支持 upper_body 和 full")
+    options = {"framing": framing}
+    for key, (default, low, high) in limits.items():
+        number = raw.get(key, default)
+        if type(number) not in (float, int) or not low <= number <= high:
+            raise ProductionError(f"portrait_focus.{key} 的范围是 {low:g}–{high:g}")
+        options[key] = float(number)
+    return options
+
+
+@lru_cache(maxsize=1)
+def _session():
+    import onnxruntime as ort
+
+    for root in runtime_roots():
+        model = root / "node_modules/openfilm/models/vision/portrait.onnx"
+        if model.is_file():
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 4
+            return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+    raise ProductionError("人像分镜缺少 OpenFilm 随附的 MODNet 模型 portrait.onnx，请安装项目锁定的 OpenFilm 运行时。")
+
+
+def _matte(session, frame):
+    h, w = frame.shape[:2]
+    ratio = min(512 / min(h, w), 768 / max(h, w), 1.)
+    size = tuple(max(32, 32 * round(n * ratio / 32)) for n in (w, h))
+    rgb = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)[:, :, ::-1]
+    tensor = np.ascontiguousarray((rgb.astype(np.float32) / 127.5 - 1).transpose(2, 0, 1)[None])
+    alpha = session.run(None, {session.get_inputs()[0].name: tensor})[-1][0, 0]
+    return cv2.resize((alpha.clip(0, 1) * 255).round().astype(np.uint8), (w, h))
+
+
+def _subject_alpha(alpha):
+    """Keep the speaker and nearby detached details, without outlining distant matte specks."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((alpha >= 128).astype(np.uint8))
+    if count <= 1:
+        return np.zeros_like(alpha)
+    main = 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())
+    x, y, w, h, area = stats[main]
+    keep = np.zeros(count, np.uint8)
+    for index, (left, top, width, height, size) in enumerate(stats[1:], 1):
+        if (size >= max(3, area * .001) and left <= x + 1.2*w and left + width >= x - .2*w
+                and top <= y + 1.1*h and top + height >= y - .1*h):
+            keep[index] = 1
+    support = cv2.dilate(keep[labels], np.ones((5, 5), np.uint8))
+    return alpha * support
+
+
+def _aligned_neighbor(current, neighbor):
+    """Estimate motion at preview size, then sample the neighbour at the current frame's coordinates."""
+    gray, alpha = current[1:]
+    other_gray, other_alpha = neighbor[1:]
+    flow = cv2.calcOpticalFlowFarneback(gray, other_gray, None, .5, 3, 15, 3, 5, 1.2, 0)
+    h, w = alpha.shape
+    flow = cv2.resize(flow, (w, h)) * np.float32([w / gray.shape[1], h / gray.shape[0]])
+    flow[:, :, 0] += np.arange(w, dtype=np.float32)
+    flow[:, :, 1] += np.arange(h, dtype=np.float32)[:, None]
+    return cv2.remap(other_alpha, flow, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def _stable_frames(reader, session, w, h, frames):
+    size = (max(8, round(288 * w / max(w, h))), max(8, round(288 * h / max(w, h))))
+    def read():
+        data = reader.read(w * h * 3)
+        if len(data) != w * h * 3:
+            raise ProductionError("人像分镜未读到完整的源帧，请核对口播源区间")
+        frame = np.frombuffer(data, np.uint8).reshape(h, w, 3)
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        return frame, cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), _subject_alpha(_matte(session, frame))
+
+    previous, current = None, read()
+    for index in range(frames):
+        following = read() if index + 1 < frames else None
+        alpha = current[2]
+        change = 0.
+        if previous is not None:
+            left = _aligned_neighbor(current, previous)
+            if following is not None:
+                right = _aligned_neighbor(current, following)
+                # Median of three motion-aligned mattes rejects one-frame holes and excursions.
+                alpha = np.clip(alpha, np.minimum(left, right), np.maximum(left, right))
+            mask, prior = alpha >= 128, left >= 128
+            change = np.count_nonzero(mask ^ prior) / max(1, np.count_nonzero(mask | prior))
+        yield current[0], alpha, change
+        previous, current = (current[0], current[1], alpha), following
+
+
+def _placement(alpha, width, height, options, faces=()):
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 128).astype(np.uint8))
+    if count <= 1:
+        return None
+    subject = 1 + stats[1:, cv2.CC_STAT_AREA].argmax()
+    x, y, w, h, area = stats[subject]
+    if area < .012 * alpha.size or h < .14 * alpha.shape[0]:
+        return None
+    # Lock the transform for the whole take. Hands moving on a later frame never move the camera.
+    center_x, bottom = x + w / 2, int(y + h)
+    if options["framing"] == "upper_body":
+        ih, iw = alpha.shape
+        face_boxes = [(l * iw, t * ih, r * iw, b * ih) for l, t, r, b in faces
+                      if labels[min(ih - 1, int((t + b) * ih / 2)), min(iw - 1, int((l + r) * iw / 2))] == subject]
+        if face_boxes:
+            l, t, r, b = max(face_boxes, key=lambda box: (box[2] - box[0]) * (box[3] - box[1]))
+            center_x = (l + r) / 2
+            face_h = b - t
+            head_top = max(y, t - .5 * face_h)
+            # Anchor the lower cut to the face rather than a chair, skirt or cushion in the matte.
+            bottom = min(bottom, round(b + 1.85 * face_h))
+            scale = min(options["height"] * height / (bottom - head_top), .80 * width / (r - l))
+        else:
+            bottom = int(y + max(1, round(.63 * h)))
+            scale = options["height"] * height / (bottom - y)
+    else:
+        scale = min(options["height"] * height / h, .98 * width / w)
+    rect = [round(options["x"] * width - center_x * scale), round(options["y"] * height - bottom * scale),
+            max(1, round(alpha.shape[1] * scale)), max(1, round(alpha.shape[0] * scale))]
+    return rect, max(.5, options["outline"] * min(width, height) / scale), bottom
+
+
+def _outlined(frame, alpha, radius):
+    # Stroke the confident silhouette; dilating the soft model matte also expands its haze.
+    outside = (alpha < 128).astype(np.uint8)
+    distance = cv2.distanceTransform(outside, cv2.DIST_L2, 5)
+    outer = (255 * np.clip(radius + 1 - distance, 0, 1)).round().astype(np.uint8)
+    # Keep a soft inner hairline. The outermost antialiased pixels carry pure white.
+    weight = np.clip((alpha.astype(np.float32) - 32) / (240 - 32), 0, 1)
+    weight[outer < 255] = 0
+    rgb = (255 - (255 - frame) * weight[..., None]).round().astype(np.uint8)
+    return np.dstack((rgb, outer))
+
+
+@contextmanager
+def _pipe(command, log, **streams):
+    # A failed model inference or a closed encoder must also release the other end of the pipeline.
+    with subprocess.Popen(command, stderr=log, **streams) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def _render(settings, folder, clip, width, height, fps, options):
+    session = _session()
+    info = parse_media_info(settings, clip["source"])["media_info"]
+    sw, sh = info["display_width"], info["display_height"]
+    fit = min(width / sw, height / sh, 1.)
+    w, h = (max(2, 2 * round(n * fit / 2)) for n in (sw, sh))
+    duration = clip["source_duration"] / 1e6
+    frames = max(1, round(duration * fps))
+    source = ["-protocol_whitelist", "file", "-ss", f'{clip["source_start"] / 1e6:.6f}',
+              "-t", f"{duration:.6f}", "-i", clip["source"]]
+    # Both layers sample exactly the same source clock, including VFR and display rotation.
+    clock = f"fps={fps},tpad=stop_mode=clone:stop_duration={2/fps:.8f}"
+    sigma = max(1, options["blur"] * min(width, height))
+    run_ffmpeg(settings, [*source, "-map", "0:V:0", "-map", "0:a:0?", "-vf",
+                          f"{clock},scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,"
+                          f"crop={width}:{height},setsar=1,gblur=sigma={sigma:.3f}:steps=3",
+                          "-t", f"{frames/fps:.8f}", "-map_metadata", "-1", "-c:v", "libx264", "-preset", "fast",
+                          "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(folder / "background.mp4")])
+    cmd = [str(settings.ffmpeg_exe), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    decoder = [*cmd, *source, "-map", "0:V:0", "-an", "-vf", f"{clock},scale={w}:{h},setsar=1",
+               "-frames:v", str(frames), "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"]
+    encoder = [*cmd, "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", f"{w}x{h}",
+               "-framerate", str(fps), "-i", "pipe:0", "-an", *ALPHA_MOV, str(folder / "foreground.mov")]
+    placement = None
+    worst_change, worst_frame = 0., 0
+    missing = 0
+    log_path = folder / "ffmpeg.log"
+    try:
+        with (log_path.open("wb") as log, _pipe(decoder, log, stdout=subprocess.PIPE) as reader,
+              _pipe(encoder, log, stdin=subprocess.PIPE) as writer):
+            for index, (frame, alpha, change) in enumerate(_stable_frames(reader.stdout, session, w, h, frames)):
+                if change > worst_change:
+                    worst_change, worst_frame = change, index
+                if np.count_nonzero(alpha >= 128) < .012 * alpha.size:
+                    missing += 1
+                if placement is None:
+                    faces = _detect(frame) if options["framing"] == "upper_body" else ()
+                    placement = _placement(alpha, width, height, options, faces)
+                rgba = _outlined(frame, alpha, placement[1]) if placement else np.zeros((h, w, 4), np.uint8)
+                if placement and options["framing"] == "upper_body":
+                    # Cut after adding the outline so there is no horizontal white stripe at the waist.
+                    rgba[placement[2]:] = 0
+                writer.stdin.write(rgba.tobytes())
+            writer.stdin.close()
+            if writer.wait() or reader.wait():
+                raise ProductionError("人像分镜的透明视频编码失败")
+    except (BrokenPipeError, ProductionError) as exc:
+        detail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-1000:]
+        raise ProductionError(f"人像分镜处理失败：{detail or exc}") from exc
+    if placement is None:
+        raise NoPortraitDetected("该区间未提取到可用人物，请选择讲者清晰的实拍区间")
+    if missing or worst_change > .55:
+        raise NoPortraitDetected(f"人物轮廓连续帧不稳定：{frames} 帧中 {missing} 帧缺少人物，"
+                                 f"最大轮廓变化 {worst_change:.0%}（镜内 {worst_frame/fps:.2f} 秒）。请换用稳定区间。")
+    log_path.unlink()
+    (folder / "placement.json").write_text(json.dumps(placement[0]), encoding="utf-8")
+    review = {"frames_checked": frames, "fps": fps, "worst_frame": worst_frame,
+              "worst_at_seconds": round(worst_frame / fps, 3), "max_aligned_change": round(worst_change, 4)}
+    (folder / "temporal.json").write_text(json.dumps(review), encoding="utf-8")
+
+
+def portrait_layers(settings, clip, width, height, fps, options):
+    if width % 2 or height % 2:
+        raise ProductionError("人像分镜画幅的宽高须为偶数")
+    source = Path(clip["source"])
+    stat = source.stat()
+    # A change of screen position only moves the editable track. Reuse the same matte and plate.
+    centered = {**options, "x": .5, "y": 1.}
+    key = [4, str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
+           clip["source_duration"], width, height, fps, centered]
+    digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:32]
+    root = settings.work_root / "portrait_focus"
+    root.mkdir(parents=True, exist_ok=True)
+    folder = root / digest
+    if not folder.is_dir():
+        with TemporaryDirectory(dir=root) as scratch:
+            stage = Path(scratch) / "layers"
+            stage.mkdir()
+            _render(settings, stage, clip, width, height, fps, centered)
+            try:
+                stage.rename(folder)
+            except OSError:
+                if not folder.is_dir():
+                    raise
+    rect = json.loads((folder / "placement.json").read_text(encoding="utf-8"))
+    rect[0] += round((options["x"] - .5) * width)
+    rect[1] += round((options["y"] - 1.) * height)
+    x, y, w, h = rect
+    scale = max(w / width, h / height)
+    background = {**clip, "source": str(folder / "background.mp4"), "source_start": 0}
+    foreground = {"source": str(folder / "foreground.mov"), "start": clip["start"], "duration": clip["duration"],
+                  "source_start": 0, "source_duration": clip["source_duration"], "volume": 0, "_overlay_alpha": True,
+                  "_temporal_review": json.loads((folder / "temporal.json").read_text(encoding="utf-8")),
+                  "panel_rect": rect, "clip": {"scale_x": scale, "scale_y": scale,
+                  "transform_x": (2 * x + w) / width - 1, "transform_y": 1 - (2 * y + h) / height}}
+    return background, foreground

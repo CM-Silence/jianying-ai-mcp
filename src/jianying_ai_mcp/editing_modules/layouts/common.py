@@ -34,6 +34,9 @@ class InterviewLayout:
     # How the secondary picture fills its panel: "cover" crops to fill, "contain"
     # shows the whole frame on the layout background.
     top_fit: str = "cover"
+    feather: int = 0
+    background_image: str | None = None
+    bottom_radius: int = 0
 
     @property
     def main_rect(self) -> Rect:
@@ -58,6 +61,7 @@ def split_parameters(kind: str, top_fraction: float, background: str) -> dict[st
         f"{LAYOUT_PATH}.main": '选填。主镜头所在栏位，"bottom"（默认）或 "top"；副画面占另一栏。',
         f"{LAYOUT_PATH}.top.source_start_frame": "选填。上方视频的源起始帧，默认 0。",
         f"{LAYOUT_PATH}.top.source_frames": "选填。上方视频使用的源帧数，默认为当前镜头帧数。",
+        f"{LAYOUT_PATH}.top.speed": "选填。副画面播放倍速，0.8 放慢、1.25 加速。与 source_frames 择一。",
         f"{LAYOUT_PATH}.top.focus": f"选填。上方横纵裁切重心，每项取 0–1，默认 {list(TOP_FOCUS)}。",
         f"{LAYOUT_PATH}.bottom_focus": f"选填。下方横纵裁切重心，每项取 0–1，默认 {list(BOTTOM_FOCUS)}。",
         f"{LAYOUT_PATH}.top_fraction": f"选填。上方面板高度占比，取 {MIN_TOP_FRACTION:.2f}–{MAX_TOP_FRACTION:.2f}，默认 {top_fraction}。",
@@ -79,7 +83,10 @@ def read_split_layout(
     default_top_fraction: float, default_background: str,
     rectangles: Callable[[int, int, int], tuple[Rect, Rect]], bottom_frame_color: str | None = None,
 ) -> InterviewLayout:
-    if set(raw) - {"kind", "top", "top_fraction", "bottom_focus", "background", "main"}:
+    fields = {"kind", "top", "top_fraction", "bottom_focus", "background", "main"}
+    if raw["kind"] == "stacked":
+        fields.add("feather")
+    if set(raw) - fields:
         raise ProductionError(f"{label} 需要 kind，可指定 top、top_fraction、bottom_focus、background、main")
     main = raw.get("main", "bottom")
     if main not in ("bottom", "top"):
@@ -88,13 +95,15 @@ def read_split_layout(
         raise ProductionError(f"{label} 分屏画幅的宽高须为偶数")
     source = raw.get("top")
     if not isinstance(source, dict) or "source" not in source or set(source) - {
-        "source", "source_start_frame", "source_frames", "focus", "fit",
+        "source", "source_start_frame", "source_frames", "focus", "fit", "speed",
     }:
-        raise ProductionError(f"{label}.top 需要本地 source，可指定源帧区间、focus 及 fit")
+        raise ProductionError(f"{label}.top 需要本地 source，可指定源帧区间、focus、fit 或 speed")
     fit = source.get("fit", "cover")
     if fit not in ("cover", "contain"):
         raise ProductionError(f"{label}.top.fit 须为 cover 或 contain")
     fraction = raw.get("top_fraction", default_top_fraction)
+    if fraction == "auto" and raw["kind"] == "stacked":
+        fraction = default_top_fraction  # Video geometry is available at timeline compilation.
     if type(fraction) not in (int, float) or not MIN_TOP_FRACTION <= fraction <= MAX_TOP_FRACTION:
         raise ProductionError(f"{label}.top_fraction 须为 {MIN_TOP_FRACTION:.2f}–{MAX_TOP_FRACTION:.2f}")
     background = raw.get("background", default_background)
@@ -103,9 +112,15 @@ def read_split_layout(
 
     split = 2 * round(height * fraction / 2)
     top, bottom = rectangles(width, height, split)
+    feather = raw.get("feather", .05) if raw["kind"] == "stacked" else 0
+    if type(feather) not in (int, float) or not 0 <= feather <= .12:
+        raise ProductionError(f"{label}.feather 须为画布高度的 0–0.12")
+    feather_px = 4 * max(1, round(height * feather / 4)) if feather else 0
+    if feather_px:
+        bottom = (0, split, width, height - split)
     return InterviewLayout(
         raw["kind"], source, top, bottom,
         _focus(source.get("focus", TOP_FOCUS), f"{label}.top.focus"),
         _focus(raw.get("bottom_focus", BOTTOM_FOCUS), f"{label}.bottom_focus"), background,
-        bottom_frame_color, main, fit,
+        bottom_frame_color, main, fit, feather_px,
     )

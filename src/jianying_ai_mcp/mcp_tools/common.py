@@ -6,7 +6,7 @@ from typing import Any
 
 from mcp.server.fastmcp import Context
 
-from ..config import Settings, compatibility_notice
+from ..config import Settings
 
 
 async def _stage(ctx: Context, current: int, total: int, title: str) -> None:
@@ -22,7 +22,6 @@ async def run_tool(
     threaded: bool = False,
 ) -> dict[str, Any]:
     settings = Settings.from_env()
-    compatibility = compatibility_notice(settings)
     total = max(1, len(stages) - 1)
     await _stage(ctx, 0, total, stages[0])
     try:
@@ -36,8 +35,7 @@ async def run_tool(
             "success": False,
             "error_type": type(exc).__name__,
             "error": str(exc),
-            "compatibility": compatibility,
         }
     for index, title in enumerate(stages[1:], start=1):
         await _stage(ctx, index, total, title)
-    return {"success": True, **result, "compatibility": compatibility}
+    return {"success": True, **result}

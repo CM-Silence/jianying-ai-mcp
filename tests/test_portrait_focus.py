@@ -1,0 +1,204 @@
+import unittest
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import numpy as np
+
+from jianying_ai_mcp.caption_faces import _caption_scenes
+from jianying_ai_mcp.config import Settings
+from jianying_ai_mcp.editing_modules.layouts import read_interview_layout
+from jianying_ai_mcp.episode_broll import _layout, broll_tracks
+from jianying_ai_mcp.picture_pacing import PortraitPacing
+from jianying_ai_mcp.portrait_focus import _outlined, _placement, portrait_options
+from jianying_ai_mcp.production import compile_video_timeline
+from jianying_ai_mcp.production_graphics import ProductionError
+from jianying_ai_mcp.video_script import _scenes
+
+
+class PortraitFocusTests(unittest.TestCase):
+    def test_compiler_keeps_subject_over_both_scene_routes_and_reuses_the_matte(self):
+        assets = Path(__file__).resolve().parents[1] / "test_assets"
+        camera, scene = (str(assets / n) for n in ("compat_test_video.mp4", "compat_test_video_alt.mp4"))
+        settings = Settings.from_env()
+        if not settings.ffmpeg_exe or not settings.ffprobe_exe:
+            self.skipTest("需要 FFmpeg 和 FFprobe")
+        build = assets.parent / ".build"
+        build.mkdir(exist_ok=True)
+
+        def matte(_, frame):
+            alpha = np.zeros(frame.shape[:2], np.uint8)
+            h, w = alpha.shape
+            alpha[h // 4:, w // 3:2 * w // 3] = 255
+            return alpha
+
+        with TemporaryDirectory(dir=build) as tmp, patch("jianying_ai_mcp.portrait_focus._session"), \
+             patch("jianying_ai_mcp.portrait_focus._matte", side_effect=matte) as infer:
+            settings = replace(settings, work_root=Path(tmp))
+            shot = {"source": camera, "source_start_frame": 12, "frames": 12, "portrait_focus": {"x": .2}}
+            window = {"kind": "scene_window", "top": {"source": scene}}
+            args = {"fps": 12, "width": 320, "height": 480, "include_manifest": True}
+            local = compile_video_timeline(settings, "画窗", [{**shot, "layout": window}], openfilm_project=True, **args)
+            self.assertTrue(Path(local["openfilm_project_path"]).exists())
+            moved = {**shot, "portrait_focus": {"x": .55, "y": .9}}
+            stock = compile_video_timeline(settings, "分屏", [moved], broll=[
+                {"source": scene, "at": 0, "duration": 1, "layout": {"kind": "stacked"}}], **args)
+            self.assertEqual(infer.call_count, 12)
+            for result, track in ((local, "分屏上方画面"), (stock, "补充镜头")):
+                tracks = {t["name"]: t["segments"] for t in result["manifest"]["tracks"]}
+                self.assertEqual(list(tracks), ["主画面", track, "白边人物"])
+                self.assertEqual(tracks["主画面"][0]["volume"], 1)
+                subject, = tracks["白边人物"]
+                self.assertTrue(subject["_overlay_alpha"])
+                self.assertEqual((subject["volume"], subject["source_start"], subject["duration"]), (0, 0, 1_000_000))
+                self.assertEqual(result["portrait_beats"], [1])
+                review, = result["portrait_temporal_review"]
+                self.assertEqual((review["beat"], review["frames_checked"], review["fps"]), (1, 12, 12))
+            original = local["manifest"]["tracks"][-1]["segments"][0]
+            shifted = stock["manifest"]["tracks"][-1]["segments"][0]
+            self.assertEqual(original["source"], shifted["source"])
+            self.assertEqual([a - b for a, b in zip(shifted["panel_rect"], original["panel_rect"])], [112, -48, 0, 0])
+            matte_frame = subprocess.check_output([str(settings.ffmpeg_exe), "-loglevel", "error", "-i", original["source"],
+                                                   "-vf", "alphaextract,scale=320:-1", "-frames:v", "1", "-f", "rawvideo",
+                                                   "-pix_fmt", "gray", "pipe:1"])
+            rows = np.frombuffer(matte_frame, np.uint8).reshape(-1, 320)
+            self.assertGreater(rows[: len(rows) // 2].max(), 200)
+            self.assertLess(rows[-len(rows) // 5:].max(), 5)
+            episode = compile_video_timeline(settings, "场景节奏", [shot, {**shot, "layout": window},
+                                         {**moved, "layout": window}], **args)
+            self.assertEqual(episode["portrait_beats"], [2, 3])
+            self.assertEqual([row["beat"] for row in episode["portrait_skipped"]], [1])
+            layers = {t["name"]: t["segments"] for t in episode["manifest"]["tracks"]}
+            self.assertEqual(layers["主画面"][0]["source"], camera)
+            self.assertEqual(len(layers["分屏上方画面"]), 2)
+            self.assertEqual([s["start"] for s in layers["白边人物"]], [1_000_000, 2_000_000])
+            self.assertEqual(infer.call_count, 12)
+
+    def test_temporal_matte_repairs_one_frame_dropout_and_distant_specks(self):
+        from io import BytesIO
+        from jianying_ai_mcp.portrait_focus import _stable_frames
+        frames = 7
+        frame = np.zeros((96, 80, 3), np.uint8)
+        healthy = np.zeros(frame.shape[:2], np.uint8)
+        healthy[15:90, 22:58] = 255
+        noisy = healthy.copy()
+        noisy[2:4, 2:4] = 255
+        masks = [noisy, noisy, healthy * 0, noisy, noisy, noisy, noisy]
+        with patch("jianying_ai_mcp.portrait_focus._matte", side_effect=masks):
+            stable = list(_stable_frames(BytesIO(frame.tobytes()*frames), None, 80, 96, frames))
+        self.assertEqual(len(stable), frames)
+        self.assertTrue(all(np.array_equal(matte, healthy) for _, matte, _ in stable))
+        self.assertTrue(all(change == 0 for _, _, change in stable))
+
+    def test_stroke_preserves_transparency_and_opaque_person_pixels(self):
+        alpha = np.zeros((96, 64), np.uint8)
+        alpha[24:80, 12:40] = 255
+        camera = np.full((*alpha.shape, 3), 32, np.uint8)
+        layer = _outlined(camera, alpha, 2)
+        self.assertEqual(layer[36, 10].tolist(), [255, 255, 255, 255])
+        self.assertEqual(layer[36, 20].tolist(), [32, 32, 32, 255])
+        self.assertEqual(layer[36, 7, 3], 0)
+        rect, _, cut = _placement(alpha, 360, 640, portrait_options({"framing": "full", "height": .6, "x": .3}))
+        self.assertEqual(cut, 80)
+        self.assertAlmostEqual(rect[0] + 26 * rect[2] / 64, .3 * 360, delta=1)
+        self.assertAlmostEqual(rect[1] + 80 * rect[3] / 96, 640, delta=1)
+        self.assertIsNone(_placement(alpha * 0, 360, 640, portrait_options(True)))
+
+    def test_soft_matte_has_a_solid_wider_stroke_and_one_pixel_outer_edge(self):
+        self.assertEqual(portrait_options(True)["outline"], .018)
+        alpha = np.tile(np.clip((np.arange(80) - 30) * 12 + 128, 0, 255).astype(np.uint8), (40, 1))
+        camera = np.full((*alpha.shape, 3), 32, np.uint8)
+        row = _outlined(camera, alpha, 8.5)[20]
+        self.assertTrue((row[:21, 3] == 0).all())
+        self.assertTrue(0 < row[21, 3] < 255)
+        self.assertTrue((row[22:, 3] == 255).all())
+        self.assertEqual(row[22].tolist(), [255] * 4)
+        self.assertEqual(row[55].tolist(), [32, 32, 32, 255])
+
+    def test_sparse_effect_only_uses_complete_video_panels(self):
+        def panel(kind, start, duration, source):
+            return {"layout": {"kind": kind}, "source": source, "at": start, "duration": duration}
+
+        pacing = PortraitPacing(10, [panel("inset", 0, 3, "spark.mov"), panel("stacked", 3, 3, "still.png"),
+                                     panel("stacked", 6, 2, "studio.mp4"), panel("scene_window", 9, 3, "studio.mp4")])
+        for i in range(3):
+            self.assertIsNotNone(pacing.skip_reason(i + 1, i * 30, (i + 1) * 30, scene_in_shot=False))
+        self.assertIsNone(pacing.skip_reason(4, 90, 120, scene_in_shot=False))
+        self.assertIsNone(pacing.skip_reason(5, 120, 150, scene_in_shot=True))
+        self.assertIsNone(pacing.skip_reason(6, 689, 699, scene_in_shot=True))
+        self.assertIsNone(pacing.skip_reason(7, 690, 720, scene_in_shot=True))
+        self.assertIsNone(pacing.skip_reason(8, 1390, 1400, scene_in_shot=True))
+
+    def test_script_preserves_stock_search_and_normal_camera_when_effect_is_omitted(self):
+        camera = {"kind": "talk", "source": "camera.mp4", "start": 0, "end": 4,
+                  "portrait_focus": True, "captions": False}
+        push = {**camera, "scene_preset": "story_push", "portrait_focus": False}
+        rows = list(_scenes({"name": "节奏", "beats": [camera, {**camera, "stock": {"query": "仓库打包"}}, camera, push,
+                          {**camera, "layout": {"kind": "stacked", "with": {"media": {"source": "doors.mp4"}}}}]}, {}))
+        self.assertEqual(rows[0]["picture"], "实拍")
+        self.assertIn("portrait_skip_reason", rows[0])
+        self.assertEqual(rows[1]["query"], "仓库打包")
+        self.assertIn("白边人物", rows[1]["picture"])
+        self.assertTrue(rows[4]["portrait_focus"])
+        self.assertNotIn("portrait_skip_reason", rows[4])
+
+    def test_script_chooses_eligible_scenes_with_two_other_shots_between(self):
+        camera = {"kind": "talk", "source": "camera.mp4", "end": 12, "captions": False}
+        scene = {**camera, "end": 6, "stock": {"query": "设计师现场打样"}}
+        push = {**camera, "scene_preset": "story_push"}
+        spec = {"name": "选镜", "beats": [camera, scene, camera, push, scene, camera]}
+        def check(script):
+            review = {}
+            rows = list(_scenes(script, {}, portrait_review=review))
+            return [r["scene"] for r in rows if r.get("portrait_focus")], review["status"]
+        self.assertEqual(check(spec), ([2, 5], "automatic"))
+        with self.assertRaisesRegex(ProductionError, "至少要隔两个"):
+            check({**spec, "beats": [camera, scene, scene, camera]})
+        self.assertEqual(check({**spec, "beats": [camera, {**scene, "portrait_focus": False}, camera, push, scene]}),
+                         ([5], "automatic"))
+        self.assertEqual(check({**spec, "beats": [camera, scene]}), ([2], "automatic"))
+        self.assertEqual(check({**spec, "portrait_skip_reason": "观众需要看清整个操作界面"}), ([], "editorial_skip"))
+        self.assertEqual(check({**spec, "beats": [camera] * 3}), ([], "no_suitable_scene"))
+
+    def test_default_upper_body_framing_uses_speakers_face_and_visible_waist(self):
+        alpha = np.zeros((1000, 600), np.uint8)
+        alpha[100:, 80:550] = 255
+        options = portrait_options({"height": .62, "x": .38, "y": .96})
+        faces = [(0, .06, .1, .14), (.34, .15, .54, .30)]
+        rect, _, cut = _placement(alpha, 540, 960, options, faces)
+        self.assertLess(cut, 650)
+        self.assertGreater(cut, 500)
+        self.assertAlmostEqual(rect[1] + cut * rect[3] / 1000, .96 * 960, delta=1)
+        self.assertAlmostEqual(rect[0] + .44 * rect[2], .38 * 540, delta=1)
+        self.assertAlmostEqual((cut - 100) * rect[3] / 1000, .62 * 960, delta=1)
+        _, _, fallback = _placement(alpha, 540, 960, options)
+        self.assertTrue(500 < fallback < 750)
+        with self.assertRaises(ProductionError):
+            portrait_options({"framing": "unsupported"})
+
+    def test_uploaded_and_stock_scene_windows_share_coordinates(self):
+        config = {"kind": "scene_window", "rect": [.1, .15, .8, .25]}
+        camera = read_interview_layout({**config, "top": {"source": "scene"}}, 360, 640, "shot")
+        stock = _layout({"source": "scene", "layout": config}, 360, 640)
+        self.assertEqual(camera.secondary_rect, (36, 96, 288, 160))
+        self.assertEqual(camera.secondary_rect, stock.secondary_rect)
+        self.assertEqual(camera.top_fit, stock.top_fit)
+        self.assertEqual(camera.main_rect, (0, 0, 360, 640))
+        with self.assertRaises(ProductionError):
+            _layout({"source": "scene", "layout": {**config, "rect": [.2, 0, .9, .5]}}, 360, 640)
+
+    def test_split_stock_foreground_leaves_camera_visible_and_drives_face_checks(self):
+        base = {"source": "camera.mp4", "start": 0, "duration": 1_000_000}
+        row = {"source": "stock.mp4", "start_frame": 0, "end_frame": 24, "source_start": 0,
+               "source_duration_us": 1_000_000, "layout": {"kind": "stacked"}}
+        with patch("jianying_ai_mcp.episode_broll.parse_media_info", return_value={"media_info": {"type": "video"}}), \
+             patch("jianying_ai_mcp.episode_broll.prepare_layout_panel", return_value=base) as panel:
+            tracks = broll_tracks(None, Path("."), [row], [(base, False)], fps=24, width=360, height=640,
+                                  portrait_shots={0})
+        self.assertEqual([track["name"] for track in tracks], ["补充镜头"])
+        self.assertEqual(panel.call_args.kwargs["edge"][0], "bottom")
+        person = {**base, "source": "foreground.mov"}
+        tracks.append({"type": "video", "name": "白边人物", "segments": [person]})
+        self.assertIs(_caption_scenes(tracks)[0][2], person)

@@ -8,16 +8,18 @@ import sys
 import uuid
 from fractions import Fraction
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any
 
 import pyJianYingDraft as draft
 from pyJianYingDraft.animation import SegmentAnimations, Text_animation
 from pyJianYingDraft.metadata import AudioSceneEffectType, SpeechToSongType, ToneEffectType
 
-from .config import Settings, compatibility_notice, detected_jianying_version
+from .config import Settings, detected_jianying_version
 from .draft_crypto import DraftCryptoError, load_draft_json
 from .media_info import MediaProbeError, _probe_streams
 from .editing_modules.captions.highlights import COLOR as HIGHLIGHT_COLOR
+from .editing_modules.captions.contrast import with_caption_contrast
 from .native_audio import NativeAudioMaterial, audio_material_from_item
 from .broll_library import resolve_broll_shot
 from .native_stock import NativeStockMaterial, write_stock_metadata
@@ -588,10 +590,9 @@ def _srt_highlights(
 
 
 def _caption_reference(
-    parts: dict[str, Any], style: dict[str, Any] | None, clip: dict[str, Any], *, native: bool = False,
+    parts: dict[str, Any], style: dict[str, Any] | None, clip: dict[str, Any],
 ) -> draft.TextSegment:
-    border = {"color": [0, 0, 0], "width": 40} if native else None
-    return _text_segment({"text": "", "duration": 1, "style": style, "clip": clip, "border": border, **parts})
+    return _text_segment({"text": "", "duration": 1, "style": style, "clip": clip, **with_caption_contrast(parts)})
 
 
 def _sticker_segment(item: dict[str, Any]) -> Any:
@@ -700,14 +701,63 @@ def _publish(staged: Path, target: Path) -> None:
         raise
 
 
-def _set_published_identity(staged: Path, target: Path, duration_us: int) -> None:
+def _revision_target(target: Path) -> tuple[str, tuple[int, ...]]:
+    if (target / ".locked").exists():
+        raise ManifestError(f"目标草稿正被剪映占用，请关闭草稿后修订: {target}")
+    meta_path = target / "draft_meta_info.json"
+    content_paths = [target / name for name in ("draft_content.json", "draft_info.json") if (target / name).is_file()]
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+        draft_id = meta["draft_id"]
+        stamp = tuple(path.stat().st_mtime_ns for path in [meta_path, *content_paths])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ManifestError(f"同名修订需要已有的剪映草稿及有效元数据: {target}") from exc
+    if not isinstance(draft_id, str) or not draft_id or not content_paths:
+        raise ManifestError(f"同名修订需要已有的剪映草稿: {target}")
+    return draft_id, stamp
+
+
+def _publish_revision(staged: Path, target: Path, expected: tuple[str, tuple[int, ...]]) -> Path:
+    revisions = _child(target.parent, ".jy-mo-revisions")
+    revisions.mkdir(exist_ok=True)
+    folder = Path(mkdtemp(prefix="revision-", dir=revisions)).resolve()
+    backup, replacement = folder / "previous", folder / "new"
+    guard = revisions / ("lock-" + uuid.uuid5(uuid.NAMESPACE_URL, target.name.casefold()).hex)
+    try:
+        shutil.copytree(staged, replacement)
+        try:
+            guard.mkdir()
+        except FileExistsError as exc:
+            raise ManifestError(f"另一个同名修订正在提交: {target}") from exc
+        try:
+            if _revision_target(target) != expected:
+                raise ManifestError("草稿在构建期间已更新，请重新试编译后再修订。")
+            target.rename(backup)
+            try:
+                replacement.rename(target)
+            except OSError:
+                if not target.exists():
+                    backup.rename(target)
+                raise
+        finally:
+            guard.rmdir()
+    except Exception:
+        if not backup.exists():
+            shutil.rmtree(folder)
+        else:
+            raise ManifestError(f"同名修订未完成，原草稿备份位于 {backup}")
+        raise
+    return backup
+
+
+def _set_published_identity(staged: Path, target: Path, duration_us: int, draft_id: str | None = None) -> None:
     meta_path = staged / "draft_meta_info.json"
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         from pyJianYingDraft import assets
         meta = json.loads(Path(assets.get_asset_path("DRAFT_META_TEMPLATE")).read_text(encoding="utf-8"))
-    meta.update(draft_id=str(uuid.uuid4()).upper(), draft_name=target.name, draft_fold_path=target.as_posix(),
+    meta.update(draft_id=draft_id or str(uuid.uuid4()).upper(), draft_name=target.name, draft_fold_path=target.as_posix(),
                 draft_root_path=str(target.parent), tm_duration=duration_us)
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
@@ -732,11 +782,16 @@ def build_manifest(
     *,
     dry_run: bool = False,
     allow_experimental_effects: bool = False,
+    update_existing: bool = False,
 ) -> dict[str, Any]:
     settings.draft_root.mkdir(parents=True, exist_ok=True)
     settings.work_root.mkdir(parents=True, exist_ok=True)
     draft_spec = manifest.get("draft") or {}
     name = _safe_name(str(draft_spec.get("name", "")), "草稿名称")
+    target = _child(settings.draft_root, name)
+    if update_existing and target.name != name:
+        raise ManifestError("同名修订需要直接指向草稿目录。")
+    revision = _revision_target(target) if update_existing else None
     width = int(draft_spec.get("width", 1920))
     height = int(draft_spec.get("height", 1080))
     fps = int(draft_spec.get("fps", 30))
@@ -769,6 +824,7 @@ def build_manifest(
         bottom_video_track = next((track for track in tracks if track["type"] == "video"), None)
         native_audio_materials: dict[tuple[str, str], NativeAudioMaterial] = {}
         stock_receipts = {}
+        beauty_requests = {}
         highlighted: list[tuple[Any, Any, tuple[float, float, float]]] = []
         for track in tracks:
             track_type = track["type"]
@@ -787,12 +843,18 @@ def build_manifest(
                         stock_receipts=stock_receipts,
                     )
                     script.add_segment(segment, track=track_name)
+                    if item.get("beauty"):
+                        from .portrait_beauty import beauty_strength
+                        beauty_requests[segment.segment_id] = beauty_strength(item["beauty"])
                 elif track_type == "audio":
                     segment = _audio_segment(settings, item, allow_experimental_effects=allow_experimental_effects,
                                              native_materials=native_audio_materials)
                     script.add_segment(segment, track=track_name)
                 elif track_type == "text":
-                    segment = _text_segment(item)
+                    is_caption = track_name.startswith(("字幕", "原生字幕")) or track_name.casefold().split(" ")[0] in {
+                        "caption", "captions", "subtitle", "subtitles",
+                    }
+                    segment = _text_segment(with_caption_contrast(item) if is_caption else item)
                     script.add_segment(segment, track=track_name)
                     if item.get("highlight_ranges"):
                         color = _rgb(item.get("highlight_color", HIGHLIGHT_COLOR), "文字 highlight_color")
@@ -834,7 +896,7 @@ def build_manifest(
             existing = script.tracks.get(srt_track_name)
             beginning = len(existing.segments) if existing is not None else 0
             clip_settings = {"transform_y": -0.8} if not srt.get("clip") else srt["clip"]
-            reference = _caption_reference(parts, srt.get("style"), clip_settings) if parts else None
+            reference = _caption_reference(parts, srt.get("style"), clip_settings)
             script.import_srt(
                 str(source),
                 track_name=srt_track_name,
@@ -865,13 +927,16 @@ def build_manifest(
                     track_name=track_name,
                     time_offset=srt.get("time_offset", 0),
                     language=srt.get("language"),
-                    style_reference=_caption_reference(parts, style, clip, native=True),
+                    style_reference=_caption_reference(parts, style, clip),
                     decorate=lambda segment: _caption_animations(segment, animation_plan),
                 ))
             except NativeCaptionError as exc:
                 raise ManifestError(str(exc)) from exc
             _srt_highlights(script, script.tracks[track_name].segments, srt)
         script.save()
+        if beauty_requests:
+            from .portrait_beauty import attach_beauty
+            beauty_review = attach_beauty(settings, staged_draft / "draft_content.json", beauty_requests)
         if stock_receipts:
             write_stock_metadata(staged_draft / "draft_content.json", stock_receipts)
         if native_tracks:
@@ -879,17 +944,21 @@ def build_manifest(
         if sys.platform == "darwin":
             _prepare_macos_timeline(staged_draft, detected_jianying_version(settings))
         summary = _validate_content(staged_draft, generated=True)
-        target = _child(settings.draft_root, name)
-        _set_published_identity(staged_draft, target, summary["duration_us"])
+        _set_published_identity(staged_draft, target, summary["duration_us"], revision[0] if revision else None)
+        revision_backup = None
         if not dry_run:
-            _publish(staged_draft, target)
+            if revision:
+                revision_backup = _publish_revision(staged_draft, target, revision)
+            else:
+                _publish(staged_draft, target)
         return {
             "success": True,
             "dry_run": dry_run,
             "draft_name": name,
+            **({"beauty_review": beauty_review} if beauty_requests else {}),
             "draft_path": None if dry_run else str(target),
+            **({"draft_backup_path": str(revision_backup)} if revision_backup else {}),
             "summary": summary,
-            "compatibility": compatibility_notice(settings),
             "stages": ["校验编辑清单", "构建暂存草稿", "校验草稿结构", "发布到剪映草稿目录" if not dry_run else "完成试运行"],
         }
     finally:
@@ -1000,6 +1069,9 @@ def analyze_reference_draft(
                 item["text"] = body.get("text", "")
             if include_edit_details:
                 item.update(_reference_edit_details(segment, track_type, by_id, body or {}))
+                if include_text and body is not None:
+                    from .caption_wrap import draft_line_layout
+                    item.update(draft_line_layout(content.get("canvas_config") or {}, by_id.get(segment.get("material_id"), {}), body))
             segments.append(item)
         tracks.append(
             {
@@ -1023,7 +1095,7 @@ def analyze_reference_draft(
         "tracks": tracks,
         "material_counts": {key: len(value) for key, value in materials.items() if isinstance(value, list) and value},
         "learnable_dimensions": ["轨道布局", "片段时间与节奏", "字幕样式", "动画/滤镜/特效引用", "混合与关键帧结构"],
-        "limitations": ["加密草稿只读取临时副本，不修改原文件", "在线资源仍受剪映版本、账号和缓存影响"],
+        "limitations": ["加密草稿只读取临时副本", "在线资源以具体素材的加载结果为准"],
     }
     profile_root = settings.work_root / "reference_profiles"
     profile_root.mkdir(parents=True, exist_ok=True)
@@ -1033,7 +1105,6 @@ def analyze_reference_draft(
         "success": True,
         "profile_path": str(profile_path),
         "profile": profile,
-        "compatibility": compatibility_notice(settings),
     }
 
 
@@ -1133,7 +1204,6 @@ def build_from_reference(
             "draft_path": None if dry_run else str(target),
             "dry_run": dry_run,
             "summary": summary,
-            "compatibility": compatibility_notice(settings),
             "stages": ["读取参考草稿", "复制剪辑蓝图", "替换素材与文本", "校验新草稿", "发布新草稿" if not dry_run else "完成试运行"],
         }
     finally:
@@ -1165,5 +1235,4 @@ def batch_from_template(settings: Settings, template_draft: str, jobs: list[dict
         "template_draft": template_draft,
         "count": len(results),
         "results": results,
-        "compatibility": compatibility_notice(settings),
     }

@@ -42,6 +42,7 @@ async def analyze_reference_draft(
     """提取参考草稿蓝图。type_index 可直接用于批量替换的 track_index。
 
     include_edit_details 增加源时间、倍速、音量、构图、文字样式、入场动画及关键帧。
+    同时打开 include_text 可读取 line_layout，比较原文行与预测显示行，按时码定位疑似原生自动拆词。
     时间单位为微秒。include_text 单独控制是否返回字幕正文。
     """
     return await run_tool(
@@ -72,7 +73,7 @@ async def build_draft(
     默认 dry_run=true，只在暂存区完整构建和校验；确认后传 false 发布到剪映草稿目录。
     srt_imports[].mode 默认 text，可传 native 生成实验性剪映原生字幕轨。
     srt_imports[].highlights 可设 [{cue,ranges}]，按导入顺序从 1 计数，ranges 为字幕正文中的半开字符区间。
-    蒙版、背景填充和音量关键帧需要显式传 allow_experimental_effects=true；显示效果需在目标剪映版本验收。
+    蒙版、背景填充和音量关键帧需要显式传 allow_experimental_effects=true，效果以实际草稿和成片为准。
     """
     return await run_tool(
         ctx,

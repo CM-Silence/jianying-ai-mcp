@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -23,6 +24,7 @@ PREVIEW_RENDER_TIMEOUT_SECONDS = 3600
 _LOG_BYTES = 32_768
 _LOOK_SUFFIXES = {".png", ".jpg", ".jpeg"}
 _VIDEO_SUFFIXES = (".mp4", ".mov", ".webm")
+JIANYING_PREVIEW_MARKER = ".jianying-preview-only"
 
 
 class OpenFilmError(ValueError):
@@ -63,6 +65,20 @@ def resolve_openfilm_project(project_path: str) -> Path:
     if not project.is_dir() or not film.is_file() or film.resolve().parent != project:
         raise OpenFilmError(f"OpenFilm 项目目录中没有本地 film.html: {project}")
     return project
+
+
+def _is_jianying_timeline_preview(project: Path) -> bool:
+    if (project / JIANYING_PREVIEW_MARKER).is_file():
+        return True
+    # Projects generated before the marker was added are recorded in timeline.json.
+    if project.name != "openfilm":
+        return False
+    try:
+        timeline = json.loads((project.parent / "timeline.json").read_text(encoding="utf-8"))
+        recorded = timeline.get("openfilm_project_path") if isinstance(timeline, dict) else None
+        return isinstance(recorded, str) and Path(recorded).resolve() == project
+    except (OSError, ValueError):
+        return False
 
 
 def _cache_dir(project: Path, action: str) -> Path:
@@ -275,6 +291,8 @@ def look_openfilm(
         raise OpenFilmError("loudness 只用于 OpenFilm 项目的全片或区间预览。")
     loudness_option = _loudness_args(loudness)
     project = resolve_openfilm_project(project_path)
+    if full and _is_jianying_timeline_preview(project):
+        raise OpenFilmError("此工程可按时间或区间抽帧。整片检查请在剪映导出后用 review_export。")
     folder = _cache_dir(project, "look")
     video = _full_render(project) if full else None
     args = ["look", *([str(video), "--full"] if video else []), *times, *loudness_option]
@@ -315,6 +333,9 @@ def render_openfilm(
     if fps is not None and (type(fps) not in (int, float) or not math.isfinite(fps) or not 1 <= fps <= 120):
         raise OpenFilmError("fps 必须是 1 到 120 之间的数字。")
     project = resolve_openfilm_project(project_path)
+    if _is_jianying_timeline_preview(project):
+        raise OpenFilmError("剪映成片只能由剪映原生导出。此工程用于抽帧预览。"
+                            "若原生自动导出失败，请在剪映打开已生成的草稿手动导出。")
     folder = _cache_dir(project, "render")
     label = "range" if times else "full"
     output = folder / f"jianying-{label}-{uuid4().hex}.mp4"

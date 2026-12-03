@@ -44,6 +44,40 @@ class NativeCaptionsTests(unittest.TestCase):
     def native(self, **options) -> dict:
         return {"source": str(self.srt), "mode": "native", **options}
 
+    def test_black_edge_survives_custom_decoration_and_keyword_styling(self) -> None:
+        tinted = {"color": [0.1, 0.3, 0.7], "width": 18}
+        manifest = self.manifest(
+            {"source": str(self.srt), "mode": "text", "decoration": {"border": tinted}},
+            self.native(decoration={"shadow": {"alpha": .85, "color": [0, 0, 0], "distance": 5}}),
+        )
+        manifest["tracks"].append({"type": "text", "name": "字幕 2", "segments": [{
+            "text": "普通和重点", "duration": "2s", "highlight_ranges": [[3, 5]],
+            "shadow": {"color": [0, 0, 0], "diffuse": 0, "distance": 0},
+        }]})
+        result = build_manifest(self.settings, manifest)
+        content = json.loads((Path(result["draft_path"]) / "draft_content.json").read_text("utf-8"))
+        texts = {m["id"]: json.loads(m["content"]) for m in content["materials"]["texts"]}
+        for track in content["tracks"]:
+            if track["type"] != "text":
+                continue
+            for segment in track["segments"]:
+                runs = texts[segment["material_id"]]["styles"]
+                if track["name"] == "字幕 2":
+                    self.assertEqual(len(runs), 2)
+                for run in runs:
+                    if track["name"] == "原生字幕":
+                        self.assertFalse(run.get("strokes"))
+                        shadow = run["shadows"][0]
+                        self.assertEqual(shadow["content"]["solid"]["color"], [0, 0, 0])
+                        self.assertGreater(shadow["alpha"], 0)
+                        self.assertGreater(shadow["distance"], 0)
+                    else:
+                        self.assertFalse(run.get("shadows"))
+                        stroke = run["strokes"][0]
+                        self.assertEqual(stroke["content"]["solid"]["color"], [0, 0, 0])
+                        self.assertGreater(stroke["content"]["solid"]["alpha"], 0)
+                        self.assertGreater(stroke["width"], 0)
+
     def test_native_captions_keep_timing_style_and_task_references(self) -> None:
         manifest = self.manifest(
             self.native(
@@ -86,7 +120,7 @@ class NativeCaptionsTests(unittest.TestCase):
         self.assertEqual(glyph["size"], 9)
         self.assertTrue(glyph["bold"])
         self.assertEqual(glyph["fill"]["content"]["solid"]["color"], [0.25, 0.5, 0.75])
-        self.assertAlmostEqual(glyph["strokes"][0]["width"], 0.08)
+        self.assertAlmostEqual(glyph["strokes"][0]["width"], 0.10)
         self.assertEqual(glyph["range"], [0, len(chinese[0]["recognize_text"])])
 
         english = tracks["English"]["segments"][0]
@@ -144,9 +178,9 @@ class NativeCaptionsTests(unittest.TestCase):
                     text = texts[segment["material_id"]]
                     glyph = json.loads(text["content"])["styles"][0]
                     self.assertEqual(glyph["font"]["id"], draft.FontType.Alice_Regular.value.resource_id)
-                    self.assertAlmostEqual(glyph["strokes"][0]["width"], 0.04)
+                    self.assertAlmostEqual(glyph["strokes"][0]["width"], 0.10)
                     self.assertEqual(text["background_color"], "#224433")
-                    self.assertEqual(text["check_flag"] & 32, 32)
+                    self.assertEqual(text["check_flag"] & 32, 0)
                     decorations = {effects[ref]["type"]: effects[ref] for ref in refs if ref in effects}
                     self.assertEqual(decorations["text_shape"]["effect_id"], bubble["effect_id"])
                     self.assertEqual(decorations["text_shape"]["resource_id"], bubble["resource_id"])
@@ -216,9 +250,8 @@ class NativeCaptionsTests(unittest.TestCase):
                     self.assertEqual(run["font"]["id"], draft.FontType.Alice_Regular.value.resource_id)
                     self.assertTrue(run["bold"])
                     self.assertEqual(run["strokes"], body["styles"][0]["strokes"])
-                    self.assertEqual(run["shadows"], body["styles"][0]["shadows"])
-                    self.assertAlmostEqual(run["strokes"][0]["width"], 0.04)
-                    self.assertTrue(run["shadows"])
+                    self.assertAlmostEqual(run["strokes"][0]["width"], 0.10)
+                    self.assertFalse(run.get("shadows"))
                 other = json.loads(materials[second["material_id"]]["content"])
                 self.assertEqual(other["text"], "Second cue")
                 self.assertEqual(len(other["styles"]), 1)

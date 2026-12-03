@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -56,7 +57,7 @@ RECIPES: dict[str, Recipe] = {}
 ROLE_GUIDE = {
     "opener": "片头定调，全屏使用。",
     "transition": "小节转场只放编号和标题，不复述内容。",
-    "recap": "复述要点。小节中请放进口播分屏随讲随出（layout.with.graphic，items[].at 对齐口播）；全屏只用于总结段。",
+    "recap": "复述要点。正文分点用全屏实拍的 point_overlay，入点与口播对齐。全屏 HTML 用于片尾总结。",
     "emphasis": "强调一个数字、金句或关键词；可全屏短停，也可放进分屏。",
     "closer": "片尾署名与行动号召，全屏使用。",
 }
@@ -532,9 +533,107 @@ items.forEach((el,i)=>{
     return css, body, js
 
 
+ENDING_PRESETS = {
+    "editorial": ("版面式结论，适合明确给出一句判断", {
+        "light": Tokens("#F6F1E6", "#E9E0CC", "#242820", "#53534A", "#385844", "#FFFFFF"),
+        "dark": Tokens("#171E1A", "#242C25", "#F7F1E2", "#BAC7B9", "#CBDEA1", "#19281A"),
+    }),
+    "checklist": ("逐项勾选，适合交付核对或下一步", {
+        "light": Tokens("#F3F7F1", "#E1EEE4", "#182C24", "#38564B", "#265A43", "#FFFFFF"),
+        "dark": Tokens("#15241F", "#20392F", "#EDF6EA", "#B1C9BB", "#9FDFC0", "#12261D"),
+    }),
+    "decision": ("分栏判断，适合并列条件或两种做法", {
+        "light": Tokens("#EDF3FA", "#DCE7F4", "#16243B", "#40536C", "#254C84", "#FFFFFF"),
+        "dark": Tokens("#151E2F", "#222F45", "#F2F6FF", "#BBCBE7", "#A8C6FF", "#142442"),
+    }),
+    "metric": ("大号数字，适合明确的结果、时间或量化门槛", {
+        "light": Tokens("#FAF2E6", "#F0E3CD", "#34251E", "#654C42", "#983F26", "#FFFFFF"),
+        "dark": Tokens("#231A18", "#392822", "#FAEDE1", "#E2BDB0", "#FFB794", "#2B1B15"),
+    }),
+    "signature": ("圆角落款，适合人物署名、提醒和行动号召", {
+        "light": Tokens("#F5EFF6", "#EAE0ED", "#30213A", "#624D68", "#694373", "#FFFFFF"),
+        "dark": Tokens("#211A29", "#30233E", "#FAF0FA", "#DABBDD", "#E4B7ED", "#331D3C"),
+    }),
+}
+
+
+def _ending_tokens(preset: str, tone: str) -> Tokens:
+    if not isinstance(preset, str) or preset not in ENDING_PRESETS:
+        raise ProductionError(f"end.preset 需为 {'、'.join(ENDING_PRESETS)}")
+    if tone not in ("light", "dark"):
+        raise ProductionError("end.tone 可选 light 或 dark")
+    return ENDING_PRESETS[preset][1][tone]
+
+
+def _end_preset(data: dict[str, Any], brand: str, slogan: list[str], cta: str) -> tuple[str, str, str]:
+    preset, tone = data.get("preset", "editorial"), data.get("tone", "light")
+    tokens = _ending_tokens(preset, tone)
+    items = data.get("items", [])
+    if not isinstance(items, list) or len(items) > 4 or any(not isinstance(x, str) or not x.strip() for x in items):
+        raise ProductionError("end.items 需要 0–4 条短句")
+    if not 1 <= len(slogan) <= 2:
+        raise ProductionError("预设片尾的 slogan 需要一到两行结论")
+    rows = "".join(f'<li data-reveal>{_esc(item, 20)}</li>' for item in items)
+    heading = "".join(f"<span>{line}</span>" for line in slogan)
+    value, unit = _esc(data.get("value"), 9), _esc(data.get("unit"), 8)
+    if preset == "metric" and not value:
+        raise ProductionError("metric 片尾需要填实际指标 value，可另填 unit")
+    metric = f'<p class="end-metric" data-reveal>{value}<small>{unit}</small></p>' if preset == "metric" else ""
+    body = f"""
+<div class="stage preset-end {preset}" data-tone="{tone}">
+  <div class="end-content">
+    <p class="end-brand" data-reveal>{brand}</p>
+    {metric}
+    <h1 data-reveal>{heading}</h1>
+    {'<ul class="end-items">' + rows + '</ul>' if rows else ''}
+  </div>
+  {f'<p class="end-action" data-reveal>{cta}</p>' if cta else ''}
+</div>"""
+    css = f"""
+:root{{--bg:{tokens.background};--panel:{tokens.panel};--fg:{tokens.foreground};--muted:{tokens.muted};
+       --accent:{tokens.accent};--accent-text:{tokens.accent_text}}}
+.preset-end{{display:grid;grid-template-rows:minmax(0,1fr) auto;gap:3vh;padding:8vh 8vw}}
+.end-content{{min-height:0;display:flex;flex-direction:column;justify-content:center;gap:2.5vh}}
+.end-brand{{font-size:2.6vh;font-weight:650;letter-spacing:.12em;color:var(--muted)}}
+.preset-end h1{{font-size:{_fit(slogan, 8.6, .76)};font-weight:830;line-height:1.1;letter-spacing:-.02em}}
+.preset-end h1 span{{display:block}}
+.end-items{{list-style:none;display:grid;gap:1.1vh;font-size:min(4vh,4.75vw);line-height:1.35}}
+.end-items li{{overflow-wrap:anywhere;font-weight:640}}
+.end-action{{justify-self:start;font-size:min(3.8vh,4.8vw);font-weight:750;line-height:1.2;
+  color:var(--accent-text);background:var(--accent);padding:.8em 1.15em;border-radius:.3em;overflow-wrap:anywhere}}
+.editorial .end-brand{{padding-bottom:1.7vh;border-bottom:1px solid var(--accent)}}
+.editorial h1{{font-family:{FONT_SERIF};font-weight:750}}
+.editorial .end-items li{{padding-top:.8vh;border-top:1px solid color-mix(in srgb,var(--fg) 24%,transparent)}}
+.checklist .end-items li{{display:flex;align-items:center;gap:.6em;padding:.55em .7em;border-radius:.4em;background:var(--panel)}}
+.checklist .end-items li::before{{content:"";width:.7em;height:.4em;border:solid var(--accent);border-width:0 0 .13em .13em;
+  rotate:-45deg;translate:0 -.1em;flex:none}}
+.decision .end-items{{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.decision .end-items li{{padding:.66em;background:var(--panel);border-block-start:.19em solid var(--accent)}}
+.decision .end-action{{justify-self:stretch;text-align:center}}
+.metric .end-metric{{font-size:min(21vh,calc(70vw / {max(1, len(value) * .53 + len(unit) * .24):.2f}));
+  font-weight:850;letter-spacing:-.055em;line-height:.95;font-variant-numeric:tabular-nums;color:var(--accent)}}
+.metric .end-metric small{{margin-inline-start:.3em;font-size:.25em;letter-spacing:0}}
+.metric .end-items{{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.signature .end-content{{padding:4vh 5vw;background:var(--panel);border-radius:3.8vh 3.8vh 3.8vh .85vh}}
+.signature h1{{font-family:{FONT_SERIF};font-weight:750;font-size:{_fit(slogan, 7.8, .68)}}}
+.signature .end-brand{{order:5;border-top:1px solid var(--accent);padding-top:1.6vh}}
+.signature .end-action,.checklist .end-action{{border-radius:50vw}}
+"""
+    js = """
+const nodes=[...document.querySelectorAll('[data-reveal]')];
+nodes.forEach((el,i)=>{
+  const offset=0.08+i*0.15;
+  const p=ease(seg(time,offset,offset+0.56));
+  el.style.opacity=String(p);
+  el.style.transform=`translateY(${(1-p)*1.45}vh)`;
+});
+"""
+    return css, body, js
+
+
 @_recipe(
     name="end", label="片尾卡", summary="品牌署名加一句行动号召，收住整条片子。", role="closer",
-    data_fields=("brand", "slogan", "cta"), default_duration=3.4,
+    data_fields=("brand", "slogan", "cta", "preset", "tone", "items", "value", "unit"), default_duration=3.4,
 )
 def _end(data: dict[str, Any], tokens: Tokens, duration: float) -> tuple[str, str, str]:
     brand = _esc(data.get("brand"), 14)
@@ -542,6 +641,8 @@ def _end(data: dict[str, Any], tokens: Tokens, duration: float) -> tuple[str, st
     cta = _esc(data.get("cta"), 28)
     if not brand:
         raise ProductionError("end 需要 brand")
+    if "preset" in data or "tone" in data:
+        return _end_preset(data, brand, slogan, cta)
     slogan_html = "".join(f'<span class="mask"><span class="inner">{line}</span></span>' for line in slogan)
     body = f"""
 <div class="stage end">
@@ -610,11 +711,15 @@ def list_motion_recipes() -> dict[str, Any]:
     return {"recipes": [
         {
             "id": item.name, "label": item.label, "summary": item.summary, "role": item.role,
+            **({"summary_beat": {"kind": "graphic", "role": "summary", "recipe": item.name}}
+               if item.role in ("recap", "closer") else {}),
             "fields": list(item.data_fields), "default_seconds": item.default_duration,
         }
         for item in RECIPES.values()
-    ], "roles": ROLE_GUIDE,
-        "panels": "任意配方都可放进口播分屏 layout.with.graphic，会按栏位尺寸渲染；list/steps/checklist 的 items[].at 可对齐口播出现时间。"}
+    ], "roles": ROLE_GUIDE, "role_usage": "recipes[].role 描述配方用途。写分镜时使用 summary_beat 中的 kind、role 和 recipe。",
+        "ending_presets": [{"preset": name, "description": description, "tones": list(tones)}
+                           for name, (description, tones) in ENDING_PRESETS.items()],
+        "placement": "正文用 point_overlay 在全屏实拍上展开半透明步骤卡或勾选清单，避开人脸。上下分屏用于用户场景或剪映库存。全屏 HTML 放在片尾总结。"}
 
 
 def _tokens(style_preset: StylePreset | None) -> Tokens:
@@ -629,19 +734,39 @@ def _tokens(style_preset: StylePreset | None) -> Tokens:
     )
 
 
-def scene_html(recipe: str, data: dict[str, Any], *, duration: float = 0, style_preset: StylePreset | None = None) -> str:
+def scene_html(recipe: str, data: dict[str, Any], *, duration: float = 0, style_preset: StylePreset | None = None,
+               caption_band_top: float | None = None) -> str:
     item = RECIPES.get(recipe)
     if item is None:
         raise ProductionError(f"未知动效 {recipe!r}。可用：{', '.join(RECIPES)}")
     if not isinstance(data, dict):
         raise ProductionError("data 必须是对象")
-    tokens = _tokens(style_preset)
+    if recipe != "end" and (palette := data.get("ending_palette")) is not None:
+        if not isinstance(palette, dict) or set(palette) != {"preset", "tone"}:
+            raise ProductionError("ending_palette 需要 preset 和 tone")
+        tokens = _ending_tokens(palette["preset"], palette["tone"])
+    else:
+        tokens = _tokens(style_preset)
     seconds = duration or item.default_duration
     css, body, js = item.render(data, tokens, seconds)
+    css = _css(tokens) + css
+    if caption_band_top is not None:
+        # Size the card against its own stage. The background still covers the full frame.
+        css = re.sub(r"(?<=\d)vh\b", "cqh", css)
+        js = re.sub(r"(?<=})vh\b", "cqh", js)
+        css += f"""
+.summary-content{{position:absolute;inset:0 0 auto;height:{caption_band_top:.6%};container-type:size;overflow:clip}}
+.summary-content .stage{{padding-block:6cqh}}
+.summary-content :is(.list,.steps,.checklist){{gap:3cqh}}
+.summary-content .row{{padding-block:1.4cqh}}
+.summary-content .end{{padding-block:12cqh}}
+body:has(.summary-content .quote){{background:var(--fg)}}
+"""
+        body = f'<main class="summary-content">{body}</main>'
     return f"""<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8">
 <title>{html.escape(item.label)}</title>
-<style>{_css(tokens)}{css}</style>
+<style>{css}</style>
 {body}
 {_script(seconds, js)}
 </html>"""
@@ -672,6 +797,7 @@ def render_motion(
     height: int = 1920,
     style_preset: StylePreset | None = None,
     render: bool = True,
+    caption_band_top: float | None = None,
 ) -> dict[str, Any]:
     """Build one motion clip and, unless ``render`` is false, render it to MP4."""
     item = RECIPES.get(recipe)
@@ -683,7 +809,7 @@ def render_motion(
     if type(fps) is not int or not 1 <= fps <= 120:
         raise ProductionError("fps 需为 1–120 的整数")
 
-    scene = scene_html(recipe, data, duration=seconds, style_preset=style_preset)
+    scene = scene_html(recipe, data, duration=seconds, style_preset=style_preset, caption_band_top=caption_band_top)
     cache_key = _cache_key(recipe, scene, fps, width, height)
     cache_folder = settings.work_root / "production" / "motion_cache" / f"{recipe}-v{MOTION_CACHE_VERSION}"
     cache_folder.mkdir(parents=True, exist_ok=True)

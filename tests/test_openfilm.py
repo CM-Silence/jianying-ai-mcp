@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.openfilm import (
+    JIANYING_PREVIEW_MARKER,
     LOOK_TIMEOUT_SECONDS,
     RENDER_TIMEOUT_SECONDS,
     OpenFilmError,
@@ -112,6 +114,20 @@ class OpenFilmTests(unittest.TestCase):
         self.assertTrue(Path(part["output_path"]).name.startswith("jianying-range-"))
         self.assertEqual(original.read_bytes(), b"original")
         self.assertIn(str(Path(full["output_path"]).relative_to(self.project)), full["stdout"])
+
+    def test_jianying_timeline_previews_cannot_be_used_as_an_export_fallback(self):
+        preview = self.root / "openfilm"
+        preview.mkdir()
+        (preview / "film.html").write_text("<section></section>", encoding="utf-8")
+        timeline = self.root / "timeline.json"
+        timeline.write_text(json.dumps({"openfilm_project_path": str(preview)}), encoding="utf-8")
+        with patch("jianying_ai_mcp.openfilm._run") as run:
+            with self.assertRaisesRegex(OpenFilmError, "在剪映.*手动导出"):
+                render_openfilm(self.settings, str(preview))
+            (self.project / JIANYING_PREVIEW_MARKER).touch()
+            with self.assertRaisesRegex(OpenFilmError, "在剪映.*手动导出"):
+                render_openfilm(self.settings, str(self.project), start=1, end=2)
+            run.assert_not_called()
 
     def test_failed_render_does_not_publish_partial_mp4(self):
         def run(settings, args, *, cwd, timeout):

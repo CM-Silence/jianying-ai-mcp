@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from jianying_ai_mcp.asset_batch import _write_batch_transcript
 from jianying_ai_mcp.broll_library import index_broll_shots
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.delivery import deliver_edit
@@ -40,6 +41,31 @@ class RecipeTests(unittest.TestCase):
     def plan(self):
         return plan_edit(self.settings, "剪辑复刻", [EditClip(source="card.png", caption="一句话")],
                          media_root=str(self.media), width=640, height=360, fps=25)
+
+    def test_source_word_onsets_survive_recipe_round_trip_and_old_recipes_still_load(self):
+        video = str(ROOT / "test_assets/compat_test_video.mp4")
+        row = {"start_frame": 0, "end_frame": 50, "text": "接单前先问", "_wrap_onsets": {3: 24}}
+        with patch("jianying_ai_mcp.edit_recipe.spoken_caption_rows",
+                   return_value=([row], {"method": "source_transcript", "issues": []})):
+            plan = plan_edit(self.settings, "逐词时码", [EditClip(source=video, caption="接单前先问")])
+        path = Path(plan["recipe_path"])
+        recipe, _ = read_edit(str(path), None, None)
+        self.assertEqual(recipe.captions[0].wrap_onsets, {3: 24})
+        document = json.loads(path.read_text(encoding="utf-8"))
+        del document["captions"][0]["wrap_onsets"]
+        path.write_text(json.dumps(document), encoding="utf-8")
+        legacy, _ = read_edit(str(path), None, None)
+        self.assertEqual(legacy.captions[0].wrap_onsets, {})
+
+    def test_openings_keep_source_times_and_ignore_the_rejected_take(self):
+        lines = ["怎么了解客户的需求", "我们重新来一下。", "接单前先确定三个问题", "先了解产品有哪些优势"]
+        cues = [{"text": line, "start_ms": i * 1000, "end_ms": (i + 1) * 1000} for i, line in enumerate(lines)]
+        source = {"source_id": "m0001", "media_path": "camera.mp4"}
+        with patch("jianying_ai_mcp.asset_batch._read_transcript", return_value=cues):
+            evidence = _write_batch_transcript(self.root, [source])
+        self.assertEqual([item["text"] for item in evidence["opening_candidates"]], lines[2:])
+        self.assertEqual(evidence["opening_candidates"][0]["start_ms"], 2000)
+        self.assertEqual(evidence["retake_markers"], [{"source_id": "m0001", **cues[1]}])
 
     def test_recipe_relocates_and_fails_before_writing_on_changed_content(self):
         if not self.settings.ffprobe_exe:
@@ -94,7 +120,7 @@ class RecipeTests(unittest.TestCase):
                          width=1280, height=720, fps=25)
         # The render returned a real video with the wrong size, duration and rate.
         wrong = str(ROOT / "test_assets/compat_test_video.mp4")
-        with patch("jianying_ai_mcp.delivery.export_or_handoff", return_value={"success": True, "output_path": wrong}):
+        with patch("jianying_ai_mcp.desktop_export.export_or_handoff", return_value={"success": True, "output_path": wrong}):
             result = deliver_edit(self.settings, plan["recipe_path"])
         self.assertFalse(result["success"])
         self.assertEqual(result["failed_stage"], "review_export")
@@ -115,7 +141,7 @@ class RecipeTests(unittest.TestCase):
         reference["sha256"]["srt"] = "0" * 64
         other = self.root / "other-review.json"
         other.write_text(json.dumps(reference), encoding="utf-8")
-        with patch("jianying_ai_mcp.delivery.export_or_handoff", return_value={"success": True, "output_path": wrong}):
+        with patch("jianying_ai_mcp.desktop_export.export_or_handoff", return_value={"success": True, "output_path": wrong}):
             compared = deliver_edit(self.settings, plan["recipe_path"], reference_review_path=str(other))
         self.assertEqual([compared["checks"][key] for key in ("same_decoded_video", "same_decoded_audio", "same_srt")],
                          [True, True, False])
@@ -158,6 +184,12 @@ class RecipeTests(unittest.TestCase):
         spec = self.root / "分镜.json"
         spec.write_text(json.dumps({"beats": [beat], "bgm": {"source": "music.wav"}}), encoding="utf-8")
         data = read_episode_file(spec, str(self.media))
+        from jianying_ai_mcp.mcp_tools.design import _episode_input
+        inline = json.loads(spec.read_text(encoding="utf-8"))
+        self.assertEqual(_episode_input(inline, None, str(self.media)), data)
+        self.assertEqual(inline["beats"][0]["source"], "movie.mp4")
+        with self.assertRaisesRegex(ValueError, "其中之一"):
+            _episode_input(inline, str(spec), str(self.media))
         beat = data["beats"][0]
         self.assertEqual((beat["source"], beat["text"]), (str(self.media / "movie.mp4"), "movie.mp4"))
         self.assertEqual(beat["voice"]["source"], str(self.media / "audio.wav"))

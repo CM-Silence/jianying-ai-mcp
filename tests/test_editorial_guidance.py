@@ -14,12 +14,69 @@ from PIL import Image
 
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.editorial_review import motion_clip_review, recipe_check
-from jianying_ai_mcp.mcp_tools.workflow import plan_video_edit
+from jianying_ai_mcp.mcp_tools.design import compile_episode as compile_episode_tool
+from jianying_ai_mcp.mcp_tools.workflow import plan_video_edit, plan_video_script
 from jianying_ai_mcp.motion_library import scene_html
 from jianying_ai_mcp.storyboard import compile_episode
 
 
 class GuidanceRoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_plan_from_file_resolves_relative_media_and_writes_storyboard(self):
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, {"JIANYING_MCP_WORK_ROOT": work}):
+            root = Path(work)
+            video = Path(__file__).resolve().parents[1] / "test_assets/compat_test_video.mp4"
+            spec = {"name": "文件分镜", "auxiliary_sources": "provided_only", "beats": [
+                {"kind": "talk", "source": video.name, "start": 0, "end": 4}]}
+            path = root / "spec.json"
+            path.write_text(json.dumps(spec), encoding="utf-8-sig")
+            result = await plan_video_script("核对相对文件", ctx=AsyncMock(), spec_path=str(path),
+                                           media_root=str(video.parent))
+            self.assertTrue(result["success"], result)
+            self.assertEqual(Path(result["scenes"][0]["source"]), video)
+            self.assertTrue(Path(result["script_table_path"]).is_file())
+            invalid = await plan_video_script("核对", spec, ctx=AsyncMock(), spec_path=str(path))
+            self.assertFalse(invalid["success"])
+
+    async def test_direct_compile_reviews_stickers_and_audio_for_an_abstract_card(self):
+        spec = {"name": "片尾总结", "beats": [{"kind": "graphic", "role": "summary", "recipe": "compare",
+                "seconds": 6, "data": {"title": "两种做法", "left": {"title": "方案甲", "items": ["省时间"]},
+                                       "right": {"title": "方案乙", "items": ["更灵活"]}}}]}
+        work = self.enterContext(tempfile.TemporaryDirectory())
+        compiled = {"episode": {"beats": [{"frames": 180}]}, "timeline_path": str(Path(work) / "timeline.json"),
+                    "dialogue_cut_review": {"cuts": [], "needs_recut": False}, "caption_sync_review": [], "untimed_lines": []}
+        with patch("jianying_ai_mcp.mcp_tools.design.compile_spec", return_value=compiled), patch(
+            "jianying_ai_mcp.video_script._local_candidates", return_value=[]
+        ), patch("jianying_ai_mcp.video_script.search_web_stock", return_value={
+            "status": "listed", "candidates": [{"candidate_id": "arrow"}]
+        }) as web:
+            result = await compile_episode_tool(spec=spec, ctx=AsyncMock())
+            review = result["auxiliary_review"]
+            self.assertTrue(Path(result["script_table_path"]).is_file())
+            self.assertEqual(web.call_args.kwargs["asset_type"], "sticker")
+            self.assertEqual(review["motion_suggestion"]["web_stock"]["candidates"][0]["candidate_id"], "arrow")
+            self.assertEqual(review["sound_candidates"][0]["id"], "swipe")
+            limited = await compile_episode_tool(spec={**spec, "auxiliary_sources": "provided_only"}, ctx=AsyncMock())
+            self.assertEqual(limited["auxiliary_review"]["status"], "provided_only")
+            self.assertEqual(web.call_count, 1)
+
+    async def test_column_can_require_summary(self):
+        spec = {"name": "最终交付", "beats": [{"kind": "talk", "start": 0, "end": 5}],
+                "auxiliary_sources": "provided_only"}
+        result = await plan_video_script("剪一条完整视频", {**spec, "require_summary": True}, ctx=AsyncMock())
+        self.assertEqual(result["status"], "summary_required")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["next_tool"], "plan_video_script")
+
+    async def test_direct_compile_rejects_the_old_html_split_before_render(self):
+        spec = {"name": "旧的分屏", "beats": [{"start": 0, "end": 6, "layout": {
+            "kind": "stacked", "with": {"graphic": {"recipe": "list", "data": {"items": ["甲", "乙"]}}},
+        }}]}
+        with patch("jianying_ai_mcp.mcp_tools.design.compile_spec") as compile_spec:
+            result = await compile_episode_tool(spec=spec, ctx=AsyncMock())
+        self.assertFalse(result["success"])
+        self.assertIn("point_overlay", result["error"])
+        compile_spec.assert_not_called()
+
     async def test_normal_plans_suggest_only_guides_for_their_cuts(self):
         cases = [
             ([{}], 0, []),
@@ -64,6 +121,7 @@ class GuidanceRoutingTests(unittest.IsolatedAsyncioTestCase):
                     ("get_video_workflow", {}, None),
                     ("get_video_workflow", {"detail": "full"}, None),
                     ("get_video_workflow", {"section": "review"}, None),
+                    ("get_video_workflow", {"section": "prompts"}, None),
                     ("list_video_editing_modules", {}, None),
                     ("list_video_editing_modules", {"module_id": "stacked"}, None),
                     ("list_video_editing_modules", {"category": "callout"}, None),
@@ -106,6 +164,20 @@ class GuidanceRoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(built["review_guidance"]["storyboard"]["end_s"], 1.0)
                 self.assertNotIn("captions", built["review_guidance"])
                 self.assertNotIn("graphics", built["review_guidance"])
+
+                reviewed = Path(work) / "source.srt"
+                reviewed.write_text("1\n00:00:00,000 --> 00:00:01,000\n什么时候该养人？\n\n"
+                                    "2\n00:00:01,100 --> 00:00:03,000\n产品线稳定以后。\n", encoding="utf-8")
+                camera = Path(__file__).resolve().parents[1] / "test_assets/compat_test_video.mp4"
+                spec_file = Path(work) / "episode.json"
+                spec_file.write_text(json.dumps({"name": "独立编译检查", "auxiliary_sources": "provided_only",
+                    "beats": [{"kind": "talk", "source": str(camera), "start": 1.1, "end": 3,
+                               "text": "什么时候该养人？产品线稳定以后。", "sfx": False,
+                               "caption": {"transcript_srt_path": str(reviewed)}}]}), encoding="utf-8")
+                blocked = await call("compile_episode", {"spec_path": str(spec_file)}, success=False)
+                self.assertEqual(blocked["status"], "dialogue_cut_required")
+                self.assertEqual(blocked["dialogue_cut_review"]["cuts"][0]["cue_text"], "什么时候该养人？")
+                self.assertNotIn("manifest_path", blocked)
 
 
 class EditorialTimeTests(unittest.TestCase):
