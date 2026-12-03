@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -11,11 +12,12 @@ from uuid import uuid4
 from .config import Settings
 from .file_io import atomic_text_writer
 from .media_info import parse_media_info
+from .video_local_asr import clean_asr_context, local_asr_workers
 from .video_observer import analyze_video
 
 
-MEDIA_EXTENSIONS = frozenset(
-    ".mp4 .mov .mkv .webm .m4v .avi .mts .m2ts .mpg .mpeg .wmv .ts .flv .3gp .mxf "
+VIDEO_EXTENSIONS = frozenset(".mp4 .mov .mkv .webm .m4v .avi .mts .m2ts .mpg .mpeg .wmv .ts .flv .3gp .mxf".split())
+MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | frozenset(
     ".jpg .jpeg .png .webp .heic .heif .avif .bmp .tif .tiff .gif .apng "
     ".wav .mp3 .m4a .aac .flac .ogg .opus .aiff .wma".split()
 )
@@ -61,6 +63,8 @@ def _read_transcript(source: dict[str, Any]) -> list[dict[str, Any]]:
     payload = json.loads(Path(report).read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(payload.get("transcript", []), list):
         raise ValueError("转写报告格式无效")
+    if payload.get("local_video_path") and Path(payload["local_video_path"]).resolve() != Path(source["media_path"]).resolve():
+        raise ValueError("转写报告记录的原片与批次素材不符")
     return payload.get("transcript", [])
 
 
@@ -71,12 +75,38 @@ def _cue_clock(ms: int) -> str:
     return f"{hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}"
 
 
-def _write_batch_transcript(directory: Path, sources: list[dict]) -> dict:
+_RETAKE = re.compile(r"(?:我|我们)?(?:重新来|重来|再来一遍|重新录)(?:一下|一遍|一次)?")
+_OPENING_ANGLES = (
+    ("具体问题", re.compile(r"为什么|如何|怎么办|怎么|哪些|什么问题")),
+    ("结论或方法", re.compile(r"[一二两三四五六七八九十\d]+个(?:问题|办法|步骤)|第一步|关键是|结果|下降|提高")),
+)
+
+
+def _opening_evidence(source, cues, openings, retakes):
+    lines = [cue["text"].strip(" ，,。.!！?？") for cue in cues]
+    for index, (cue, line) in enumerate(zip(cues, lines)):
+        if _RETAKE.fullmatch(line):
+            retakes.append(_compact_evidence(source, cue, 80))
+            continue
+        if cue.get("quality") == "review" or not 6 <= len(line) <= 48:
+            continue
+        if index + 1 < len(lines) and _RETAKE.fullmatch(lines[index + 1]):
+            continue
+        for angle, pattern in _OPENING_ANGLES:
+            if angle not in openings and pattern.search(line):
+                openings[angle] = {"angle": angle, **_compact_evidence(source, cue, 80)}
+                break
+
+
+def _write_batch_transcript(directory: Path, sources: list[dict], *, export_srt=False) -> dict:
     target = directory / "transcripts.txt"
     total = 0
     unavailable = []
+    subtitles = []
+    openings = {}
+    retakes = []
     with atomic_text_writer(target) as out:
-        for source in sources:
+        for number, source in enumerate(sources, 1):
             source_id = source["source_id"]
             out.write(f"[{source_id}] {source['media_path']}\n")
             lines = []
@@ -88,12 +118,23 @@ def _write_batch_transcript(directory: Path, sources: list[dict]) -> dict:
                     if source.get("transcript_count") or source.get("transcript_status") == "unavailable":
                         issue = issue or "缺少可读的转写缓存"
                 for cue in cues:
-                    if not isinstance(cue, dict):
+                    if not isinstance(cue, dict) or not isinstance(cue.get("text"), str):
                         raise ValueError("对白记录格式无效")
                     flag = " [待复听]" if cue.get("quality") == "review" else ""
                     lines.append(f"{_cue_clock(cue['start_ms'])} --> {_cue_clock(cue['end_ms'])}{flag}  {cue['text']}\n")
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 issue = f"转写缓存不可读：{exc}"
+            if export_srt and lines and not issue:
+                path = directory / f"source-{number:04d}.srt"
+                with atomic_text_writer(path) as srt:
+                    for index, cue in enumerate(cues, 1):
+                        begin, end = (_cue_clock(cue[key]).replace(".", ",") for key in ("start_ms", "end_ms"))
+                        srt.write(f"{index}\n{begin} --> {end}\n{cue['text']}\n\n")
+                with atomic_text_writer(path.with_suffix(".srt.json")) as evidence:
+                    json.dump({"source": source["media_path"], "cues": cues}, evidence, ensure_ascii=False)
+                subtitles.append({"source_id": source_id, "source": source["media_path"], "transcript_srt_path": str(path)})
+            if lines and not issue:
+                _opening_evidence(source, cues, openings, retakes)
             out.writelines(lines)
             total += len(lines)
             if issue:
@@ -101,8 +142,14 @@ def _write_batch_transcript(directory: Path, sources: list[dict]) -> dict:
             if issue or not lines:
                 out.write(f"（{issue or '无对白记录'}）\n")
             out.write("\n")
-    return {"transcript_path": str(target), "source_count": len(sources), "transcript_cue_count": total,
-            "unavailable_source_ids": unavailable}
+    result = {"transcript_path": str(target), "source_count": len(sources), "transcript_cue_count": total,
+              "unavailable_source_ids": unavailable, "opening_candidates": list(openings.values()),
+              "retake_markers": retakes[:40], "retake_marker_count": len(retakes)}
+    if export_srt:
+        ready = {entry["source_id"] for entry in subtitles}
+        result.update(source_subtitles=subtitles, missing_subtitle_source_ids=[
+            s["source_id"] for s in sources if s["source_id"] not in ready])
+    return result
 
 
 def _compact_evidence(source: dict[str, Any], cue: dict[str, Any], char_limit: int) -> dict[str, Any]:
@@ -121,7 +168,7 @@ def _source_summary(item: dict[str, Any]) -> dict[str, Any]:
     info = item.get("media_info", {})
     fields = (
         "source_id", "media_path", "transcript_status", "transcript_source", "transcript_count", "analysis_id",
-        "transcript_warning", "preview_warning", "error",
+        "transcript_warning", "transcript_cache_hit", "preview_warning", "error",
     )
     return {**{key: item[key] for key in fields if key in item}, **{
         key: info[key] for key in ("type", "duration_ms", "resolution", "has_audio") if key in info
@@ -157,9 +204,11 @@ def analyze_media_batch(
     transcription: str = "local",
     max_preview_frames: int = 12,
     transcript_chars: int = 3500,
+    asr_context: str = "",
 ) -> dict[str, Any]:
     if transcription not in {"local", "none", "groq", "openai"}:
         raise ValueError("批量转写请选择 local、none、groq 或 openai")
+    asr_context = clean_asr_context(asr_context)
     if type(max_preview_frames) is not int or not 0 <= max_preview_frames <= 24:
         raise ValueError("max_preview_frames 必须是 0–24 的整数")
     if type(transcript_chars) is not int or not 0 <= transcript_chars <= 12000:
@@ -181,41 +230,52 @@ def analyze_media_batch(
     preview = _spread(visual, max_preview_frames)
     preview_ids = {item["source_id"] for item in preview}
     per_video = min(4, max_preview_frames // max(1, len(preview)))
-    frames: list[dict[str, Any]] = []
-    for row in items:
-        info = row.get("media_info")
-        if not info:
-            continue
-        source_id = row["source_id"]
-        selected = source_id in preview_ids
-        if info["type"] == "image":
-            if selected:
-                frames.append({"source_id": source_id, "path": row["media_path"], "time_ms": 0})
-            continue
+    inputs = [row for row in items if row.get("media_info", {}).get("type") in {"audio", "video"}]
+    workers = max(1, min(len(inputs), local_asr_workers())) if transcription == "local" else 1
+
+    def transcribe(row: dict[str, Any]) -> None:
         try:
             report = analyze_video(
                 settings, row["media_path"], detail="transcript", max_frames=0,
-                transcription=transcription, transcript_limit=0,
+                transcription=transcription, transcript_limit=0, asr_context=asr_context,
             )
             row.update(
                 analysis_id=report["analysis_id"], analysis_report_path=report["report_path"],
                 transcript_status=report["transcript_status"], transcript_count=report["transcript_total"],
                 transcript_source=report.get("transcript_source"), audio_evidence=report.get("audio_evidence"),
+                transcript_cache_hit=bool(report.get("cache_hit") or report.get("asr_cache_hit")),
             )
             if report.get("transcript_warning"):
                 row["transcript_warning"] = report["transcript_warning"]
+            if report.get("asr_term_review"):
+                row["asr_term_review"] = report["asr_term_review"]
         except (ValueError, RuntimeError, OSError) as exc:
             row.update(transcript_status="unavailable", transcript_warning=str(exc))
-        if selected:
-            try:
-                visual_report = analyze_video(
-                    settings, row["media_path"], detail="efficient", max_frames=per_video,
-                    transcription="none", transcript_limit=0,
-                )
-                row["visual_analysis_id"] = visual_report["analysis_id"]
-                frames.extend({"source_id": source_id, **frame} for frame in visual_report["frames"])
-            except (ValueError, RuntimeError, OSError) as exc:
-                row["preview_warning"] = str(exc)
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jianying-asr") as pool:
+            list(pool.map(transcribe, inputs))
+    else:
+        for row in inputs:
+            transcribe(row)
+
+    frames: list[dict[str, Any]] = []
+    for row in visual:
+        source_id = row["source_id"]
+        if source_id not in preview_ids:
+            continue
+        if row["media_info"]["type"] == "image":
+            frames.append({"source_id": source_id, "path": row["media_path"], "time_ms": 0})
+            continue
+        try:
+            visual_report = analyze_video(
+                settings, row["media_path"], detail="efficient", max_frames=per_video,
+                transcription="none", transcript_limit=0,
+            )
+            row["visual_analysis_id"] = visual_report["analysis_id"]
+            frames.extend({"source_id": source_id, **frame} for frame in visual_report["frames"])
+        except (ValueError, RuntimeError, OSError) as exc:
+            row["preview_warning"] = str(exc)
 
     # Keep the full catalog locally. Only excerpts and path references enter the default response.
     catalog = directory / "batch.json"
@@ -226,9 +286,14 @@ def analyze_media_batch(
         "catalog_path": str(catalog),
         "source_counts": dict(Counter(item.get("media_info", {}).get("type", "error") for item in items)),
         "transcript_status_counts": dict(Counter(item["transcript_status"] for item in items if "transcript_status" in item)),
+        "transcription_workers": workers,
+        "transcript_cache_hits": sum(row.get("transcript_cache_hit", False) for row in inputs),
         "sources": [_source_summary(item) for item in items[:16]],
         "next_source_offset": 16 if len(items) > 16 else None,
         "dialogue_evidence": _overview(items, transcript_chars),
+        "asr_term_review": [{"source_id": item["source_id"], **issue} for item in items
+                            for issue in item.get("asr_term_review", [])][:24],
+        "asr_term_review_total": sum(len(item.get("asr_term_review", [])) for item in items),
         "preview_frames": frames,
         **_write_batch_transcript(directory, items),
     }
@@ -256,7 +321,7 @@ def load_batch_catalog(settings: Settings, batch_id: str) -> dict:
 
 def export_media_batch_transcript(settings: Settings, batch_id: str) -> dict:
     rows = load_batch_catalog(settings, batch_id)["sources"]
-    return {"batch_id": batch_id, **_write_batch_transcript(settings.work_root / "media_batches" / batch_id, rows)}
+    return {"batch_id": batch_id, **_write_batch_transcript(settings.work_root / "media_batches" / batch_id, rows, export_srt=True)}
 
 
 def get_media_batch_context(

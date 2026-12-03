@@ -10,24 +10,27 @@ import tempfile
 from dataclasses import dataclass
 from http.client import parse_headers
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from typing import Any, BinaryIO
 from urllib.parse import urlparse
 
 from .config import Settings
 from .file_io import atomic_text_writer
 from .media_info import MediaProbeError, _probe_streams
-from .video_local_asr import LocalASRError, configured_model, local_asr_status, model_options, transcribe_local
+from .video_local_asr import (LocalASRError, configured_model, local_asr_status, local_asr_workers,
+                              model_options, review_context_terms, split_timed_sentences, transcribe_local)
 from .video_whisper import ENDPOINTS, transcribe_video
 
 
 DETAIL_CAPS = {"transcript": 0, "efficient": 50, "balanced": 100, "dense": 200}
 TIMESTAMP_RE = re.compile(r"\[Parsed_showinfo_\d+ @ [^\]]+\]\s+n:\s*\d+\s+pts:\s*-?\d+\s+pts_time:(-?[.\d]+(?:e[+-]?\d+)?)", re.I)
-ANALYSIS_VERSION = 3
-ASR_CACHE_VERSION = 1
+ANALYSIS_VERSION = 6
+ASR_CACHE_VERSION = 2
 TEXT_SUBTITLE_CODECS = {"ass", "mov_text", "srt", "ssa", "subrip", "text", "webvtt"}
 _DOWNLOAD_LOCK = Lock()
-_ASR_LOCK = Lock()
+_ASR_CACHE_LOCKS = tuple(Lock() for _ in range(32))
+_LOCAL_ASR_SLOTS = BoundedSemaphore(local_asr_workers())
+_CLOUD_ASR_LOCK = Lock()
 SRT_TIME_RE = re.compile(
     r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*"
     r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})"
@@ -319,11 +322,12 @@ def _timestamp(groups: tuple[str | None, ...]) -> int:
     return (int(h or 0) * 3600 + int(m) * 60 + int(s)) * 1000 + int(ms)
 
 
-def parse_subtitle_file(path: Path) -> list[dict[str, Any]]:
-    return _parse_subtitle_text(path.read_text(encoding="utf-8-sig", errors="replace"))
+def parse_subtitle_file(path: Path, *, preserve_line_breaks: bool = False) -> list[dict[str, Any]]:
+    return _parse_subtitle_text(path.read_text(encoding="utf-8-sig", errors="replace"),
+                                preserve_line_breaks=preserve_line_breaks)
 
 
-def _parse_subtitle_text(text: str) -> list[dict[str, Any]]:
+def _parse_subtitle_text(text: str, *, preserve_line_breaks: bool = False) -> list[dict[str, Any]]:
     lines = text.splitlines()
     segments: list[dict[str, Any]] = []
     index = 0
@@ -347,7 +351,7 @@ def _parse_subtitle_text(text: str) -> list[dict[str, Any]]:
             segments.append({
                 "start_ms": _timestamp(start_groups),
                 "end_ms": _timestamp(end_groups),
-                "text": " ".join(body),
+                "text": ("\n" if preserve_line_breaks else " ").join(body),
             })
         index += 1
     return segments
@@ -417,18 +421,19 @@ def _cached_asr(
     })
     directory = settings.work_root / "video_transcripts" / key
     path = directory / "transcript.json"
-    with _ASR_LOCK:
+    with _ASR_CACHE_LOCKS[int(key[:2], 16) % len(_ASR_CACHE_LOCKS)]:
         if path.is_file():
             return json.loads(path.read_text(encoding="utf-8")), True
         if backend == "local":
             assert local_options is not None
-            result = transcribe_local(video, ffmpeg, local_options, duration_ms=duration_ms or None)
+            with _LOCAL_ASR_SLOTS:
+                result = transcribe_local(video, ffmpeg, local_options, duration_ms=duration_ms or None)
         else:
             api_key = os.environ.get("GROQ_API_KEY" if backend == "groq" else "OPENAI_API_KEY")
             if not api_key:
                 raise VideoObserverError(f"transcription={backend} 但未设置对应 API Key")
             directory.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+            with _CLOUD_ASR_LOCK, tempfile.TemporaryDirectory(dir=directory) as scratch:
                 segments = transcribe_video(video, Path(scratch), ffmpeg, ffprobe, backend, api_key)
             result = {"segments": segments, "status": "available" if segments else "no_transcript", "evidence": None}
         directory.mkdir(parents=True, exist_ok=True)
@@ -456,6 +461,7 @@ def analyze_video(
     transcription: str = "auto",
     transcript_limit: int = 120,
     prefer_subtitles: bool = True,
+    asr_context: str = "",
 ) -> dict[str, Any]:
     if detail not in DETAIL_CAPS:
         raise VideoObserverError(f"detail 必须是 {sorted(DETAIL_CAPS)}")
@@ -467,7 +473,7 @@ def analyze_video(
     if type(cap) is not int or not 0 <= cap <= 500:
         raise VideoObserverError("max_frames 必须在 0 到 500 之间")
     backend = _transcription_backend(transcription)
-    local_options = model_options() if backend == "local" else None
+    local_options = model_options(asr_context) if backend == "local" else None
     video, downloaded = _resolve_source(settings, source)
     identity = _file_identity(video)
     subtitle = _find_subtitle(video, subtitle_path) if prefer_subtitles else None
@@ -481,7 +487,9 @@ def analyze_video(
     work_dir = settings.work_root / "video_analyses" / analysis_id
     report_path = work_dir / "analysis.json"
     previous = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else None
-    if previous and previous.get("transcript_status") != "unavailable":
+    if previous and previous.get("transcript_status") != "unavailable" and not (
+        transcription == "auto" and backend == "none" and previous.get("transcript_status") == "no_transcript"
+    ):
         previous["cache_hit"] = True
         return _compact_report(previous, transcript_limit)
 
@@ -511,13 +519,17 @@ def analyze_video(
     if not transcript and transcription != "none":
         if not metadata["has_audio"]:
             transcript_status = "no_audio"
-        elif backend != "none":
+        elif backend == "none":
+            transcript_status = "unavailable"
+            transcript_warning = ("音轨存在，但当前没有可用的转写后端。"
+                                  "请通过 get_jianying_capabilities 检查本地 Whisper 权重及启动配置。")
+        else:
             transcript_source = f"whisper:{backend}"
             try:
                 result, asr_cache_hit = _cached_asr(
                     settings, video, identity, ffmpeg, ffprobe, backend, local_options, metadata["duration_ms"],
                 )
-                transcript = result["segments"]
+                transcript = list(split_timed_sentences(result["segments"])) if backend == "local" else result["segments"]
                 transcript_status = result["status"]
                 if result["evidence"] is not None:
                     audio_evidence = {"scope": "source", **result["evidence"]}
@@ -527,6 +539,9 @@ def analyze_video(
                 if exc.evidence is not None:
                     audio_evidence = {"scope": "source", **exc.evidence}
     transcript = [s for s in transcript if s["end_ms"] >= start_ms and s["start_ms"] <= end_ms]
+    term_review = []
+    if transcript_source == "whisper:local" and asr_context:
+        term_review = review_context_terms(asr_context, transcript)
     if not transcript and transcript_status == "available":
         transcript_status = "no_transcript"
     srt_path = work_dir / "transcript.srt"
@@ -556,6 +571,7 @@ def analyze_video(
         "transcript_source": transcript_source,
         "transcript_status": transcript_status,
         "transcript_warning": transcript_warning,
+        "asr_term_review": term_review,
         "audio_evidence": audio_evidence,
         "asr_cache_hit": asr_cache_hit,
         "transcript_srt_path": str(srt_path) if transcript else None,
@@ -617,6 +633,8 @@ def get_analysis_context(
         "transcript_source": report.get("transcript_source"),
         "transcript_status": report.get("transcript_status"),
         "transcript_warning": report.get("transcript_warning"),
+        "asr_term_review": [r for r in report.get("asr_term_review", [])
+                            if r["end_ms"] >= range_start and r["start_ms"] <= range_end],
         "audio_evidence": report.get("audio_evidence"),
         "max_frame_gap_ms": _max_frame_gap(frames, range_start, range_end),
         "transcript_page": {

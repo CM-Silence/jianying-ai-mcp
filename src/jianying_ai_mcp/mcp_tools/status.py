@@ -11,16 +11,14 @@ from ..narration import narration_status
 from ..managed_fonts import FONT_REVISION, font_path
 from ..openfilm import openfilm_status
 from ..openfilm_runtime import runtime_home
-from ..video_local_asr import configured_model, local_asr_status
 from ..video_observer import observer_status
 from .common import run_tool
 
 
 def _capabilities(settings: Settings) -> dict[str, Any]:
-    from pathlib import Path
-    model = Path(value) if (value := configured_model()) else None
     browser = runtime_home() / "browsers"
     fonts = [font_path(False), font_path(True)]
+    observer = observer_status(settings)
     return {
         "capabilities": capability_report(settings),
         "paths": {
@@ -28,7 +26,7 @@ def _capabilities(settings: Settings) -> dict[str, Any]:
             "work_root": str(settings.work_root),
             "jianying_exe": str(settings.jianying_exe) if settings.jianying_exe else None,
         },
-        "video_observer": observer_status(settings),
+        "video_observer": observer,
         "narration": narration_status(),
         "encrypted_draft_reader": crypto_status(settings),
         "openfilm": openfilm_status(settings),
@@ -37,8 +35,7 @@ def _capabilities(settings: Settings) -> dict[str, Any]:
             "ffmpeg": str(settings.ffmpeg_exe) if settings.ffmpeg_exe else None,
             "ffprobe": str(settings.ffprobe_exe) if settings.ffprobe_exe else None,
             "yt_dlp": str(settings.yt_dlp_exe) if settings.yt_dlp_exe else None,
-            "local_asr": {**local_asr_status(), "weights_present": bool(model and all(
-                (model / name).is_file() for name in ("model.bin", "tokenizer.json", "config.json")))},
+            "local_asr": observer["transcription"]["local_whisper"],
             "managed_browser": str(browser) if (browser / "ready").is_file() else None,
             "font_revision": FONT_REVISION if all(path.is_file() for path in fonts) else None,
         },
@@ -53,7 +50,7 @@ def _capabilities(settings: Settings) -> dict[str, Any]:
 
 async def get_jianying_capabilities(ctx: Context) -> dict[str, Any]:
     """检测本机剪映、媒体工具和可选 OpenFilm 运行时。"""
-    return await run_tool(ctx, ["读取本机能力", "返回能力与版本"], _capabilities, threaded=True)
+    return await run_tool(ctx, ["读取本机配置", "返回可用能力"], _capabilities, threaded=True)
 
 
 TOOLS = (get_jianying_capabilities,)

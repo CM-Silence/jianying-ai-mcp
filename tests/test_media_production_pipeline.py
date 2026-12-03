@@ -8,6 +8,7 @@ import unittest
 import wave
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 from jianying_ai_mcp.asset_batch import analyze_media_batch, get_media_batch_context
@@ -73,6 +74,25 @@ class MediaProductionPipelineTests(unittest.TestCase):
         result = prepare_media_assets(self.settings, [str(ASSETS / "speech_test.wav")], normalize=False, extract_audio=True)
         with wave.open(result["items"][0]["audio_path"], "rb") as wav:
             self.assertEqual((wav.getnchannels(), wav.getframerate()), (1, 16000))
+
+    def test_batch_local_workers_overlap_and_preserve_input_order(self) -> None:
+        sources = [str(ASSETS / name) for name in ("compat_test_video_alt.mp4", "compat_test_video.mp4")]
+        together = Barrier(2)
+
+        def transcribe(settings, source, **kwargs):
+            together.wait(timeout=3)
+            return {"analysis_id": Path(source).stem, "report_path": source, "transcript_status": "no_transcript",
+                    "transcript_total": 0, "asr_cache_hit": source == sources[1]}
+
+        module = "jianying_ai_mcp.asset_batch"
+        with patch(f"{module}.local_asr_workers", return_value=2), patch(
+            f"{module}.parse_media_info", return_value={"media_info": {"type": "video"}},
+        ), patch(f"{module}.analyze_video", side_effect=transcribe):
+            batch = analyze_media_batch(self.settings, sources, max_preview_frames=0, transcript_chars=0)
+        self.assertEqual([item["media_path"] for item in batch["sources"]], sources)
+        self.assertEqual(batch["transcription_workers"], 2)
+        self.assertEqual(batch["transcript_status_counts"], {"no_transcript": 2})
+        self.assertEqual(batch["transcript_cache_hits"], 1)
 
     def test_animation_packages_resolved_style_and_escapes_content(self) -> None:
         result = create_video_animation(
