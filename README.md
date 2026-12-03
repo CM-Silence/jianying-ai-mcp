@@ -5,19 +5,29 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 - **看素材、选镜头。** 批量读取媒体参数、对白和代表帧，查找重复口播，检索已索引的剪映库存镜头。
 - **编排画面和声音。** 生成带时码的视听脚本或可迁移的剪辑配方，支持分屏、字幕、动效图卡、旁白和混音。
 - **制作可编辑草稿。** 支持从零建稿、从参考草稿换料换字，以及用同一模板批量出稿。
-- **导出和验收。** 可用 OpenFilm 渲染 HTML 镜头或项目，也可通过剪映桌面端导出 MP4。交付工具检查成片，桌面导出无法完成时会返回可手动打开的草稿路径。
+- **导出和验收。** Windows 配好后台引擎后，直接从草稿导出 MP4，可以同时使用其他窗口。未配置时沿用剪映桌面导出。失败时交付工具返回草稿名、路径和手动导出提示。
 
 [安装与第一次交付](#安装与第一次交付) · [MCP 工具](#mcp-工具) · [制作与剪辑工作流](#制作与剪辑工作流) · [参考项目](#参考项目) · [许可证](#许可证)
 
+[制作流程与维护入口](docs/editing_workflow.md)记录各项行为对应的参数、实现和回归方法。[剪辑与设计提示词](src/jianying_ai_mcp/workflow_guides/prompts.md)含可直接复用的分镜、取材、设计和审片模板。
+
 ## 安装与第一次交付
 
-Windows x64 在仓库根目录运行 `./install.ps1`。安装器准备 Python 3.12 环境、FFmpeg/ffprobe、Node/npm、OpenFilm、匹配的 Chromium、中文字体、离线 Whisper small、URL 下载和在线配音用的客户端，以及独立的剪映桌面 CLI。首次安装需要联网。完成后，从 `runtime/installed/` 取对应条目加入客户端。通用 stdio 用 `mcp-stdio.json`，Codex 用 `codex-mcp.toml`，VS Code 编辑器用 `vscode-mcp.json`，OpenCode 1.x 和 2.x 分别用 `opencode.json` 与 `opencode-v2.json`。配置已包含本机实际路径。
+长分镜可以存成 JSON，用 `plan_video_script(brief=..., spec_path=...)` 规划。规划和直接编译均返回可逐镜核对的 `script_table_path`。执行发布脚本后，`caption_overlap_review.windows` 列出正式草稿中至少两条独立字幕同时出现的成片区间，起止时间以微秒计，可用于定位 MP4 审片。
 
-收到新需求时，先用 `plan_video_script` 写出有成片时码的视听脚本。每拍把台词与实拍、HTML 动画或库存分镜对应起来。写有 `stock.query` 的场景会主动搜索已索引的剪映视频。Agent 选定可用镜头后用 `execute_video_script` 获取实物并按同一脚本入轨。返回的草稿含原声、字幕与选材回执。[脚本编写与样例](src/jianying_ai_mcp/workflow_guides/making-storyboard.md)
+口播发布前，Agent 会核对源片切点、字幕逐行入点和可见构图。规划回执的 `dialogue_cut_review` 列出首尾 cue、片外漏句和换录次的位置，`composition_review` 把连续同种构图合为一段。逐字稿和入轨原声有差异时先复听再导出，长字幕缺入点时按源时码补齐。
 
-已有定剪选段或配方的工作流如下。
+Windows x64 在仓库根目录运行 `./install.ps1`。安装器准备 Python 3.12 环境、FFmpeg/ffprobe、Node/npm、OpenFilm、匹配的 Chromium、中文字体、离线 Whisper large-v3-turbo、URL 下载和在线配音用的客户端，以及独立的剪映桌面 CLI。首次安装需要联网。完成后，从 `runtime/installed/` 取对应条目加入客户端。通用 stdio 用 `mcp-stdio.json`，Codex 用 `codex-mcp.toml`，VS Code 编辑器用 `vscode-mcp.json`，OpenCode 1.x 和 2.x 分别用 `opencode.json` 与 `opencode-v2.json`。配置已包含本机实际路径。
 
-1. **选素材。** 已经指定镜头时直接编排。需要挑选时，用 `analyze_media_batch` 查看原话和代表帧。返回的 `transcript_path` 是整批逐条对白文本，保留素材编号和原片时码。已有批次用 `export_media_batch_transcript(batch_id)` 即可生成。
+Whisper 默认权重存放在工具的 `runtime/installed/models/` 下。MCP 启动后直接从该目录读模型，转写可全程离线。`get_jianying_capabilities` 中的 `local_asr.ready` 和 `model_path` 显示本次启动找到的模型。
+
+收到新需求时，用 `plan_video_script` 写带时码的视听脚本。对照带时码原话选择开场，发布版在 `spec.publication` 填标题、封面文案与证据镜号。实拍可直接收尾，栏目需要双页结尾时设 `require_summary=true`。按表达需要安排实景上下分屏，优先选用户上传的场景。上传素材缺镜时写 `stock.query`，依次查本地剪映索引和网页库存。需要登录就主动打开一次性授权页。选定镜头后用 `execute_video_script` 入轨。[脚本编写与样例](src/jianying_ai_mcp/workflow_guides/making-storyboard.md)
+
+发布版口播可以直接说「给接商业委托的设计师剪一条竖屏短片，给我成片、封面和标题」。Agent 盘点带时码原话及重录口令，比较两个开场，选定第一拍和第一个解释观点的镜头。脚本中的 `publication` 例如 `{"title":"设计稿总返工？接单前先问客户这三句","cover_text":"接单前先问这三句","evidence_scene":1}`，有合适的实拍静帧时可加 `image_path`。调用 `execute_video_script(script_path=..., export_mp4=true)` 一并取得草稿、`mp4_path` 和 `publication.cover_path`。遇到 `caption_phrasing_required`，按提示修订分句后继续。已生成草稿时用 `update_existing=true`，随后按标记时刻抽查原生 MP4。
+
+已有定剪选段或配方时，按下面三步交付。
+
+1. **选素材。** 已经指定镜头时直接编排。需要挑选时，用 `analyze_media_batch` 查看原话和代表帧。在 `asr_context` 写本期主题，用「」标出易混术语。`asr_term_review` 返回疑似同音词的原句与原片时码，供 Agent 校对。返回的 `transcript_path` 是整批逐条对白文本，保留素材编号和原片时码。已有批次用 `export_media_batch_transcript(batch_id)` 即可生成。
 2. **定剪。** 调用 `plan_video_edit`，传片名和有序镜头。视频给源入出点，图片可给停留时长。未填字幕的有声镜头会读取现有字幕或本地转写。返回的 `recipe_path` 已锁定帧数、字幕、风格、素材 SHA-256 和相对目录。
 3. **交付。** `deliver_video_edit(recipe_path=...)` 在剪映草稿库新建可编辑草稿并尝试原生导出。成功后读取 `mp4_path` 和 `review_path`。返回 `manual_export_required` 时，向用户报告 `draft_name`、`draft_path` 和失败原因，提示打开该草稿手动导出。复刻时可传搬移后的 `media_root`，有上一版原生成片报告时可传 `reference_review_path` 对比解码画面、音频和 SRT。
 
@@ -34,7 +44,7 @@ Windows x64 在仓库根目录运行 `./install.ps1`。安装器准备 Python 3.
 }
 ```
 
-要做上下分屏，可直接使用同一素材目录与[竖屏动效示例](examples/edits/packaged-interview.json)。镜头的 `panel.recipe` 选内置图卡，`panel.data` 填文案，`items[].at` 给每个要点指定镜头内出现的秒数。工具会按实际栏位尺寸渲染。带旋转标记的手机视频和需要转换的素材会在交付时自动生成本地剪辑副本。
+需要场景分屏或正文透明分点时，用 `plan_video_script` 规划。带旋转标记的手机视频和需要转换的素材会在交付时自动生成本地剪辑副本。[竖屏分镜模板](examples/episodes/packaged-talk-template.json)
 
 `delivery_dir` 保存配方、可选 SRT 和交付记录。剪映成功导出的 MP4 通过帧数、画幅、声音和绿帧核查后成为 `video.mp4`。有疑似绿帧时按镜头对照工程静帧。质检失败的文件作为 `unverified_mp4_path` 留供排查，草稿名随手动导出提示返回。
 
@@ -42,28 +52,44 @@ Windows x64 在仓库根目录运行 `./install.ps1`。安装器准备 Python 3.
 
 《不用操心10》《大单8》《复盘11》只作分镜、字体和动画参考。新一期从本期实拍取口播，从剪映库存视频选补充画面。卖家口播使用 `style_preset="seller_reference"`。[三稿的设计记录](src/jianying_ai_mcp/workflow_guides/reference.md)
 
+Windows 上的规划、搜索和获取工具默认在首次需要登录或会话过期时打开剪映官方专用窗口。收到 `login_window_opened` 后请用户登录并关窗，再按 `retry_arguments` 重试。收到 `authorization_required` 时主动调用 `authorize_jianying_web_stock`。用户明确要求全程无弹窗时传 `open_login_if_needed=false`。授权有效期间，搜索和获取在后台用同一专用会话。[剪映网页编辑器](https://www.jianying.com/editor)
+
+`search_jianying_web_stock` 按 `asset_type` 搜场景视频、贴纸、GIF 动图、音效或 BGM。视频关键词使用已授权会话取得的官方记录和预览，选中 `official_download` 候选后可用 `get_jianying_web_stock` 取官方提供的下载。场景分屏使用不同的相关实景。贴纸和 GIF 的单素材导出优先尝试 MOV，检查实际 Alpha。黑底亮效只有明确 `blend="screen"` 并通过背景检查后才会以剪映滤色合成。音效和配乐可用导出音频或独立采集稿。单素材导出可能保存临时云项目。
+
+成功获取的素材自动积累到工作区的素材索引。调用 `get_jianying_web_stock` 时可填 `description="包裹经过扫码枪"` 和 `use_case="仓库出货流程"`。没有实见描述时使用剪映目录提供的文字，并记录原搜索词。通过 `search_jianying_web_stock(query="仓库出货", collection="indexed", asset_type="video")` 查之前积累的素材，留空 `query` 可浏览最近入库记录。
+
+索引保存剪映资源编号或封面标识及原搜索入口。本地副本删掉后，结果会显示 `local_available=false`。把索引结果的 `candidate_id` 交给 `get_jianying_web_stock`，工具会用保留的云端定位信息重新获取。收到 `cloud_lookup` 时按返回的搜索参数重搜，并核对原资源标识。云端可用性按剪映当前素材状态和账号权限判断。
+
+在线 BGM 添加失败时，用 `search_jianying_web_stock(asset_type="music", collection="downloaded")` 查剪映桌面版已经下载的官方配乐。用 `get_jianying_web_stock` 取音频，试听后将 `source` 填到 `bgm.source`。该列表从剪映桌面版的下载索引读取素材编号。
+
+用 `search_jianying_web_stock` 传本期关键词，BGM 选 `asset_type="music"`，音效选 `asset_type="sound"`。脚本的 `library_queries.music` 和 `library_queries.sound` 会检索同一套剪映在线目录。对 `acquisition="official_audio_cdn"` 的候选按 ID 调用 `get_jianying_web_stock`，工具重新从剪映官网取得所选免费素材的音源，下载并核对目录时长。下载回执保留官方 `resource_key`。将本地 WAV 填到 `bgm.source` 或 `sound_cues[].source`，用草稿回读确认入轨。
+
+短动效可以在保留口播画面的同时强调关键词。用 `search_jianying_web_stock(query="箭头",asset_type="sticker")` 搜官方贴纸。脚本里用 `accents` 规划镜内入点和局部画框，选中并入库后按编号入轨。实际草稿以“素材动效”轨独立存放静音片段。[短动效脚本参数](src/jianying_ai_mcp/workflow_guides/making-storyboard.md)
+
+短音效用 `sound_cues` 排镜内入点，支持内置音效、本地音频和已有剪映草稿中选取的原生音效。[音效脚本参数](src/jianying_ai_mcp/workflow_guides/making-storyboard.md)
+
 1. 用 `list_jianying_stock_videos` 查看剪映共享在线素材缓存中的可读视频。若视频已从剪映素材库另外保存，在 MCP 环境变量 `JIANYING_STOCK_ROOT` 填这个专用下载目录。结果的 `origin` 标明来源是共享缓存还是指定目录。只在该目录存放已确认出自剪映素材库的视频。
 2. 用 `analyze_video_source` 抽帧，对照画面记录动作、可用区间和素材面板显示的标题或 ID。用 `index_broll_shots` 填 `source,start_ms,end_ms,description`，可加 `asset_title,asset_id,tags,use_case`。也可用 `analysis_id` 导入已保存的观察。入库和检索默认使用剪映库；明确要求复用自摄库存时，两步均指定 `source_pool="personal"`。
-3. 例如口播说「包裹经过扫码」，调用 `search_broll_shots(query="包裹经过扫描器",min_duration_ms=6000,availability="timeline_ready")`，预览后取 `shot_id`。在例子里，成片第 12–18 秒保留原口播。全屏展示用 `{"shot_id":"检索所得ID","at":12,"duration":6}`，上下分屏再加 `"layout":{"kind":"stacked","main":"bottom","split":0.48}`。无合适镜头时延续讲者画面。
+3. 例如口播说「包裹经过扫码」，调用 `search_broll_shots(query="包裹经过扫描器",min_duration_ms=6000,availability="timeline_ready")`，预览后取 `shot_id`。在例子里，成片第 12–18 秒保留原口播。全屏展示用 `{"shot_id":"检索所得ID","at":12,"duration":6}`，上下分屏按场景画面自动定栏高，再加 `"layout":{"kind":"stacked","main":"bottom"}`。无合适镜头时延续讲者画面。
 4. 以一个完整动作或意思为一镜，通常留 5–8 秒，需要读字或观察细节时可以更久。卖家风格默认检查 4 秒下限，包括插镜前后的短暂回切。字幕和步骤可在同一构图内依次出现。按项目约定可设 `min_scene_seconds`。
 
 剪映专业版的部分官方视频只能在编辑器预览。`list_jianying_stock_videos` 将本地探测失败的缓存列在 `needs_editor_preview`。在官方面板核对视频画面和可用时长后，给选段填写 `editor_verified_ms`（毫秒）。对于 `editor_only` 镜头，可用 `bind_jianying_stock_selection(selection, shot_ids)` 绑定原生记录。`selection` 是专用官方素材采集稿或其可读取的时间线文件的绝对路径。采集稿内只放从官方面板添加的原始镜头，素材路径须指向剪映的共享缓存。工具按原文件和资源 ID 核对，一次绑定可跨草稿使用，全屏与分屏都保留原生素材身份。若当前版本的采集稿无法读取，镜头维持 `editor_only`。参考稿仅用于分析设计。
 
-检索 `timeline_ready` 可选出 `native_draft` 和 `local_video` 两种镜头。原生镜头由剪映预览和导出，导出时依剪映显示的素材权益处理。需要后台输出 MP4 或抽帧预览时，筛选 `local_video`。
+检索 `timeline_ready` 可选出 `native_draft` 和 `local_video` 两种镜头。需要后台抽帧预览时筛选 `local_video`。剪映按素材可用状态预览原生镜头，整片 MP4 由剪映导出。
 
 **后台调用顺序**为 `search_broll_shots` → `get_broll_shot` → `place_broll_shots`。第二步返回本地文件或已绑定的原生引用，以及源选段（毫秒）。第三步读取本期的分镜，在草稿目录创建新片。以下是第三步的参数，目标成片时间以秒计。成功回执里的 `readback` 来自生成的草稿文件，可核对轨道、实际时码（微秒）和音量。分屏转码后，轨道媒体的入点可与原片入点不同。
 
 ```json
 {
   "spec_path": "F:/本期/分镜.json",
-  "placements": [{"shot_id": "检索所得ID", "at": 12, "duration": 6, "layout": {"kind": "stacked", "main": "bottom", "split": 0.48}}],
+  "placements": [{"shot_id": "检索所得ID", "at": 12, "duration": 6, "layout": {"kind": "stacked", "main": "bottom"}}],
   "dry_run": false
 }
 ```
 
 外部 MCP 搜索本机已索引素材。剪映 11.8 助手的在线官方素材召回依赖宿主会话和账户可用额度。供剪映内置助手复用的[分镜技能包源文件](skills/seller-stock-storyboard/SKILL.md)包含三稿的例子、选镜和回读步骤。外部 Agent 可以直接调用 `get_video_workflow(profile="reference",detail="profile")` 获取带时码的设计说明。
 
-[32 秒示例配方](examples/edits/seller-broll.json)以 6 秒讲者开场，接 6 秒全屏、6 秒上下分屏、8 秒步骤卡，最后回到讲者 6 秒。替换本期主镜与两个库存镜头 ID 后可交给 `plan_video_edit`。
+[24 秒卖家分镜样例](examples/episodes/seller-shooting-script.json)包含实拍开场、透明论点、场景上下分屏和局部贴纸。先检查本期上传素材，有合适镜头就填 `layout.with.media`，缺镜就按样例的 `stock.query` 搜库。
 
 ### 宿主尚未加载 MCP 连接器时
 
@@ -78,7 +104,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 
 命令行默认使用安装配置启动 stdio 会话。需要持续 HTTP 连接时，在一个终端运行 `& $jy serve-http --port 8000`，另一个终端使用 `& $jy tools --url http://127.0.0.1:8000/mcp` 或给 `call` 加相同的 `--url`。支持 URL 的宿主可导入 `runtime/installed/mcp-http.json`。
 
-`runtime/python/Scripts/jianying-ai-mcp.exe self-test runtime/installed/mcp-stdio.json` 在两个独立 stdio 会话间搬移素材，核对选段、素材内容、字幕、时间线、剪映草稿和手动交接。自检使用隔离草稿库。实机原生导出另以可交互的剪映窗口验收。见[工作流审查](docs/workflow_review.md)。
+`runtime/python/Scripts/jianying-ai-mcp.exe self-test runtime/installed/mcp-stdio.json` 在两个独立 stdio 会话间搬移素材，核对选段、素材内容、字幕、时间线和隔离草稿。配置后台引擎后，两轮均导出并验收 MP4，结果记录在 `native_mp4_verified`。桌面模式在隔离自检中核对手动交接。见[工作流审查](docs/workflow_review.md)。
 
 草稿生成的历史验证组合为剪映专业版 `10.0.5.13816`、pyJianYingDraft `0.3.0`、MCP Python SDK `1.29.0`。当前依赖 pyJianYingDraft `0.3.1`，以生成新版剪映需要的蒙版结构。原生导出的版本与窗口要求见下文「剪映桌面导出」。
 
@@ -86,6 +112,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 
 - `src/jianying_ai_mcp/`：批处理 MCP 服务
 - `skills/jianying-ai-editor/`：可复用 Skill
+- [剪映录屏点击变焦 Skill](skills/jianying-click-zoom/SKILL.md) 用于在录屏教程和操作演示里生成可编辑的变焦关键帧。
 - `docs/capability_matrix.md`：完整测试结论
 - `configs/`：客户端配置样例
 - `tests/`：从零生成、参考复用、批量换料及安全边界测试
@@ -99,7 +126,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | 工具 | 作用 |
 | --- | --- |
 | `get_video_workflow` | 按剪辑场景或环节读取操作指南。 |
-| `get_jianying_capabilities` | 查看剪映版本、已配置的后端和可用能力。 |
+| `get_jianying_capabilities` | 查看已配置的后端和当前可用能力。 |
 | `plan_video_script` | 保存带成片时码的视听脚本和可执行分镜，为指定场景匹配已索引的库存候选。 |
 | `execute_video_script` | 按脚本和确认的镜头选项编排并回读剪映草稿。 |
 | `plan_video_edit` | 锁定镜头顺序、源入出点、字幕、风格及素材校验值，生成可迁移配方。 |
@@ -171,10 +198,10 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | --- | --- |
 | `setup_openfilm_runtime` | 检查 OpenFilm 运行时，按需安装缺少的组件。 |
 | `look_openfilm` | 预览本地 OpenFilm 项目的指定时间点或区间，返回截图和检查信息。 |
-| `render_openfilm` | 将 OpenFilm 整片或指定区间渲染为 MP4。 |
+| `render_openfilm` | 将独立 OpenFilm 工程或指定区间渲染为入轨素材 MP4。 |
 | `export_openfilm_draft` | 把 OpenFilm 时间线转换为可编辑剪映草稿，支持暂存和发布。 |
 | `probe_jianying_desktop` | 查看剪映安装版本、草稿目录和桌面导出后端状态。 |
-| `export_jianying_mp4` | 通过可交互的剪映桌面端导出指定草稿，并校验输出文件。 |
+| `export_jianying_mp4` | 使用已配置的剪映后台引擎或桌面端导出指定草稿，并校验输出文件。 |
 | `review_export` | 抽样检查成片画面、黑场、综合响度和真峰值。 |
 | `verify_audio_dialogue` | 重新转写实际成片或混音，核对指定时段里的关键句。 |
 | `master_video_audio` | 对成片做双遍响度处理，保留视频流并复测输出音频。 |
@@ -183,7 +210,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 
 Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编辑工具。`analyze_media_batch` 提供带源时间码的对白和画面预览，配乐和音效可来自本地文件或参考草稿。字体、字幕与转场可逐项选择，预设也可作为起点。开场、流程、对照和片尾可从 `list_motion_recipes` 选择，再用 `create_motion_clip` 填入本期内容。
 
-`get_video_workflow()` 默认返回简述。`section="sources"` 可查素材工具，`section="edit"` 可查时间线编排，`section="finish"` 可查声音、画面和字幕。`profile="animation", detail="profile"` 可查图卡和 HTML 动画接口。工具也可独立调用。
+`get_video_workflow()` 默认返回简述。`section="sources"` 可查素材工具，`section="edit"` 可查时间线编排，`section="finish"` 可查声音、画面和字幕，`section="prompts"` 返回剪辑与设计的分阶段提示词。`profile="animation", detail="profile"` 可查图卡和 HTML 动画接口。工具也可独立调用。
 
 ### 按需查找剪辑模块
 
@@ -195,8 +222,8 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
 
 | `style_preset` | 适合场景 | 剪映字体 | 剪映章节转场 |
 |---|---|---|---|
-| `editorial` | 知识口播、访谈 | HarmonyOS Sans SC Bold | 闪黑 |
-| `documentary` | 人物故事、纪实 | 思源中宋 | 叠化 |
+| `editorial` | 知识口播、访谈 | 仓耳舒圆体 W02 | 闪黑 |
+| `documentary` | 人物故事、纪实 | 烟波宋 | 叠化 |
 | `broadcast` | 资讯、数据盘点 | 优设标题黑 | 向右擦除 |
 | `clean` | 教程、产品演示 | 仓耳舒圆体 W02 | 向左擦除 |
 
@@ -216,7 +243,7 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
 
 后两种布局的 `top.source` 指向本地照片或视频。上方素材静音，下方使用镜头 `source` 和原声。上方视频可指定 `source_start_frame` 和 `source_frames`。`top.focus` 与 `bottom_focus` 可分别调整裁切重心，`top_fraction` 可设为 `0.30`–`0.65`，`background` 可用 `#RRGGBB`。工具生成匹配窗格的裁切素材，剪映草稿保留独立的上下画面轨，也可生成 OpenFilm 项目。
 
-`caption_theme="interview"` 使用白字、黑描边与阴影。`captions[].highlights` 接收原文中的词语，匹配内容显示为暖黄色，也可独立使用。`shots[].overlays[].role` 可选 `person`、`emphasis` 或 `section`，分别用于人物、重点和章节标注。标注是可编辑文字，有默认排版和进出场。可用 `style`、`clip`、剪映 `animations` 或 OpenFilm 的 `portable_animation`、`portable_exit_animation` 覆盖。OpenFilm 退场可选 `fade`、`sink`、`slide_left`、`wipe_out`。
+`caption_theme="interview"` 使用白字和黑描边，亦可通过 `caption_decoration` 改用黑阴影。`captions[].highlights` 接收原文中的词语，匹配内容显示为暖黄色，也可独立使用。`shots[].overlays[].role` 可选 `person`、`emphasis` 或 `section`，分别用于人物、重点和章节标注。标注是可编辑文字，有默认排版和进出场。可用 `style`、`clip`、剪映 `animations` 或 OpenFilm 的 `portable_animation`、`portable_exit_animation` 覆盖。OpenFilm 退场可选 `fade`、`sink`、`slide_left`、`wipe_out`。
 
 ```json
 {
@@ -257,19 +284,17 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
 
 - 口播：`{"kind":"talk","source":"<绝对路径>","start":0.0,"end":6.5,"text":"台词"}`
 - 其他画面：`{"kind":"media","source":"<B-roll、录屏或生成视频>","start":0,"end":4}`，默认静音
-- 全屏动效卡：`{"kind":"graphic","recipe":"quote","data":{...},"seconds":2.6}`
+- 片尾总结卡 `{"kind":"graphic","role":"summary","recipe":"quote","data":{...},"seconds":2.6}`
 
-口播和其他画面可以分屏，一栏放主镜头，另一栏放动效卡或另一段画面：
+上下分屏在上栏呈现场景，在下栏保留主讲。
 
 ```json
 {"kind": "talk", "source": "D:/素材/口播.mp4", "start": 12.0, "end": 21.6, "text": "……",
  "layout": {"kind": "stacked", "main": "bottom",
-            "with": {"graphic": {"recipe": "list", "data": {"items": [{"title": "快", "at": 3.0}]}}}}}
+            "with": {"media": {"source": "D:/素材/装箱.mp4", "start": 4.0}}}}
 ```
 
-动效卡按栏位尺寸渲染，竖版卡不会被裁成横条。`main: "top"` 把主镜头放在上栏。`items[].at` 让要点随口播出现。
-
-口播 beat 的 `chapter` 只标记剪点。要点卡的标题和分点承载正文。list、steps、checklist、compare 等复述卡在小节里用分屏，全屏总结段的第一拍标 `"role": "summary"`。
+正文 `point_overlay={items:[{title,at},...]}` 在全屏口播上逐项淡入透明论点。卡片成功入轨时该拍只显示卡片，放不下时沿用字幕设置。`chapter` 标记剪点。全屏 HTML 用于片尾总结，片尾第一拍标 `"role": "summary"`。
 
 总结段可以只放卡片、用主讲原声：graphic beat 加 `"voice": {"source": ..., "start": ..., "end": ..., "text": ...}`，工具裁出这段人声放到旁白轨，字幕跟着这段话走。
 
@@ -286,7 +311,6 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
   "style_preset": "editorial",
   "caption_theme": "interview",
   "caption_punctuation": "spaced",
-  "caption_mode": "single",
   "caption_keywords": ["外包", "自养", "需求表"],
   "transitions": "auto",
   "music": {"preset": "warm", "volume": 0.16, "duck_volume": 0.07},
@@ -296,16 +320,15 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
 
 `compile_episode(spec)` 返回 `manifest_path`、`srt_path`、`mix_path`、每拍起止时间 `episode.beats` 和 `warnings`，需要发布到剪映首页时调用 `build_draft(manifest_path=..., dry_run=false)`。同一套分镜换掉 `text` 和 `data`，就能批量产出同一包装风格的不同期。音效按 beat 自动落位，`sfx` 可覆盖默认映射，`false` 关闭该拍音效。
 
-字幕按分句断行，不会出现行首标点。默认去掉逗号、句号等停顿标点，保留问号、叹号和引号（`caption_punctuation` 可选 `spaced`、`keep`、`strip`）。编辑风格字幕使用简体规范字体 HarmonyOS Sans SC：繁体规范字体（如台北黑体）的逗号句号居中，会显得偏高。带 90° 旋转标记的竖拍素材，全屏使用时只转码用到的区间，生成竖正副本。
+字幕按分句断行，不会出现行首标点。默认去掉逗号、句号等停顿标点，保留问号、叹号和引号（`caption_punctuation` 可选 `spaced`、`keep`、`strip`）。字幕跟随包装预设，未指定包装时用仓耳舒圆体 W02。带 90° 旋转标记的竖拍素材，全屏使用时只转码用到的区间，生成竖正副本。
 
 分镜字幕默认字号 11.5。`caption_zone="auto"` 按源时间窗寻找遮挡较少的区域，也可按拍指定 `caption.zone` 或 `y`。
 
-- `single`：整句带弹入，最通用
-- `stack` 将有自然停顿的长句或递进分点放入预留的上下行，依次整句淡入。
-- `blocks` 让列举项按字宽紧凑排列，空间不足时转为上下排列。
-- `words` 是单条字幕的累加入场。普通口播放 `single` 即可。标注 `highlights` 后可在重点入点使用轻提示音。`caption_sfx` 接受 `false` 或来自剪映草稿的 `{draft_path, material_id}`。
+- 默认按语义选择呈现方式，普通陈述用单句。
+- 用 `caption.mode="stack"` 将有自然停顿的长句或递进分点放入预留的上下行，依次整句淡入。`"blocks"` 按字宽排，放不下时转为上下排列。
+- 用 `caption.mode="words"` 强调短句，有词级时码时逐词累加。只有句级时码时保留原句入点。标注 `highlights` 后可在重点入点使用轻提示音。`caption_sfx` 接受 `false` 或来自剪映草稿的 `{draft_path, material_id}`。
 
-重点词自动标黄：分屏卡要点、`caption_keywords` 和拍上的 `highlights` 只要出现在字幕里就着色。`transitions: "auto"` 在画面类型变化处自动加短转场，同机位口播保持硬切；可设 `all`、`none`，或用 `transition: false` 关掉单拍。
+`caption_keywords` 和拍上的 `highlights` 出现在字幕里时标黄。`transitions: "auto"` 在画面类型变化处自动加短转场，同机位口播保持硬切。可设 `all`、`none`，或用 `transition: false` 关掉单拍。
 
 `list_motion_recipes` 列出可用配方、角色及参数，`create_motion_clip` 单独渲染一条用于预览。渲染结果按生成页面内容寻址缓存：改动配方实现后旧缓存自动失效。
 
@@ -317,7 +340,7 @@ Agent 根据任务设计画面、叙事和声音，MCP 提供素材信息与编�
 
 Windows 使用文首的一键安装。已有 uv 的环境也可从仓库执行 `uv run --locked --python 3.12 jianying-ai-mcp setup`。命令返回生成的客户端配置路径。运行 `doctor` 或调用 `get_jianying_capabilities` 可查看本机媒体工具、语音模型、字体和浏览器状态。首次安装或补装都使用同一入口。
 
-Python 的主环境和桌面 CLI 分别使用自己的 uv 锁。Node 来自 Python wheel，OpenFilm 与 Playwright 使用包内 npm 锁。安装阶段下载对应的 Chromium、固定提交的 Whisper small 权重及 Noto Sans/Serif SC 字体，校验字体 SHA-256，并实际启动浏览器、加载语音模型。生成的绝对路径配置可用于从其他工作目录启动的客户端。
+Python 的主环境和桌面 CLI 分别使用自己的 uv 锁。Node 来自 Python wheel，OpenFilm 与 Playwright 使用包内 npm 锁。安装阶段下载对应的 Chromium、固定提交的 Whisper large-v3-turbo 权重及 Noto Sans/Serif SC 字体，校验字体 SHA-256，并实际启动浏览器、加载语音模型。生成的绝对路径配置可用于从其他工作目录启动的客户端。
 
 Skill 位于 `skills/jianying-ai-editor`。未安装 Skill 的客户端可通过 `get_video_workflow` 读取同一工作方式。Windows 使用已安装的 SAPI 语音；显式调用 Edge TTS 或在线转写时需能访问对应服务。下载 URL 素材需要能访问源站。剪映首页发布、桌面导出及在线素材依赖本机应用和对应账号权限。
 
@@ -333,6 +356,16 @@ Skill 位于 `skills/jianying-ai-editor`。未安装 Skill 的客户端可通过
 
 ## 剪映桌面导出
 
+### Windows 后台导出
+
+`export_jianying_mp4` 和 `deliver_video_edit` 优先使用已配置的后台引擎。同一台机器可以日常使用剪映 11.8，单独准备 11.6.0.14552 的运行库供导出。将匹配发行包的 `jy-draftc.exe` 放在 `JIANYING_RUNTIME_HOME/headless-export/`，将剪映 11.6.0.14552 版本目录内的文件和资源放在其 `engine/` 子目录（应有 `engine/videoeditor.dll`）。也可用 `JIANYING_HEADLESS_HOME` 指定包含这两项的目录。项目随附的草稿解密工具仅供读取草稿。[jy-draftc 发行包](https://github.com/wenshui330/jy-draftc/releases/tag/v11.6.0.14552-26101320) · [剪映安装包与校验值](https://github.com/microsoft/winget-pkgs/blob/master/manifests/b/ByteDance/JianyingPro/11.6.0.14552/ByteDance.JianyingPro.installer.yaml)
+
+调用 `probe_jianying_desktop` 查看 `headless_export.ready`。仓库环境也会从 `runtime/installed/headless-export/` 发现引擎。用 `export_jianying_mp4(draft_name="草稿目录名", resolution="original", framerate=30)` 按原画布宽高导出，此选项需要后台引擎。后台任务复制草稿到独立目录，按素材原路径渲染，核对成片画幅、时长和帧率。成功结果含 `adapter="windows_headless"` 和 `output_path`。后台配置或草稿不兼容时返回 `manual_export_required`，由用户决定是否打开桌面。11.6 引擎支持的草稿结构版本上限为 189.0.0，依赖在线音乐、独立子时间线及较新编辑器功能的工程需要另行核对。
+
+后台导出在临时副本里绑定三款工作流字幕字体的剪映缓存文件。缺少相应字库时，回执会列出待下载的字体。
+
+### 桌面窗口导出
+
 安装入口在 Windows 和 macOS 为 `jianying-tool 0.5.0` 建立独立环境，并把 CLI 路径写入生成的配置。使用自定义草稿库或非默认安装时，可指定 `JIANYING_DRAFT_ROOT` 和 `JIANYING_EXE`。macOS 桌面导出需要系统辅助功能权限。
 
 1. 调用 `probe_jianying_desktop`，查看 CLI 版本、草稿目录和 `desktop_export_ready`。Windows 的上游基线是 `11.4.2.14459`，截图模板使用 100% 显示缩放。macOS 基线是 `5.5.0`。探测结果基于安装信息，实际窗口和导出参数在执行时校验。
@@ -346,7 +379,7 @@ Windows 6.x 及以下走 UI Automation，7.x 至 11.x 按窗口与导出控件�
 
 ## 模块规范
 
-`server.py` 注册工具并启动传输。`mcp_tools/` 按能力状态、草稿、媒体、OpenFilm、剪映桌面分组。MCP 入口统一通过 `common.run_tool` 加载配置并返回 `success`、`compatibility`，失败时返回 `error_type` 和 `error`。耗时的本地检查与渲染作业在线程中执行。
+`server.py` 注册工具并启动传输。`mcp_tools/` 按能力状态、草稿、媒体、OpenFilm、剪映桌面分组。MCP 入口统一通过 `common.run_tool` 加载配置并返回 `success`，失败时返回 `error_type` 和 `error`。耗时的本地检查与渲染作业在线程中执行。
 
 草稿、原生字幕、素材预设、媒体探测、成片检查和 OpenFilm 均有各自的业务模块。业务代码接收 `Settings`，可以直接测试，无需启动 MCP。OpenFilm 渲染和草稿导出复用同一个运行时和进程入口。新增工具在对应分组声明 `TOOLS`，底层模块保持对 MCP 的独立性。
 
@@ -376,7 +409,7 @@ Windows x64 安装包包括由[仓库源码](native/jy_draft_crypto.cpp)构建�
 
 ## 视频理解
 
-优先使用原话找主题。只需对白时用 `analyze_video_source(detail="transcript", transcription="local")`，批量盘点也可用 `max_preview_frames=0`。需要看画面时，先看拼图，再用 `start/end`、`max_frames` 和 `resolution` 局部复查。Agent 实际读取过的代表帧可通过 `save_video_observations` 保存结论。
+优先使用原话找主题。只需对白时用 `analyze_video_source(detail="transcript", transcription="local")`，批量盘点也可用 `max_preview_frames=0`。本地批量转写会按可用 CPU 核心数单路或双路处理音轨，复用原片与模型配置相同的转写。回执通过 `transcript_cache_hits` 显示命中数。需要看画面时，先看拼图，再用 `start/end`、`max_frames` 和 `resolution` 局部复查。Agent 实际读取过的代表帧可通过 `save_video_observations` 保存结论。
 
 当前为语句级字幕时间戳，不是逐字强制对齐；代表帧也不是完整逐帧视频流。快动作、口型级同步、音乐节拍仍需专用分析器。
 
@@ -398,7 +431,7 @@ Windows x64 安装包包括由[仓库源码](native/jy_draft_crypto.cpp)构建�
 
 `build_draft` 的 SRT 导入可通过 `srt_imports[].mode="native"` 生成独立的原生字幕轨，默认 `mode="text"` 保持普通文本轨行为。原生字幕已验证草稿结构，打开和统一编辑效果需在目标剪映版本确认。
 
-工具返回剪映版本兼容提示。预设、在线资源和草稿结构可能随版本变化，当前环境可用性可通过 `get_jianying_capabilities` 查询。
+实际可用性以工具结果和草稿回读为准。`doctor` 保留历史验证基线，`probe_jianying_desktop` 用于排查原生导出后端。
 
 ## 参考项目
 

@@ -1,109 +1,58 @@
 ---
 name: jianying-ai-editor
-description: 使用剪映 AI MCP 分析视频和图片素材、制作图卡或动画、编排并验收剪映草稿与成片。用于素材选段、口播访谈、录屏教程、产品短片和参考模板。
+description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚本、制作并验收可编辑剪映草稿。用于口播访谈、录屏教程、产品短片和参考模板。
 ---
 
 # 剪映 AI 剪辑
 
-## 默认交付
+## 从需求到草稿
 
-会话中找不到剪辑工具时，用安装目录的 `runtime/python/Scripts/jianying-ai-mcp.exe tools` 发现工具，用 `call 工具名 --args-file 参数.json` 直接调用。批次的 `transcript_path` 提供全部原片对白。已分析的批次可用 `export_media_batch_transcript` 补导。
+先写一句观众看完能复述的结论。制作发布版时，从全稿和 `opening_candidates` 取两种开头，比对目标观众、原话上下文和可见证据，自动选一版并把源区间放到第一拍。复听 `retake_markers` 前后两遍，剔除口令和废弃的试说，保持原意。给 `spec.publication` 填 `title,cover_text,evidence_scene`，可用 `image_path` 指定已核对的封面照片；交付时带上标题和 `publication.cover_path`。剪辑配方用于已定剪的选段。转写未完成时，把选段暂存为只有 `source/start/end` 的骨架；示例只借结构和已核对的时间码。用 `export_media_batch_transcript` 的 `source_subtitles` 按原片路径绑定各镜的 `caption.transcript_srt_path`。逐拍写明它在证明什么。
 
-1. 明确交付画幅、受众和要讲清的一件事。有指定选段时直接使用。需要挑素材时，调用 `analyze_media_batch`，按源时间码选择能支持叙事的画面和原话。
-   制作卖家案例口播时，以 `style_preset="seller_reference"` 开始，按客户故事、前后对照或方法清单决定包装。先在素材库找能举证的画面。
-2. 先用 `plan_video_script(brief,spec)` 产出带时码的视听脚本，并向用户展示脚本表。每镜写本期原话、画面要说明什么、构图与素材。主体由实拍承载；列举观点用随原话逐项出现的 HTML 卡；场景或流程用剪映库存，在该拍写 `stock.query`（如“手持胶带机沿纸箱中缝封口”）。按客户故事、前后对照或方法清单选择结构，一镜通常 5–8 秒。
-3. 规划工具会按场景时长搜索本机剪映索引。Agent 主动核对候选的画面与来源，将场景编号和选定的 `shot_id` 传给 `execute_video_script`。该工具获取媒体、按同一份脚本发布、回读全屏或分屏轨道。遇到 `editor_only` 或空结果，可换能说明同一动作的关键词，或明确记录 `keep_camera`。按返回的 `caption_safety.review` 复查具体时段。需要成片时再按交付目标导出该草稿。
-4. 已有锁定选段和配方时，原有 `plan_video_edit` / `deliver_video_edit` 可继续复刻和导出。素材迁移传 `media_root`。
+试编译后逐条复听和处理 `warnings`，修正字幕或切点并重跑；有意保留的情况记录镜号和依据。遇到规则冲突，先说清保护的叙事关系，再比较各方案会让观众看到、听到什么。移动镜头后重读末三镜 `narrative_order`。正式草稿逐页核对 `summary_review.status`、主轨区间和顺序。成片目检覆盖最后 15 秒，逐页传 `review_at_s` 给 `review_export.focus_times` 并打开实际图片。用「成片区间｜预期｜实见｜结论」记录关键切点和每一页片尾；缺少成片时把成片目检列为待办。
 
-交付 MP4 时，在脚本执行阶段传 `openfilm_project=true`，用回执 `render_call` 在后台渲染同一时间线。剪映专用原生引用以剪映渲染为准。导出后在第二项字幕入场前后各看一帧，核对首项的字号、位置和脸部遮挡。
+1. 定受众、画幅和目标时长。先读完本期候选或指定选段的带时码台词。复用已有转写，缺失的素材用 `analyze_media_batch` 补齐，读 `transcript_path` 全文。标出同一论点的起止、并列项和排比句，再决定哪些地方需要观众跟读、哪些需要留屏对照。按 `batch_id` 用 `select_episode_take` 限定本期选段。
+2. 新需求先用 `plan_video_script` 保存带时码的视听脚本，并展示 `script_table_path`。逐镜写原话、源入出点、画面用途、构图、字幕和声音。按 `repeated_take_review` 重选重复的原片区间。有意重放须说明依据。按用户要求的阶段继续，只有用户要求先审稿时才等脚本确认。已有锁定选段可用 `plan_video_edit`，跨目录用 `media_root`。
+3. 有 `caption_sync_calls` 时先补转写并重新规划。按 `library_review` 选材，用 `execute_video_script` 生成新草稿并回读正式轨道。先看实际布局、字幕与音轨，再决定是否交付或修改。
+4. 用户要发布版时，在同一次 `execute_video_script` 调用中设 `export_mp4=true`，回执含草稿、原生 MP4 和已配置的封面。遇到 `caption_phrasing_required` 时按原声时码修订断句。已有草稿可单独用 `export_jianying_mp4`，定剪配方用 `deliver_video_edit`。收到 `manual_export_required` 就交还草稿名、绝对路径、失败原因和剪映内手动导出提示。用 `review_export` 和 `verify_audio_dialogue` 验收已有成片。
 
-剪辑使用 MCP 自带的工具和包装配方。常用的 `style_preset` 包括口播访谈的 `editorial`、操作演示的 `clean`、纪实的 `documentary` 和资讯的 `broadcast`。客户端可直接通过 `get_video_workflow` 取得说明。
+## 关键制作判断
 
-`analyze_media_batch` 提供实拍和图片预览、带时间码的对白。主题未定时，原声和画面都能提供线索。配乐可以铺情绪和节奏，音效可以强调动作或衔接。两者都可用本地音频或参考草稿里的剪映素材，`list_jianying_audio_assets` 可查名称、时长和可用状态。`create_music_bed` 可本地合成简单配乐。
+逐对复听接话。规划回执 `dialogue_cut_review.joins` 按原片词时码或字幕估算前句尾音与下句开口之间的余量。`review` 表示换了录次且句意边界不明，需要连播判断。遇到 `dialogue_pause_required`，先听 `check_previous_until_ms` 和 `check_next_from_ms` 指向的原片，保留尾音和人物表情。换话题、提问或讲下一项时给观众稍长的反应时间。同一录次中只切画面时保留原有语速。若两镜之间仅剪走了自然呼吸，接回原片即可。随源入点和成片累计时长移动字幕、配画和音效。导出后从前一句播到后一句，检查尾音和新话头是否分明。不要插入静音素材垫时长。
 
-访谈可选全屏或上下分屏，字幕可用白字黑边加阴影，关键词可标黄。人物身份或重点可用独立文字。选动效时用 `list_motion_recipes` 查看配方及字段。
+逐镜对照 `dialogue_cut_review.boundaries` 的源入出点和首尾字幕。对 `cuts` 里的漏句回到原片核对前后一句，恢复引子后面的结论和答案前面的问题。同一观点换 take 时查看 `take_changes` 中上一录次的后续原话，能在同一录次讲完整就保持原声连续，在画面上切换构图。遇到 `dialogue_text_review_required` 时，按 `script_differences` 对照原片和入轨文字，先恢复漏掉的原声，再校对逐字稿。镜头概述写在 `intent`。
 
-按需用 `list_video_editing_modules` 查构图（`layout`）、字幕（`caption`）或文字标注（`callout`）。先用 `category` 浏览相关模块，再传 `module_id` 读取参数与示例。
+发布版为长字幕的每行找到原声入点。遇到 `caption_source_timing_required`，按 `missing_source_timing` 补原片转写或绑定校对 SRT。遇到 `caption_line_timing_required`，按 `untimed_lines` 定位原片，补词时码或拆成有真实起点的独立 cue，重跑并抽查第二行出现前后的成片。用户明确要静态两行时可设 `require_timed_lines=false`。通过 `compile_episode(spec_path=...)` 编译本地分镜时也要处理这些回执。
 
-## 分镜编译（批量出片）
+遇到 `layout_spacing_required`，逐项查看 `composition_review.violations` 和其中的 `excluded_runs`。独立的无口播素材不计间隔，其前后的同种主讲构图合并计数。找出实际讲试稿、操作或数据的那句话，把实拍、录屏或图表作为 `broll` 覆盖在已有 `talk` 上，以成片时间填写 `at`，让同期声及字幕贯穿整个切入画面。核对前、中、后三处原声与字幕，再按节奏回到主讲。独立画窗也属方框类，空间不足时可重排或撤去其中一处分屏。
 
-脚本执行复用 `compile_episode` 进行渲染、排帧和铺音效。直接调试已写好的单独分镜时也可调用它。
+长分镜存为 JSON 后，直接调用 `plan_video_script(brief=..., spec_path=...)`，交付返回的 `script_table_path`。要多字幕时，按原话选适合对照的短项，查看规划中的 `caption_cues[].group_at`。正式草稿用 `caption_overlap_review.windows` 定位两条以上字幕同时在轨的区间，到原生 MP4 区间中间抽帧，检查是在两个位置同时可读。相邻镜头沿用同一种构图时也要看切点两侧画面。
 
-**盘点素材**
+多字幕动效同时规划黄字。按原意把关键对象、转折或完整数字单位写进单拍 `caption.keywords`，用草稿回执 `caption_readback[].yellow_terms` 核对实际着色。例如「懂美术、懂需求、懂用户」中，共同的「懂」用白字，三个对象分别标黄。
 
-`analyze_media_batch` 批量转写并缓存。将其返回的 `batch_id` 传给 `select_episode_take(line, batch_id=...)`，按句子在本项目挑取镜头和源入出点。`list_episode_takes(batch_id=...)` 可查看本批次有转写的素材。
+讲者默认使用剪映原生磨皮 0.20。口播讲故事用 `scene_preset=story_push`，转折用 `pivot_circle`，有现场或聊天证据用 `message_window`。白边人物、上下分屏、方框和圆角人脸框按同组计，两次出现之间至少放两个其他分镜。圆角人脸框用 `layout.kind="rounded_face_box"`，上栏放场景动画，下栏铺静态图并保留主讲人脸。短项排比保留原声入点，可用 `rise_stack` 让底部字幕先滑入，再依次向上排。校对 SRT 可与多字幕动效同时使用，长观点列举可用分点卡并保留普通字幕。
 
-**剪映库存镜头。** 三份参考草稿只用于学习分镜、字体和动画。调用 `list_jianying_stock_videos` 盘点剪映缓存或 `JIANYING_STOCK_ROOT` 专用下载目录，抽帧后用 `index_broll_shots` 记录画面、来源标题和源区间。按口播用 `search_broll_shots(query=...,min_duration_ms=6000)` 取库存候选。需要复用用户另行提供的自摄素材时，可在独立的 `personal` 库检索。
+- **参考与节奏。** 《不用操心10》《大单8》《复盘11》用于学习分镜、字体和动画。本期素材由当期实拍和库存选出。面向卖家的经验口播用 `style_preset="seller_reference"`（烟波宋），包括知识讲解和案例复盘。用 `list_video_style_presets` 的 `caption_font` 核对各包装的字幕用字。完整动作或意思通常留 5–8 秒，卖家风格默认检查 4 秒下限。用 `get_video_workflow(profile="reference", detail="profile")` 读三稿的时间码和做法。
+- **分屏。** 栏目要求一分钟片固定分屏时设 `require_scene_split=true`，按原话安排相关实景的上下分屏，上栏场景、下栏主讲和原声，场景栏默认按有效画面比例确定，接缝用 `feather=0.05`。优先用 `layout.with.media` 取本期上传的实景，缺镜用 `stock.query` 按可见主体与动作搜剪映库存。同一库存实景用于一处，给动作留出可读时长。
+- **主动取材。** 按 `library_review` 查场景、贴纸、GIF、音效和 BGM。用户只指定主讲素材时仍选辅助素材。明确限定整片来源时才设 `auxiliary_sources="provided_only"`。看到 `login_window_opened` 请用户登录并关窗，随后按 `retry_arguments` 重试。仅返回 `authorization_required` 时主动调用 `authorize_jianying_web_stock`。明确要求无弹窗时传 `open_login_if_needed=false`。
+- **获取与入轨。** 用 `get_jianying_web_stock` 获取候选，核对实际预览、时长及可用状态。视频与视觉动效用 `index_broll_shots` 后在 `selections` 传所选 `shot_id`。贴纸和 GIF 用 `accents`，检查运动与解码 Alpha。适合滤色的黑底亮效明确选择 `blend="screen"`。遇到 `editor_only`，按库存状态选择可读候选或专用官方采集稿的原生绑定。确认采用项在正式草稿有正确的源区间、目标时码与轨道。
+- **素材长度。** 时长偏长先裁所需动作，完整动作需压缩时可适度加速。略短的场景看 `suggested_speed` 预览放慢效果。默认自动放慢不低于 0.8 倍。回读源区间、目标区间和 `speed`，保留主讲原声时码。
+- **字幕。** 优先按原声词句时码排，回听 `caption_sync_review`。竖屏默认字号 11.5，黑描边和黑阴影择一，默认描边。短句单行，长句可用 `caption.mode="stack"` 在标点、停顿或完整意群处断成两行，词和数字单位保持完整。用分句时码逐行淡入。只有整句时码时先复听第二行开头，再按原声补时码。字号与位置先定好。短项可按语义选 `caption.presentation`，如扇形 `fan`、阶梯 `stairs`、并列 `contrast`、三角 `pyramid` 或交错 `zigzag`。用 `caption_readback` 查实际文字、时码、对比效果及旋转缩放关键帧。
+- **透明分点与总结。** 一两项用多字幕，三到四项可在全屏实拍上用 `point_overlay`，和多字幕分点交替使用，每种卡型每片用一次。并列项默认无序号，步骤有先后顺序才编号。卡片出现期间保留普通对白字幕，多字幕和卡片都可略过脸部边缘，留出面部中心和画面文字。`tone="auto"` 按镜头选明暗。分屏回全屏加短转场。使用双页片尾的栏目设 `require_summary=true`，先用 `ending.recap` 回顾全片，再用 `ending` 收束。用 `ending.voice="last_talk"` 保留末镜原声，回读 `summary_review`。用户明确要求时再附独立 HTML。
+- **声音。** 在剪映分别查 `sound` 和 `music`，试听后填 `sound_cues` 与 `bgm`。提示、动作和转场按用途选不同音效，普通口播留白。配乐默认 32%，对白期约 23%，按对白与音乐叠加的实听调整。
+- **验收。** 重点看剪点、多字幕第二项入场、分点卡末项停留。对白边人物逐段播放，按 `portrait_temporal_review` 的镜内秒数核对变化最大的前后帧，再看转头和抬手时的发梢、指缝、肩线。复听原话、数字和否定词，按成片时码记录实际看到和听到的问题。
 
-自动入轨时搜索 `availability="timeline_ready"`。能在本地解码的镜头也可用 OpenFilm 预览。仅能在剪映播放的缓存，先核对画面和时长，以 `editor_verified_ms` 入库。用 `bind_jianying_stock_selection(selection, shot_ids)` 绑定专用官方素材采集时间线中指向同一缓存的原生记录。绑定成功后状态为 `native_draft`，用剪映预览与导出。未取得可读取的记录时保留 `editor_only`。
+## 按任务查做法
 
-**构图与停留。** 一个动作或完整意思通常留 5–8 秒。步骤卡等到最后一项读清再切走。卖家风格默认检查 4 秒下限，包含很短的回切。原声、字幕和动画可以在同一镜内继续。`broll` 的 `{"shot_id":"所选ID","at":12,"duration":6}` 覆盖第 12–18 秒，加 `"layout":{"kind":"stacked","main":"bottom","split":0.48}` 可保留下栏讲者。聊天或图表需保全边缘时用 `fit:"contain"`。
+| 要做什么 | 查哪里 |
+| --- | --- |
+| 写新需求、逐镜取材、定设计或返修 | `get_video_workflow(section="prompts")` 返回可复制模板 |
+| 分镜、素材库与脚本字段 | `get_video_workflow(section="edit")` 返回分镜做法，`section="sources"` 返回分析、索引和原生绑定 |
+| 字幕主题和动画 | `list_video_editing_modules(category="caption")`，以及[包装规范](references/packaging-rules.md) |
+| 透明卡、动画和片尾模板 | `list_motion_recipes`。单镜验证可用 `compile_episode`，交付草稿用 `build_draft(manifest_path=..., dry_run=false)` |
+| 固定模板与批量换料 | `get_video_workflow(profile="template", detail="profile")` |
+| 查草稿、导出与交还 | `get_video_workflow(section="review")`，以及[能力与兼容性](references/capabilities.md) |
 
-**后台入轨。** 搜索后按 ID 调用 `get_broll_shot`，核对画面描述、源片范围与 `timeline_ready`。调用 `place_broll_shots`，提供本期分镜 `spec` 或 `spec_path`、所选 `placements` 和新片名（分镜的 `name`）。默认试编译，正式落轨传 `dry_run=false`。以返回的 `readback` 核对实际轨道、目标时间、源时间和静音。若返回 `not_timeline_ready`，保留原口播画面或改选可用镜头。
+会话找不到 MCP 工具时，用安装目录的 `runtime/python/Scripts/jianying-ai-mcp.exe tools` 查看工具，再用 `call 工具名 --args-file 参数.json` 调用。
 
-**设计分镜**
-
-beat 有三种：
-- 口播：`{"kind":"talk","source":"<绝对路径>","start":0.0,"end":6.5,"text":"台词（可选，省略则读转写）"}`
-- 其他画面：`{"kind":"media","source":"<B-roll、录屏或生成视频>","start":0,"end":4}`，图片用 `seconds`，默认静音。
-- 全屏动效卡：`{"kind":"graphic","recipe":"<配方>","data":{...},"seconds":3.0}`
-
-口播和其他画面可以分屏：加 `"layout": {"kind":"stacked","main":"bottom","with":{"graphic":{...}}}`，主镜头在下、动效卡在上。`main:"top"` 反过来；`with` 也可以是 `{"media":{"source":...}}`，用来叠实拍或生成视频。动效卡按栏位尺寸渲染。list、steps、checklist 的 `items[].at` 让每条随口播出现。
-
-一期片子的节奏：
-- 小节由口播和剪点交代。`chapter` 写入时间线标记。
-- 小节里讲到的要点放进口播分屏，随讲随出，不要在小节结尾再用全屏卡复述一遍。
-- 全屏要点卡（list、steps、checklist、compare）只放在总结段。总结段第一拍标 `"role":"summary"`，否则编译会报错。
-- 总结段可以只放卡片、用主讲原声：给 graphic beat 加 `"voice": {"source": ..., "start": ..., "end": ..., "text": ...}`，工具会提取这段人声并让字幕跟着走，不需要再切回实拍。
-- 长口播用分屏或 `media` 换画面，数字、金句可用全屏短停，最后接 `end`。
-- 转场默认在画面类型变化处自动加短转场（`transitions: "auto"`），长片可设 `"all"`。
-
-**字幕。** 每拍先用普通单句。原话有递进或列举关系时再选择分组。详细制作与验收步骤由 `list_video_editing_modules(category="caption")` 返回。
-
-- `stack` 使用固定的上下行，`blocks` 按字宽紧凑排列。`words` 是单句入场。
-- 重点词自动标黄（暖黄 `#FFDB4D`）：分屏卡上的要点、`caption_keywords` 和拍上的 `highlights` 只要出现在字幕里就会着色。一条最多两处。
-- 字幕每条按分句断行，不会出现在行首，也默认去掉逗号句号等停顿标点。
-
-固定取值见 [包装规范](references/packaging-rules.md)，照抄即可，不要自定字号、位置或动画名。
-
-`list_motion_recipes` 返回各配方的角色和字段，配色跟随 `style_preset`。
-
-**编译分镜**
-
-```json
-{
-  "name": "片名",
-  "fps": 30,
-  "width": 1080,
-  "height": 1920,
-  "style_preset": "editorial",
-  "caption_theme": "interview",
-  "music": {"preset":"warm","volume":0.16,"duck_volume":0.07},
-  "beats": [...]
-}
-```
-`compile_episode(spec)` 返回 `manifest_path`、每拍起止时间 `episode.beats` 和制作提示。有字幕时返回 `srt_path`，需要试听可传 `mixdown=true`。`build_draft(manifest_path=...)` 默认为试运行，需要发布时传 `dry_run=false`。
-
-字幕按分句断行，默认去掉逗号、句号等停顿标点（`caption_punctuation`）。带旋转标记的竖拍素材会自动生成竖正副本。
-
-**批量替换**：同一套分镜，把 beat 的 `text`/`data` 换成新题材，就能批量产出同一包装风格的不同期片子。完整示例见 `examples/episodes/`。
-
-卖家口播可用 `get_video_workflow(profile="reference", detail="profile")` 查询《不用操心10》的聊天举证、《大单8》的前后对照和《复盘11》的逐项提问。换题时按新原声定位镜头与落字，从官方素材面板选取补充画面。可替换主讲素材与库存镜头 ID 的分镜样例见 `examples/episodes/seller-project-review.json`。
-
-**音效。** `caption_sfx` 只在标注重点词的字幕入点使用，可指定剪映音效或设为 `false`。普通口播留白。
-
-**发布前自检**（逐条核对，不符就回去改分镜）：
-
-1. 每条字幕字号 ≥ 11.5，没有缩到 10 以下塞整句。
-2. 字幕没压住脸或演示区域；分屏时在主讲人一栏。
-3. 堆叠的每个断点都与口播停顿或列举对应，已出现的句子留在原位。
-4. 一条字幕最多两处黄字，且是名词或关键短语。
-5. 画面省去小节角标，全屏复述卡位于总结段。
-6. 转场只在画面类型变化处，同机位口播之间硬切。
-7. 单拍口播超过 8 秒时核对画面内是否有新的信息。例如《复盘11》的长镜头内，三个问题由口播依次带出。
-8. 方法清单可用「卡片 + 原声」收束，客户故事可保留讲者说出反馈或结果。
-9. `warnings` 为空或已逐条处理。
-
-清单和结构校验只说明字段齐全：`keyframes`、`items[].at` 只代表排了运动和时点，没打开画面核对过的写「待目检」。逐步骤的做法随工具返回：`get_video_workflow(section="edit")` 一并给分镜指引，`list_video_editing_modules(category="caption")` 给字幕指引，`list_motion_recipes` 给动效指引。
-
-[视频观察](references/video-observer.md) · [包装规范](references/packaging-rules.md) · [剪辑清单](references/manifest-schema.md) · [能力与兼容性](references/capabilities.md) · [加密草稿](references/encrypted-drafts.md) · [客户端配置](references/client-config.md)
+[剪辑清单](references/manifest-schema.md) · [视频观察](references/video-observer.md) · [加密草稿](references/encrypted-drafts.md) · [客户端配置](references/client-config.md)
