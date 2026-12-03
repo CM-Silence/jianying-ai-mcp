@@ -7,13 +7,13 @@ from mcp.server.fastmcp import Context
 from ..asset_batch import analyze_media_batch as analyze_batch, get_media_batch_context as batch_context
 from ..asset_batch import export_media_batch_transcript as export_transcript
 from ..broll_library import (Availability, SourcePool, bind_stock_selection, get_broll_shot as get_shot, index_broll_shots as index_shots,
-                             search_broll_shots as search_shots)
-from ..jianying_stock import list_stock_videos
+                             search_broll_shots as search_shots, stock_inventory)
 from ..audio_production import master_video_audio as make_audio_master
 from ..audio_production import verify_audio_dialogue as verify_dialogue
 from ..export_review import review_export as inspect_export
 from ..media_info import parse_media_info as probe_media_file
 from ..media_prepare import prepare_media_assets as prepare_assets
+from ..stock_web import get_web_stock, open_stock_login, search_web_stock
 from ..video_observer import analyze_video, get_analysis_context, save_observations
 from .common import run_tool
 
@@ -39,8 +39,9 @@ async def analyze_video_source(
     transcription: str = "auto",
     transcript_limit: int = 120,
     prefer_subtitles: bool = True,
+    asr_context: str = "",
 ) -> dict[str, Any]:
-    """提取音频或视频的带时间戳对白和代表帧。detail 可选 transcript/efficient/balanced/dense，start/end 为秒。transcription 可选 auto/local/none/groq/openai，local 保持音频在本机。"""
+    """提取带时码的对白和代表帧。detail 可选 transcript/efficient/balanced/dense，start/end 为秒。transcription 可选 auto/local/none/groq/openai。本地转写时在 asr_context 写本期主题，用「」圈出易混的中文术语。根据 asr_term_review 的上下文和原声时码核对同音字。"""
     return await run_tool(
         ctx,
         ["检查视频与依赖", "提取字幕和代表帧", "生成视频观察报告"],
@@ -56,6 +57,7 @@ async def analyze_video_source(
             transcription=transcription,
             transcript_limit=transcript_limit,
             prefer_subtitles=prefer_subtitles,
+            asr_context=asr_context,
         ),
         threaded=True,
     )
@@ -107,9 +109,9 @@ async def get_video_analysis_context(
 
 
 async def list_jianying_stock_videos(ctx: Context, offset: int = 0, limit: int = 50) -> dict[str, Any]:
-    """列出剪映共享素材缓存及下载目录里的可读视频。needs_editor_preview 需在官方素材面板核对。"""
+    """查询本机剪映缓存与指定下载目录。total 是本地可解码文件数，indexed_shots 列出该文件已入库的选段及入轨状态。"""
     return await run_tool(ctx, ["核对剪映素材目录", "筛选可剪辑的视频"],
-                          lambda s: list_stock_videos(s, offset=offset, limit=limit), threaded=True)
+                          lambda s: stock_inventory(s, offset=offset, limit=limit), threaded=True)
 
 
 async def index_broll_shots(
@@ -168,13 +170,14 @@ async def review_export(
     end: float | None = None,
     max_frames: int = 12,
     target_loudness: float | None = None,
+    focus_times: list[float] | None = None,
 ) -> dict[str, Any]:
-    """抽检本地成片，返回带时间戳的帧、全区间疑似纯绿帧、黑场和音频响度。时间以秒计。"""
+    """抽检成片首尾与中间帧。将 summary_review.cards 每页的 review_at_s 传入 focus_times，核对实际片尾。"""
     return await run_tool(
         ctx,
         ["检查本地成片", "返回抽帧、黑场和响度"],
         lambda settings: inspect_export(
-            settings, media_path, start=start, end=end, max_frames=max_frames, target_loudness=target_loudness,
+            settings, media_path, start=start, end=end, max_frames=max_frames, target_loudness=target_loudness, focus_times=focus_times,
         ),
         threaded=True,
     )
@@ -199,11 +202,16 @@ async def analyze_media_batch(
     sources: list[str], ctx: Context, recursive: bool = False,
     transcription: Literal["local", "none", "groq", "openai"] = "local",
     max_preview_frames: int = 12, transcript_chars: int = 3500,
+    asr_context: str = "",
 ) -> dict[str, Any]:
-    """盘点本地素材，返回对白摘录、预览和 transcript_path。该 UTF-8 文本包含整批逐条带原片时码的对白。"""
+    """盘点本地素材，返回对白摘录、预览和 transcript_path。该 UTF-8 文本包含整批逐条带原片时码的对白。
+
+    大批量先读对白时传 max_preview_frames=0。opening_candidates 给出两种开场角度的候选原句和源时码，retake_markers 定位重录口令。结合整稿选择完整录次。asr_context 写本期主题、品牌和行业词（200 字以内），用「」圈出要查同音字的术语。asr_term_review 返回疑词、候选、整句及原片时码。素材、模型和语境相同才复用本地转写。
+    transcription_workers 和 transcript_cache_hits 分别显示并发路数和缓存命中数。
+    """
     return await run_tool(ctx, ["盘点素材并提取对白", "返回主题线索与预览"], lambda settings: analyze_batch(
         settings, sources, recursive=recursive, transcription=transcription,
-        max_preview_frames=max_preview_frames, transcript_chars=transcript_chars,
+        max_preview_frames=max_preview_frames, transcript_chars=transcript_chars, asr_context=asr_context,
     ), threaded=True)
 
 
@@ -218,7 +226,7 @@ async def get_media_batch_context(
 
 
 async def export_media_batch_transcript(batch_id: str, ctx: Context) -> dict[str, Any]:
-    """将已有批次的完整对白按素材顺序导出成带原片时码的 UTF-8 文本，复用缓存并列出缺失项。"""
+    """导出整批对白全文和逐原片 SRT。按 source_subtitles 的 source 配对，将 transcript_srt_path 填到相应镜头的 caption。"""
     return await run_tool(ctx, ["整理整批原片对白"], lambda settings: export_transcript(settings, batch_id), threaded=True)
 
 
@@ -238,14 +246,68 @@ async def verify_audio_dialogue(
     media_path: str, expected: list[dict[str, Any]], ctx: Context,
     transcription: Literal["local", "groq", "openai"] = "local",
 ) -> dict[str, Any]:
-    """对成片或混音重新转写。expected 各项为 {text,start_ms?,end_ms?}，近似文字和同音另标为人工复核。时间为转写语句范围。"""
+    """对成片或混音重新转写。expected 各项为 {text,start_ms?,end_ms?}，时间填要核对的字幕窗口。
+    有词级时码时，同时检查匹配到的原话是否落在该窗口。近似、同音和有偏移的结果标为待复听。
+    """
     return await run_tool(ctx, ["转写实际混音", "核对关键句"], lambda settings: verify_dialogue(
         settings, media_path, expected, transcription=transcription,
     ), threaded=True)
 
 
+async def authorize_jianying_web_stock(ctx: Context) -> dict[str, Any]:
+    """需要授权就主动打开剪映官方专用 Chrome 窗口。请用户登录并关窗，再重试原搜索或下载。复用有效会话。"""
+    return await run_tool(ctx, ["打开剪映官方登录页"], lambda _: open_stock_login(), threaded=True)
+
+
+async def search_jianying_web_stock(ctx: Context, query: str = "",
+                                    collection: Literal["keyword", "recommended", "favorites", "downloaded", "indexed"] = "keyword",
+                                    limit: int = 8, open_login_if_needed: bool = True,
+                                    asset_type: Literal["video", "sticker", "gif", "sound", "music"] = "video") -> dict[str, Any]:
+    """后台检索素材。keyword 传 query，读取剪映推荐和收藏时留空 query。返回候选 ID 与可用预览。
+
+    默认在确实需要时打开一次性官方登录页，请用户登录、关窗，再按返回参数重试。仅当用户明确要求全程无弹窗时传 false。
+    收到 authorization_required 就处理授权。库存视频关键词优先读取官网实际返回的记录，
+    依据标题、预览和 acquisition 核对。official_download 可尝试获取，preview_only 只能查看。
+    推荐和收藏只供另行浏览。场景不匹配时保留上传实拍。
+    asset_type="sticker" 搜官方贴纸，例如 query="箭头"。留空 query、collection="recommended" 可浏览热门贴纸。
+    asset_type="gif" 从同一素材架查动态候选。获取时验证画面运动、格式和背景合成能力。
+    asset_type="sound" 查音效，"music" 查 BGM。两类返回素材名称、提供方和时长，供试听和选用。
+    关键词结果的 acquisition="official_audio_cdn" 使用该次剪映官网响应的免费素材记录，按候选 ID 获取。
+    在线配乐加入失败时，asset_type="music", collection="downloaded" 列出剪映桌面版已经下载的官方 BGM。
+    该列表可后台读取。按素材编号、时长和试听结果选择。
+    collection="indexed" 按描述、用途或原搜索词查积累的素材。留空 query 浏览最近入库记录。
+    local_available=false 时仍可把返回的 candidate_id 交给 get_jianying_web_stock 从剪映重新获取。
+    """
+    return await run_tool(ctx, ["查询剪映库存"],
+                          lambda s: search_web_stock(s, query, collection, limit, open_login_if_needed, asset_type),
+                          threaded=True)
+
+
+async def get_jianying_web_stock(candidate_id: str, ctx: Context, open_login_if_needed: bool = True,
+                                 refresh: bool = False, fallback_music_seconds: float | None = None,
+                                 fallback_music_preset: Literal["calm", "warm", "pulse"] = "calm",
+                                 description: str = "", use_case: str = "") -> dict[str, Any]:
+    """获取所选素材。剪映库存视频优先使用官方下载链接，网页版导出可能创建临时云草稿。
+
+    重复调用复用已下载文件，refresh=true 可重新获取旧动效。需要重新登录时默认打开授权窗。
+    成功获取后自动积累素材索引。看过画面或试听后可填 description，use_case 记录本期选择它的场景。
+    视频、贴纸和 GIF 可从索引取全段，抽帧核对后也可用 index_broll_shots 保存精确选段。音效和 BGM 会取出经过校验的 WAV，
+    可直接试听并填到 beats[].sound_cues[].source 或 bgm.source。
+    origin="jianying_official_audio" 表示从剪映官网返回的地址直接获取，resource_key 是官方素材编号。
+    audio_access_unavailable 的 media_http_statuses 会列出剪映音频服务拒绝的状态码。回执中的 origin 标明实际来源。
+    在线配乐已尝试且无法加入时，也可传全片秒数 fallback_music_seconds 和风格，返回本地备用配乐与原失败原因。
+    动效的 compositing=alpha 可直接叠加。black_screen_candidate 仅在预览确认是黑底亮效时用 blend="screen"。
+    """
+    return await run_tool(ctx, ["获取选中的剪映素材", "验证媒体流"],
+                          lambda s: get_web_stock(s, candidate_id, open_login_if_needed=open_login_if_needed,
+                                                  refresh=refresh, fallback_music_seconds=fallback_music_seconds,
+                                                  fallback_music_preset=fallback_music_preset,
+                                                  description=description, use_case=use_case), threaded=True)
+
+
 TOOLS = (
     parse_media_info, analyze_media_batch, get_media_batch_context, export_media_batch_transcript, analyze_video_source, save_video_observations,
     list_jianying_stock_videos, index_broll_shots, bind_jianying_stock_selection, search_broll_shots, get_broll_shot,
+    authorize_jianying_web_stock, search_jianying_web_stock, get_jianying_web_stock,
     get_video_analysis_context, prepare_media_assets, review_export, master_video_audio, verify_audio_dialogue,
 )
