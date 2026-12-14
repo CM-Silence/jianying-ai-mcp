@@ -1,6 +1,20 @@
 # One-time Windows x64 installation. The editor environment and client configs live in this checkout.
+param([switch]$Codex, [switch]$ConfigureOnly)
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
+if (-not $env:UV_PROJECT_ENVIRONMENT) { $env:UV_PROJECT_ENVIRONMENT = Join-Path $repo 'runtime/python' }
+if (-not $env:JIANYING_RUNTIME_HOME) { $env:JIANYING_RUNTIME_HOME = Join-Path $repo 'runtime/installed' }
+function Register-JianyingCodex {
+    $python = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Run install.ps1 -Codex first.' }
+    & $python -B -X utf8 (Join-Path $repo 'configure_codex.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Codex configuration failed. See the error above.' }
+}
+if ($ConfigureOnly) {
+    if (-not $Codex) { throw 'Use -ConfigureOnly with -Codex.' }
+    Register-JianyingCodex
+    exit 0
+}
 $uvVersion = '0.12.13'
 $uv = Get-Command uv.exe -ErrorAction SilentlyContinue
 $useSystemUv = $uv -and ((& $uv.Source --version) -split ' ')[1] -eq $uvVersion
@@ -27,7 +41,6 @@ if (-not $useSystemUv) {
 } else {
     $uvPath = $uv.Source
 }
-if (-not $env:UV_PROJECT_ENVIRONMENT) { $env:UV_PROJECT_ENVIRONMENT = Join-Path $repo 'runtime/python' }
-if (-not $env:JIANYING_RUNTIME_HOME) { $env:JIANYING_RUNTIME_HOME = Join-Path $repo 'runtime/installed' }
 & $uvPath run --project $repo --locked --python 3.12 --no-dev jianying-ai-mcp setup
+if ($LASTEXITCODE -eq 0 -and $Codex) { Register-JianyingCodex }
 exit $LASTEXITCODE
