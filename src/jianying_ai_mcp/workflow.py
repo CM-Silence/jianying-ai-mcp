@@ -13,7 +13,7 @@ def making_guide(topic: Literal["storyboard", "captions", "motion"]) -> str:
     return files("jianying_ai_mcp").joinpath("workflow_guides", f"making-{topic}.md").read_text(encoding="utf-8").strip()
 
 _ROUTES = {
-    "dialogue": "可查原声和重复口播，并从实际成片复核关键句。",
+    "dialogue": "口播粗剪先处理气口和冗余，再美颜、配 BGM、加素材。可从成片复核关键句。",
     "tutorial": "可局部抽帧查看按钮、代码、步骤和画面结果。",
     "promo": "可组合实拍、图卡、旁白、配乐和自定义动效。",
     "reference": "用 detail=profile 查看三个卖家口播草稿的带时码拆解、字体动画和分镜停留方式。",
@@ -22,7 +22,9 @@ _ROUTES = {
 }
 
 _BRIEF = (
-    "通读本期带时码的台词，再用 plan_video_script 排时码。列举或排比可选逐项字幕；三四项需持续对照可用分点卡，tone=auto 按实拍明暗选。"
+    "同栏目口播优先 assemble_series_batch 或 assemble_series_episode，只填可核对事实与源字幕编号，缺证据交复核。以下为自由剪辑。"
+    "口播先用 plan_video_script(rough_cut_only=true) 粗剪气口，去掉废话、重录和多余等待，保留换句呼吸。"
+    "按定剪选段先美颜，再配 BGM，最后加素材并对齐字幕。列举可选逐项字幕，三四项持续对照可用分点卡。"
     "栏目指定双页收尾时设 require_summary=true，制作入轨的片尾 HTML。用 spec.ending 填结论卡，voice=last_talk 可沿用末镜原声。发布后看 summary_review。分屏回全屏加短转场。"
     "字幕沿用原声时码，能对齐的脚本校对同步落字。先处理 caption_sync_calls，回听 caption_sync_review 标出的镜头。"
     "出现 repeated_take_review 时按原片区间重选镜头。"

@@ -9,15 +9,20 @@ from .common import run_tool
 from ..delivery import deliver_edit
 from ..edit_recipe import EditClip, Music, plan_edit
 from ..production_styles import StylePreset
+from ..series import assemble, assemble_batch, replay
+from ..series_recipes import SeriesFacts, SeriesJob
 from ..storyboard import episode_input
 from ..video_script import execute_script, plan_script
 
 
 async def plan_video_script(brief: str, spec: dict[str, Any] | None = None, ctx: Context = None, media_root: str | None = None,
-                            open_login_if_needed: bool = True, spec_path: str | None = None) -> dict[str, Any]:
+                            open_login_if_needed: bool = True, spec_path: str | None = None,
+                            rough_cut_only: bool = False) -> dict[str, Any]:
     """通读本期完整带时码台词后写视听脚本。保存带时码表和可执行分镜，并主动搜索剪映库存候选。
 
-    长分镜写入本地 JSON，只传 spec_path 绝对路径。与内联 spec 二选一，两者都生成 script_table_path。
+    新口播先传 rough_cut_only=true 和主讲取段，按 cleanup_candidates 复听长气口、重录口令和犹豫词，
+    按 cuts 与 joins 保住完整句尾和换题停顿。删掉无关重复后，用定剪时码确定主讲美颜、配 BGM，最后排补画面。
+    粗剪检查只返回原片区间。正常规划时，内联 spec 或本地 JSON 的 spec_path 二选一，均生成 script_table_path。
     转写未完成先存 source/start/end 骨架，省略 text。用 export_media_batch_transcript 的 source_subtitles
     按原片路径写入 caption.transcript_srt_path。示例只借结构和已核对的时码。
 
@@ -94,15 +99,16 @@ async def plan_video_script(brief: str, spec: dict[str, Any] | None = None, ctx:
         # The inline planner already resolves media_root and saves the caller's portable paths.
         value = episode_input(spec, spec_path, media_root if spec_path is not None else None)
         value = {"require_recap": value.get("require_summary", False), **value}
-        result = plan_script(settings, brief, value, media_root, open_login_if_needed=open_login_if_needed, check_library=True)
+        result = plan_script(settings, brief, value, media_root, open_login_if_needed=open_login_if_needed,
+                             check_library=True, rough_cut_only=rough_cut_only)
         if spec_path and result.get("authorization"):
             args = result["authorization"]["retry_arguments"]
             args.pop("spec")
             args["spec_path"] = spec_path
         return result
 
-    return await run_tool(ctx, ["编排视听脚本", "按分镜检索剪映库存", "保存脚本和候选"],
-                          plan, threaded=True)
+    stages = ["检查口播原片选段", "返回气口与删改候选"] if rough_cut_only else ["核对口播粗剪", "返回视听脚本与规划结果"]
+    return await run_tool(ctx, stages, plan, threaded=True)
 
 
 async def execute_video_script(script_path: str, ctx: Context, selections: dict[str, str] | None = None,
@@ -195,4 +201,34 @@ async def deliver_video_edit(
     ), threaded=True)
 
 
-TOOLS = (get_video_workflow, plan_video_script, execute_video_script, plan_video_edit, deliver_video_edit)
+async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Context,
+                                  dry_run: bool = True) -> dict[str, Any]:
+    """同栏目口播的默认入口。传本期本地进料 JSON 路径，表单只填 content_type、facts、needs_cta。
+
+    facts 每项用 role、source_id 和源 SRT 的 first、last（从 1 开始，含末条），单条省 last。
+    保留主体和条件，原话由工具读取。需要一个 claim，decision 还要 evidence，tutorial 需 step、result，
+    case 需 evidence、result，correction 需 myth、evidence，demo 需 operation、result 和已授权操作画面。
+    缺项留缺。recheck 只定位可能命中的句子，必须复核原话再补表。checks.listen 列出切点与两侧源时码。
+    只生成一种剪序。默认试编译，dry_run=false 创建新草稿，均不导出或覆盖。
+    """
+    return await run_tool(ctx, ["核对来源与配方", "编译并记录审片时点"],
+                          lambda s: assemble(s, intake_path, form, dry_run=dry_run), threaded=True)
+
+
+async def replay_series_episode(lock_path: str, ctx: Context, dry_run: bool = True) -> dict[str, Any]:
+    """根据栏目 lock_path 校验素材与脚本并复刻，忽略后来的栏目历史。dry_run=false 创建独立草稿。"""
+    return await run_tool(ctx, ["复核脚本和素材指纹", "复刻时间线"],
+                          lambda s: replay(s, lock_path, dry_run=dry_run), threaded=True)
+
+
+async def assemble_series_batch(jobs: list[SeriesJob], ctx: Context, dry_run: bool = True) -> dict[str, Any]:
+    """按栏目期序提交 intake_path 和 form。逐期沿用 assemble_series_episode，缺事实的期次保留复核记录。
+
+    默认试编译，批内模拟历史。dry_run=false 按顺序新建可编辑草稿，记录各期机器装配秒数。不会发布。
+    """
+    return await run_tool(ctx, ["按期序核对素材", "逐期装配并保留复核项"],
+                          lambda s: assemble_batch(s, jobs, dry_run=dry_run), threaded=True)
+
+
+TOOLS = (get_video_workflow, assemble_series_episode, assemble_series_batch, replay_series_episode,
+         plan_video_script, execute_video_script, plan_video_edit, deliver_video_edit)

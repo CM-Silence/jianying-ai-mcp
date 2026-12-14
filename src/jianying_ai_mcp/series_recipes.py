@@ -1,0 +1,220 @@
+"""Editorial policy for a recurring show. No file access, rendering or model calls."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+VERSION = "1.0"
+Content = Literal["decision", "tutorial", "case", "correction", "demo"]
+Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
+Rights = Literal["cleared", "unknown", "denied"]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, str_strip_whitespace=True,
+                              hide_input_in_errors=True)
+
+
+class Fact(Record):
+    """One complete utterance. Cue numbers are one-based and inclusive in the source SRT."""
+
+    role: Role
+    source_id: str = Field(min_length=1)
+    first: int = Field(ge=1)
+    last: int | None = Field(default=None, ge=1)
+    quote: str | None = Field(default=None, min_length=1)
+
+
+class SeriesFacts(Record):
+    """The entire production-agent contract. No writable title, copy, layout, mix or permissions."""
+
+    content_type: Content
+    facts: list[Fact] = Field(max_length=120)
+    needs_cta: bool = False
+
+
+class SeriesJob(Record):
+    intake_path: str = Field(min_length=1)
+    form: SeriesFacts
+
+
+class Source(Record):
+    source_id: str = Field(min_length=1)
+    source: str
+    transcript_srt_path: str
+    rights: Rights = "unknown"
+
+
+class Visual(Record):
+    """A reviewed insert bound to a specific source cue, not a keyword search result."""
+
+    source: str
+    source_id: str
+    cue: int = Field(ge=1)
+    anchor: str = Field(min_length=2)
+    adds: str = Field(min_length=2)
+    start_ms: int = Field(ge=0, default=0)
+    end_ms: int | None = Field(default=None, gt=0)
+    rights: Rights = "unknown"
+    # Operation coordinates in the final canvas. No layout decisions in the facts form.
+    protect: list[float] | None = None
+
+    @model_validator(mode="after")
+    def check_region(self):
+        r = self.protect
+        if r is not None and not (len(r) == 4 and 0 <= r[0] < r[2] <= 1 and 0 <= r[1] < r[3] <= 1):
+            raise ValueError("protect 需为画布内的 [左,上,右,下] 归一化坐标")
+        return self
+
+
+class Measure(Record):
+    source_id: str
+    cue: int = Field(ge=1)
+    label: str = Field(min_length=1, max_length=8)
+    metric: str = Field(min_length=1, max_length=8)
+    value: str = Field(pattern=r"^-?\d+(?:\.\d+)?$", max_length=9)
+    unit: str = Field(min_length=1, max_length=4)
+    period: str = Field(min_length=1, max_length=12)
+    population: str = Field(min_length=1, max_length=12)
+
+
+class Music(Record):
+    source: str
+    rights: Rights = "unknown"
+
+
+class Overrides(Record):
+    """Editor-only fields in the local intake, separate from the agent's form."""
+
+    recipe: str | None = None
+    captions: Literal["plain", "focus"] | None = None
+    picture: Literal["camera", "proof", "operation"] | None = None
+    card: Literal["none", "compare"] | None = None
+    motion: Literal["still", "pair_reveal"] | None = None
+    sound: Literal["voice", "ducked"] | None = None
+
+
+class Intake(Record):
+    series: str = Field(min_length=1, max_length=80)
+    episode: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=120)
+    subject: str = Field(min_length=1, max_length=24)
+    # Optional editorial brief. All anchors of one promise must survive together.
+    required_terms: dict[Role, list[str]] = Field(default_factory=dict)
+    # Existing local batch, or an explicit list for corrected SRTs and mixed permissions.
+    batch_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    batch_rights: Rights = "unknown"
+    source_subtitles: list[Source] = Field(default_factory=list)
+    visuals: list[Visual] = Field(default_factory=list)
+    measures: list[Measure] = Field(default_factory=list)
+    music: Music | None = None
+    overrides: Overrides = Field(default_factory=Overrides)
+
+    @model_validator(mode="after")
+    def one_source_of_truth(self):
+        if bool(self.batch_id) == bool(self.source_subtitles):
+            raise ValueError("请在本地 batch_id 和逐片 source_subtitles 中选一个")
+        if not self.batch_id and self.batch_rights != "unknown":
+            raise ValueError("逐片进料需逐片确认源素材权限")
+        return self
+
+
+@dataclass(frozen=True)
+class Recipe:
+    id: str
+    content: Content
+    order: tuple[str, ...]
+    required: frozenset[str]
+    # The evidence role also determines the publication handoff and the proof audit.
+    proof: str
+    purpose: str
+
+
+def _recipe(content: Content, name: str, order: str, required: str, proof: str, purpose: str) -> Recipe:
+    return Recipe(name, content, (*order.split(), "cta"), frozenset(required.split()), proof, purpose)
+
+
+# Last applicable role closes. Only the CTA flag may add an invitation, always from source.
+RECIPES = (
+    _recipe("decision", "choice_first", "question claim evidence condition", "question claim evidence",
+            "evidence", "先让观众认出两难，再给分工，用事实解释，收在适用条件"),
+    _recipe("decision", "rule_first", "claim question condition evidence", "claim evidence",
+            "evidence", "先给可执行判断，再交代选择和边界，用具体依据落地"),
+    _recipe("decision", "boundary_first", "question claim condition evidence", "question claim evidence condition",
+            "condition", "问题和判断后立即展开适用条件，收在另一选择的依据"),
+    _recipe("decision", "test_first", "question condition claim evidence", "question claim evidence condition",
+            "condition", "直接问答衔接困难时，先交代适用条件，再给判断和依据"),
+    _recipe("tutorial", "goal_first", "claim question step evidence result condition", "claim step result",
+            "result", "交代目标，按原顺序操作，以结果核验，补适用边界"),
+    _recipe("tutorial", "task_first", "question step evidence result claim condition", "question step result claim",
+            "result", "带着任务逐步做，对照结果，再讲可复用方法"),
+    _recipe("case", "outcome_first", "result question evidence claim condition", "result evidence claim",
+            "evidence", "先展示后果，回查案例证据，提炼带边界的经验"),
+    _recipe("case", "trace_first", "evidence question result condition claim", "result evidence claim",
+            "evidence", "从具体现场追到结果，给出条件，收在复盘判断"),
+    _recipe("correction", "fix_first", "claim myth evidence condition", "myth claim evidence",
+            "evidence", "先说正确做法，用反例划出误区边界"),
+    _recipe("correction", "myth_first", "myth claim condition evidence", "myth claim evidence",
+            "evidence", "明确提出误区，立即纠正，给出条件与反证"),
+    _recipe("demo", "show_first", "result question operation evidence claim condition", "operation result claim",
+            "operation", "先报可见结果，再完整展示操作，收在判断和限制"),
+    _recipe("demo", "use_first", "question operation evidence result condition claim", "operation result claim",
+            "operation", "进入使用场景，展示操作和结果，再交代谁适合用"),
+)
+
+
+@dataclass(frozen=True)
+class Clip:
+    role: str
+    source: Source
+    first: int
+    last: int
+    text: str
+    start_frame: int
+    end_frame: int
+    cues: list[dict]
+    requested: tuple[int, int] | None = None
+    head_room: int = 0
+    tail_room: int = 0
+
+    @property
+    def frames(self) -> int:
+        return self.end_frame - self.start_frame
+
+    def cue(self, source_id: str, number: int) -> dict | None:
+        if self.source.source_id == source_id and self.first <= number <= self.last:
+            return self.cues[number - self.first]
+        return None
+
+
+def repeat_cost(signature: dict, recent: list[dict]) -> int:
+    return sum((3 - age) * sum(previous.get(k) == v for k, v in signature.items())
+               for age, previous in enumerate(recent[:3]))
+
+
+def rank_recipes(content: Content, clips: list[Clip], subject: str, recent: list[dict]) -> list[dict]:
+    """Content and material fit precede recency. Python's stable sort leaves catalog order as final tie-break."""
+    # A tutorial may alternate talking steps and protected operations. Never sort the two apart.
+    roles_in_order = ["step" if content == "tutorial" and c.role == "operation" else c.role for c in clips]
+    roles = set(roles_in_order)
+    ranked = []
+    for recipe in RECIPES:
+        if recipe.content != content or not recipe.required <= roles or roles.difference(recipe.order):
+            continue
+        order = sorted(range(len(clips)), key=lambda i: recipe.order.index(roles_in_order[i]))
+        if not order:
+            continue
+        first = clips[order[0]]
+        # An unqualified false statement cannot be used as an opening hook.
+        if first.role == "myth" and not any(x in first.text for x in ("误区", "误以为", "？", "?")):
+            continue
+        key = {"opening": first.role, "proof": recipe.proof,
+               "closing": clips[order[-1]].role}
+        # A decision test is a useful bridge when the question cannot cut directly to the answer.
+        fit = 2 * int(subject in first.text) - int(recipe.id == "test_first")
+        ranked.append({"recipe": recipe.id, "order": order, "purpose": recipe.purpose,
+                       "signature": key, "fit": fit, "repeat": repeat_cost(key, recent)})
+    return sorted(ranked, key=lambda item: (-item["fit"], item["repeat"]))

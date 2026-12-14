@@ -16,7 +16,11 @@ mcp = FastMCP(
     "JianyingAIEditor",
     instructions=(
         "提供视频、图片、带时间码的对白、音乐和音效信息，以及剪辑、渲染与检查工具。"
-        "口播先读完本期选段的带时码台词。已有完整转写直接使用，缺失时用 analyze_media_batch，读取 transcript_path 全文。"
+        "同栏目批量口播优先用 assemble_series_batch，单期用 assemble_series_episode。只填事实和源字幕编号，不做开场对照、不设计分镜或混音、不写 HTML、不搜库。"
+        "缺事实、权限或关键演示时交复核。MP4 检查与编辑签收分开。以下自由剪辑指引只适用于常规任务。"
+        "新口播按粗剪、美颜、配 BGM、加素材的顺序工作。先读完带时码的台词，用 plan_video_script(rough_cut_only=true) 检查气口。"
+        "复听 cleanup_candidates，剪掉重录、口误、多余等待和无用铺垫，保留换题呼吸。锁定原声选段后设置主讲 beauty，"
+        "按对白调配乐音量与压低，再按新时码添加实景、分屏、动效与字幕。已有完整转写直接使用，缺失时用 analyze_media_batch，读取 transcript_path 全文。"
         "新口播先读 opening_candidates 和 retake_markers，复听重录前后两遍，保留完整的好录次。结合受众从原声比较两种开场，自动定一版放在第一拍。用 spec.publication 对齐发布标题、封面文案、首个证据镜头。通读上下文后标出列举、排比和观点解释。自行选需要留屏的分点卡、跟读的多字幕或普通对白，再调用 plan_video_script。"
         "长分镜用 plan_video_script 的 spec_path 传本地 JSON，交付 script_table_path。"
         "要求多字幕时从正式草稿 caption_overlap_review.windows 取区间中点，抽查 MP4 中两条字幕能同时读清。"

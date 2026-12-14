@@ -1,0 +1,343 @@
+"""One recurring-show entry point over plan_script → execute_script. Never exports or updates a draft."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from time import perf_counter
+
+from .asset_batch import _write_batch_transcript, load_batch_catalog
+from .config import Settings
+from .draft_ops import _safe_name
+from .edit_recipe import _digest
+from .file_io import atomic_text_writer
+from .production_graphics import absolute_file, create_output_folder
+from .series_assembly import FPS, MissingEvidence, NeedsReview, build_spec, read_clips, retain_breath
+from .series_recipes import VERSION, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
+from .storyboard import _normalise
+from .video_script import execute_script, plan_script
+
+
+def _save(path: Path, data: dict):
+    with atomic_text_writer(path) as out:
+        json.dump(data, out, ensure_ascii=False, indent=2)
+
+
+def _read(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _resolve_batch(settings: Settings, job: Intake, folder: Path) -> Intake:
+    if not job.batch_id:
+        return job
+    if job.batch_rights != "cleared":
+        raise NeedsReview("批次没有整体使用许可。授权不同时请逐片提供 source_subtitles")
+    catalog = load_batch_catalog(settings, job.batch_id)
+    # Never regenerate in the original batch folder. It may contain an editor's corrected SRT.
+    _save(folder / "batch.json", catalog)
+    result = _write_batch_transcript(folder, catalog["sources"], export_srt=True)
+    entries = [dict(s, rights=job.batch_rights) for s in result["source_subtitles"]]
+    return Intake.model_validate({**job.model_dump(exclude={"batch_id", "batch_rights"}), "source_subtitles": entries})
+
+
+def _recent(settings: Settings, job: Intake, pending: list[dict]) -> list[dict]:
+    root = settings.work_root / "production" / "series"
+    episodes = {job.episode}
+    signatures = []
+    def rows():
+        yield from reversed(pending)
+        for path in sorted(root.glob("job-*/assembled.json"), key=lambda p: (p.stat().st_mtime_ns, p.parent.name),
+                           reverse=True):
+            try:
+                yield _read(path)
+            except (OSError, ValueError):
+                continue  # A corrupt optional history record must not force a bad editorial choice.
+    for row in rows():
+        if (isinstance(row, dict) and row.get("series") == job.series and isinstance(row.get("episode"), str)
+                and row["episode"] not in episodes and isinstance(row.get("signature"), dict)):
+            signatures.append(row["signature"])
+            episodes.add(row["episode"])
+            if len(signatures) == 3:
+                break
+    return signatures
+
+
+def _sources(spec: dict) -> set[str]:
+    paths = {v["source"] for v in spec["broll"]}
+    if spec.get("bgm"):
+        paths.add(spec["bgm"]["source"])
+    for beat in spec["beats"]:
+        paths.add((beat.get("voice") or beat)["source"])
+        srt = Path(beat["caption"]["transcript_srt_path"])
+        paths.add(str(srt))
+        sidecar = srt.with_suffix(".srt.json")
+        if srt.suffix.lower() == ".srt" and sidecar.is_file() and (srt.parent / "batch.json").is_file():
+            paths.add(str(sidecar))
+    return paths
+
+
+def _checks(content: str, job: Intake, plan: dict, timeline: list[dict]) -> dict:
+    """Screening timecodes for editorial review. These never imply comprehension or approval."""
+    subject = next((s["at"] + c["at"] for s in plan["scenes"]
+                    for c in s["caption_cues"] if job.subject in c["text"].replace("\n", "")), None)
+    claim = next(row["speech_frame"] / FPS for row in timeline if row["role"] == "claim")
+    # Timestamp the actual promised keywords, not just the start of the beat assigned to them.
+    anchors = {}
+    for scene, row in zip(plan["scenes"], timeline):
+        for term in job.required_terms.get(row["role"], []):
+            for cue in scene["caption_cues"]:
+                if term in cue["text"].replace("\n", ""):
+                    anchors.setdefault(row["role"], {}).setdefault(term, round(scene["at"] + cue["at"], 3))
+                    break
+    flags = []
+    if content == "decision":
+        if subject is None or subject > 4:
+            flags.append("复核开场是否点明选择对象")
+        if max(anchors.get("claim", {}).values(), default=claim) > 10:
+            flags.append("复核核心判断是否可前移，核对条件是否已先回答问题")
+    for row in timeline:
+        if "insert" in row and row["insert"]["duration"] < 1.5:
+            flags.append(f"复看第 {row['scene']} 镜的短画面，确认能看清新增细节或操作结果")
+        elif content == "decision" and row["frames"][1] - row["frames"][0] < 1.5 * FPS:
+            flags.append(f"复听第 {row['scene']} 镜，核对短句是否完整及画面是否闪切")
+    fast = [{"scene": s["scene"], "at": round(s["at"] + cue["at"], 3)}
+            for s in plan["scenes"] for cue in s["caption_cues"]
+            if len("".join(cue["text"].split())) > 8 * (cue["end"] - cue["at"])]
+    sync = [{"scene": row["scene"], "at": round(row["at"], 3), "issues": row["issues"]}
+            for row in plan.get("caption_sync_review", []) if row.get("issues")]
+    joins = [{**{k: j[k] for k in ("scene", "gap_ms", "status")},
+              "at": round(timeline[j["scene"] - 1]["frames"][0] / FPS, 3)}
+             for j in plan["dialogue_cut_review"]["joins"]]
+    if sync:
+        flags.append("按 sync 时点复听源字幕与切点")
+    if any(j["status"] == "review" for j in joins):
+        flags.append("连播 joins 中需复听的两句，检查跨录次接话")
+    return {"subject_s": round(subject, 3) if subject is not None else None, "claim_s": round(claim, 3),
+            "anchor_cues_s": anchors, "screening": flags, "fast_captions": fast, "sync": sync,
+            "joins": joins, "listen": _listen_points(timeline, sync, joins),
+            "editorial_status": "待审片，未验证留存"}
+
+
+def _listen_points(timeline: list[dict], sync: list[dict], joins: list[dict]) -> list[dict]:
+    # Sync issues are scene-level. Include both ends instead of mislabelling
+    # the start of the scene as the cut that clipped a syllable.
+    edges = {}
+    for row in sync:
+        if "cut_crosses_cue" in row["issues"]:
+            for edge in (row["scene"] - 1, row["scene"]):
+                edges.setdefault(edge, set()).add("cut_crosses_cue")
+    for join in joins:
+        if join["status"] in ("needs_pause", "review"):
+            edges.setdefault(join["scene"] - 1, set()).add(join["status"])
+
+    def source(index, side):
+        row = timeline[index]
+        return {"source_id": row["source_id"], "at": round(row["source_frames"][side] / FPS, 3)}
+
+    result = []
+    for edge, issues in sorted(edges.items()):
+        left = source(edge - 1, 1) if edge else None
+        right = source(edge, 0) if edge < len(timeline) else None
+        at = timeline[edge - 1]["frames"][1] if edge else 0
+        result.append({"at": round(at / FPS, 3), "left": left, "right": right, "issues": sorted(issues)})
+    return result
+
+
+def _caption_issues(script: dict, result: dict) -> list[str]:
+    planned = [(round((s["at"] + cue["at"]) * FPS), round((s["at"] + cue["end"]) * FPS), _normalise(cue["text"]))
+               for s in script["video_script"]["scenes"] for cue in s["caption_cues"]]
+    actual = result.get("caption_readback") or []
+    issues = []
+    if result.get("caption_wrap_risks"):
+        issues.append("原生字幕换行风险")
+    if (result.get("caption_overlap_review") or {}).get("peak_segments", 0) > 1:
+        issues.append("单页字幕在原生时间线上重叠")
+    if any(row["code"] == "no_safe_space" for row in (result.get("caption_safety") or {}).get("review", [])):
+        issues.append("字幕无安全位置")
+    if not planned or len(actual) != len(planned):
+        return [*issues, f"字幕数量不一致，规划 {len(planned)} 条，回读 {len(actual)} 条"]
+    for i, ((start, end, text), row) in enumerate(zip(planned, actual), 1):
+        time = row["target_range_us"]
+        a = round(time["start"] * FPS / 1_000_000)
+        b = round((time["start"] + time["duration"]) * FPS / 1_000_000)
+        if text != _normalise(row["text"]) or abs(a - start) > 1 or abs(b - end) > 1 or b <= a:
+            issues.append(f"第 {i} 条字幕文字或时码与脚本不一致")
+    return issues
+
+
+def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=False) -> dict:
+    path = absolute_file(lock["script_path"], "栏目脚本")
+    doc = _read(path)
+    if replay:
+        if _digest(path) != lock["script_hash"]:
+            raise NeedsReview("原脚本已修改，复刻已停止。请用新进料重新装配")
+        if not isinstance(doc, dict) or not isinstance(lock["inputs"], dict) or set(lock["inputs"]) != _sources(doc):
+            raise NeedsReview("锁定素材清单与脚本不一致")
+        for source, sha in lock["inputs"].items():
+            if _digest(absolute_file(source, "锁定素材")) != sha:
+                raise NeedsReview("锁定的原片、字幕或辅助素材已变化")
+        doc["name"] = f'{lock["episode"]}-{folder.name}'
+        path = folder / "script.json"
+        _save(path, doc)
+        lock = {**lock, "script_path": str(path), "script_hash": _digest(path)}
+    _save(folder / "lock.json", lock)
+    result = execute_script(settings, str(path), {}, None, dry_run, update_existing=False, export_mp4=False)
+    ok = bool(result.get("success"))
+    summary = {k: result.get(k) for k in ("status", "draft_path", "timeline_path")}
+    if ok and not dry_run:
+        issues = _caption_issues(doc, result)
+        if lock["modules"]["picture"] == "operation" and any(
+            row.get("entrances") or row.get("transform_keyframes") for row in result.get("caption_readback", [])
+        ):
+            issues.append("演示段应使用静态字幕")
+        result["series_caption_issues"] = issues
+        if issues:
+            ok = False
+            summary["status"] = "caption_readback_review"
+            summary["caption_issues"] = issues
+    _save(folder / "receipt.json", result)
+    if ok and not dry_run and not replay:
+        _save(folder / "assembled.json", {k: lock[k] for k in ("series", "episode", "signature")})
+    action = ("按原始回读或规划记录处理本期复核项" if not ok else
+              "试编译完成，核对后用 dry_run=false 创建新草稿" if dry_run else
+              "对照审片时点检查原声、字幕和证据，再由编辑签收")
+    return {**summary, "success": ok, "dry_run": dry_run, "script_path": str(path),
+            "script_table_path": lock["script_table_path"],
+            "lock_path": str(folder / "lock.json"), "receipt_path": str(folder / "receipt.json"),
+            "version": lock["version"], "recipe": lock["recipe"], "modules": lock["modules"],
+            "reason": lock["reason"], "alternatives": lock["alternatives"], "notes": lock["notes"],
+            "checks": lock["checks"], "caption_count": len(result.get("caption_readback", [])) if not dry_run else None,
+            "layout_review": (result.get("caption_safety") or {}).get("review", []),
+            "review_required": True, "next_action": result.get("next_action") or action}
+
+
+def _options(settings, job, clips, options, recent, folder):
+    compatible, excluded = [], []
+    for pick in options:
+        try:
+            spec, audit = build_spec(settings, job, clips, pick, f"{job.episode}-{folder.name}")
+        except NeedsReview as exc:
+            excluded.append({"recipe": pick["recipe"], "status": "review_required", "reason": str(exc)})
+            continue
+        # This is the existing no-render cut check. Only the chosen order will be compiled.
+        rough = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False,
+                            rough_cut_only=True)
+        if rough["status"] in ("rough_cut_review", "dialogue_pause_required"):
+            revised = retain_breath(clips, pick["order"], rough["dialogue_cut_review"]["joins"])
+            if revised != clips:
+                try:
+                    candidate, updated = build_spec(settings, job, revised, pick, spec["name"])
+                except NeedsReview:
+                    pass  # Do not lose a required operation or an editor-pinned asset.
+                else:
+                    if audit["modules"] == updated["modules"]:
+                        spec, audit = candidate, updated
+                        audit["notes"].append("按接话检查保留更多原片气口，没有增加静音或移动源字幕")
+                        rough = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False,
+                                            rough_cut_only=True)
+        if rough["status"] != "rough_cut_review":
+            excluded.append({"recipe": pick["recipe"], "status": rough["status"], "reason": rough["next_action"],
+                             "dialogue_cut_review": rough.get("dialogue_cut_review", {})})
+            continue
+        proof = pick["signature"]["proof"]
+        mode = ("compare" if audit["modules"]["card"] == "compare" else
+                "insert" if any("insert" in r and r["role"] == proof for r in audit["timeline"]) else "spoken")
+        signature = {**pick["signature"], "proof": f"{proof}/{mode}"}
+        soft_joins = sum(j["status"] == "review" for j in rough["dialogue_cut_review"]["joins"])
+        pick = {**pick, "signature": signature, "repeat": repeat_cost(signature, recent), "soft_joins": soft_joins,
+                "proof_fit": int(mode != "spoken")}
+        compatible.append((pick, spec, audit))
+    compatible.sort(key=lambda row: (-row[0]["fit"], row[0]["soft_joins"], -row[0]["proof_fit"], row[0]["repeat"]))
+    return compatible, excluded
+
+
+def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: bool,
+              pending: list[dict] | None) -> dict:
+    try:
+        job = Intake.model_validate(_read(absolute_file(intake_path, "本期进料")))
+        _safe_name(job.episode)
+        folder = create_output_folder(settings, "series")
+        resolved = _resolve_batch(settings, job, folder)
+        clips = read_clips(settings, resolved, form)
+        recent = _recent(settings, job, pending or [])
+        options = rank_recipes(form.content_type, clips, job.subject, [])
+        if not options:
+            raise NeedsReview("没有兼容配方。核对题材、必需的原话及证据，不能猜测或丢弃事实")
+        if not any(job.subject in c.text for c in clips):
+            raise NeedsReview("保留原话无法核对标题主题")
+        compatible, excluded = _options(settings, resolved, clips, options, recent, folder)
+        manual = job.overrides.recipe
+        selected = next((item for item in compatible if not manual or item[0]["recipe"] == manual), None)
+        if selected is None:
+            issue = next((e for e in excluded if not manual or e["recipe"] == manual), None)
+            if not issue:
+                raise NeedsReview("人工指定的配方与题材或可用证据不兼容")
+            _save(folder / "plan.json", {"excluded": excluded})
+            return {"success": False, "status": issue["status"], "review_required": True,
+                    "recipe": issue["recipe"], "plan_path": str(folder / "plan.json"),
+                    "reason": issue["reason"], "draft_path": None}
+        pick, spec, audit = selected
+        plan = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False)
+        _save(folder / "plan.json", plan)
+        if plan.get("success") is False or plan.get("next_tool") != "execute_video_script":
+            return {"success": False, "status": plan.get("status", "review_required"), "review_required": True,
+                    "recipe": pick["recipe"], "plan_path": str(folder / "plan.json"),
+                    "reason": plan.get("next_action", "检查源时码、原话和剪点"), "draft_path": None}
+        reason = ("人工指定兼容配方" if manual else "先看开场主题、接话和实证素材，再比较近三期，最后按目录顺序")
+        reason += "。" + pick["purpose"]
+        if recent:
+            repeats = [k for k, v in pick["signature"].items() if recent[0].get(k) == v]
+            if repeats:
+                reason += "。与上期相同的部分有 " + "、".join(repeats)
+        path = Path(plan["script_path"])
+        lock = {"version": VERSION, "series": job.series, "episode": job.episode, "recipe": pick["recipe"],
+                "reason": reason, "signature": pick["signature"], "recent": recent,
+                "candidates": [p for p, _, _ in compatible],
+                "excluded": [{k: e[k] for k in ("recipe", "status", "reason")} for e in excluded],
+                "alternatives": [p["recipe"] for p, _, _ in compatible if p != pick][:2],
+                "form": form.model_dump(), "intake": job.model_dump(), **audit,
+                "checks": _checks(form.content_type, job, plan, audit["timeline"]),
+                "script_path": str(path), "script_table_path": plan["script_table_path"],
+                "script_hash": _digest(path), "inputs": {p: _digest(Path(p)) for p in sorted(_sources(spec))}}
+        result = _run(settings, folder, lock, dry_run)
+        if pending is not None and dry_run and result["success"]:
+            pending.append({k: lock[k] for k in ("series", "episode", "signature")})
+        return result
+    except MissingEvidence as exc:
+        return {"success": False, "status": "review_required", "reason": str(exc), "review_required": True,
+                "recheck": exc.recheck, "draft_path": None}
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        return {"success": False, "status": "review_required", "reason": str(exc), "review_required": True,
+                "draft_path": None}
+
+
+def assemble(settings: Settings, intake_path: str, form: SeriesFacts, *, dry_run: bool = True,
+             pending: list[dict] | None = None) -> dict:
+    start = perf_counter()
+    result = _assemble(settings, intake_path, form, dry_run, pending)
+    return {**result, "assembly_s": round(perf_counter() - start, 3)}
+
+
+def assemble_batch(settings: Settings, jobs: list[SeriesJob], *, dry_run: bool = True) -> dict:
+    if not jobs:
+        raise ValueError("需要至少一期进料")
+    pending, results = [], []
+    for i, job in enumerate(jobs, 1):
+        result = assemble(settings, job.intake_path, job.form, dry_run=dry_run, pending=pending)
+        results.append({"index": i, **result})
+    return {"success": all(r["success"] for r in results), "dry_run": dry_run, "results": results,
+            "review_required": True}
+
+
+def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
+    try:
+        lock = _read(absolute_file(lock_path, "栏目配方记录"))
+        if not isinstance(lock, dict) or lock.get("version") != VERSION:
+            raise NeedsReview("栏目配方版本不兼容")
+        _safe_name(lock["episode"])
+        if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",
+                                      "notes", "checks", "script_table_path")):
+            raise NeedsReview("复刻记录不完整")
+        return _run(settings, create_output_folder(settings, "series"), lock, dry_run, replay=True)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        return {"success": False, "status": "review_required", "reason": str(exc), "review_required": True,
+                "draft_path": None}
