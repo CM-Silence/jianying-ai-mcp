@@ -19,6 +19,7 @@ from .asset_batch import VIDEO_EXTENSIONS
 from .editing_modules.layouts.rounded_face_box import ID as ROUNDED_FACE_BOX
 from .picture_pacing import (PORTRAIT_SCENE_LAYOUTS, PortraitPacing, PortraitShot,
                              check_layout_spacing, review_repeated_takes)
+from .portrait_beauty import speaker_beauty
 from .point_overlay import has_point_overlay, read_point_overlay, vary_point_overlays
 from .production_graphics import absolute_file, create_output_folder, create_video_graphic
 from .scene_timing import MIN_AUTO_SCENE_SPEED, fit_source_duration, read_scene_speed
@@ -26,7 +27,7 @@ from .sound_design import audio_library_plan, list_sfx, read_sound_cues
 from .stock_web import open_stock_login, search_web_stock
 from .storyboard import (CAPTION_CLOCK_LABELS, MAX_BEATS, EndingError, caption_mode_for, caption_presentation, caption_transcripts,
                          check_script_graphics, check_summary_cover, ending_review, estimate_seconds, graphic_timing, group_reviewed_cues,
-                         dialogue_preflight, prepare_ending, read_episode_file, resolve_episode_media, review_dialogue_cuts,
+                         dialogue_preflight, prepare_ending, read_episode_file, repeated_take_issue, resolve_episode_media, review_dialogue_cuts,
                          source_caption_cues, timed_dialogue_lines,
                          spoken_caption_rows, text_cues, timed_caption_cues)
 
@@ -484,7 +485,7 @@ def _auxiliary_sources(spec):
     return scope
 
 
-def _review_auxiliary_materials(settings, spec, scenes, accents):
+def _review_auxiliary_materials(settings, spec, scenes, accents, blocked_web=None):
     if _auxiliary_sources(spec) == "provided_only":
         return {"status": "provided_only", "motion_suggestion": None, "sticker_queries": [], "sound_candidates": []}
     suggestion = None if accents else _motion_suggestion(scenes, spec["beats"])
@@ -503,7 +504,7 @@ def _review_auxiliary_materials(settings, spec, scenes, accents):
             continue
         key = (asset_type, query)
         if key not in sticker_results:
-            sticker_results[key] = _web_search(settings, query, asset_type=asset_type)
+            sticker_results[key] = blocked_web or _web_search(settings, query, asset_type=asset_type)
         result = sticker_results[key]
         mark["web_stock"] = {
             **{key: result[key] for key in ("status", "next_tool", "error", "alternative_calls") if key in result},
@@ -528,22 +529,39 @@ def review_compiled_materials(settings, spec, compiled_beats, timeline_path, joi
     return _review_auxiliary_materials(settings, spec, scenes, []), str(sheet)
 
 
-def _review_library(settings, spec, scenes, split, auxiliary, audio, login_required):
-    if _auxiliary_sources(spec) == "provided_only":
-        return {"status": "provided_only", "assets": {}}
+def _library_queries(spec):
     queries = spec.get("library_queries", {})
     if not isinstance(queries, dict) or set(queries) - {"sticker", "gif", "sound", "music"} or any(
         not isinstance(query, str) or not 1 <= len(query.strip()) <= 100 for query in queries.values()
     ):
         raise ValueError("library_queries 支持 sticker、gif、sound、music 的关键词，长度为 1–100 字")
+    return queries
+
+
+def _library_candidates(settings, kind, keyword, login_required=False):
+    indexed = _indexed_candidates(settings, keyword, kind)
+    if indexed:
+        return {"status": "indexed", "query": keyword, "next_tool": "get_jianying_web_stock", "candidates": indexed}
+    if login_required:
+        return {"status": "waiting_for_authorization"}
+    result = _web_search(settings, keyword, collection="keyword" if keyword else "recommended", asset_type=kind, limit=5)
+    return {**{k: result[k] for k in ("status", "next_tool", "error", "alternative_calls", "account_url",
+                                      "next_action", "http_status") if k in result},
+            "query": keyword, "candidates": result.get("candidates", [])}
+
+
+def _review_library(settings, spec, scenes, split, auxiliary, audio, login_required, music):
+    if _auxiliary_sources(spec) == "provided_only":
+        return {"status": "provided_only", "assets": {}}
+    queries = _library_queries(spec)
     explicit_video = [s["scene"] for s in scenes if s["query"]]
-    assets = {"video": {"status": "scene_candidates" if explicit_video else split["status"],
-                        "scenes": explicit_video, "source": split.get("source")}}
+    assets = {"music": music, "video": {"status": "scene_candidates" if explicit_video else split["status"],
+                                       "scenes": explicit_video, "source": split.get("source")}}
     accents = [a for scene in scenes for a in scene["accents"]]
     if suggestion := auxiliary.get("motion_suggestion"):
         accents.append(suggestion)
-    audio_candidates = {"sound": [*audio["caption"], *audio["transition"]], "music": audio["music"]} if audio else {}
-    kinds = ("sticker", "gif", "sound", "music")
+    audio_candidates = {"sound": [*audio["caption"], *audio["transition"]]} if audio else {}
+    kinds = ("sticker", "gif", "sound")
     if not explicit_video and split["status"] != "selected":
         kinds = ("video", *kinds)
     for kind in kinds:
@@ -555,20 +573,9 @@ def _review_library(settings, spec, scenes, split, auxiliary, audio, login_requi
         if kind not in queries and local_audio:
             assets[kind] = {"status": "audio_collection", "candidates": local_audio}
             continue
-        keyword = queries.get(kind) or {"music": "纯音乐", "sound": "提示音"}.get(kind)
-        indexed = _indexed_candidates(settings, keyword, kind)
-        if indexed:
-            assets[kind] = {"status": "indexed", "query": keyword,
-                            "next_tool": "get_jianying_web_stock", "candidates": indexed}
-            continue
-        if login_required:
-            assets[kind] = {"status": "waiting_for_authorization"}
-            continue
-        result = _web_search(settings, keyword, collection="keyword" if keyword else "recommended", asset_type=kind, limit=5)
-        login_required = result["status"] == "authorization_required"
-        assets[kind] = {**{k: result[k] for k in ("status", "next_tool", "error", "alternative_calls", "account_url",
-                                                "next_action", "http_status") if k in result},
-                        "query": keyword, "candidates": result.get("candidates", [])}
+        keyword = queries.get(kind) or ("提示音" if kind == "sound" else None)
+        assets[kind] = _library_candidates(settings, kind, keyword, login_required)
+        login_required = login_required or assets[kind]["status"] == "authorization_required"
     return {"status": "authorization_required" if login_required else "reviewed", "assets": assets,
             "next_action": "核对用途、预览和来源。对适合的候选调用 get_jianying_web_stock。"
                            "场景和动效检查实际画面并入库，音效写入 sound_cues，配乐写入 bgm。"}
@@ -641,7 +648,26 @@ def _untimed_lines(spec, scenes):
             for c in s["caption_cues"] if "\n" in c["text"]]
 
 
-def plan_script(settings, brief, spec, media_root=None, *, open_login_if_needed=False, check_library=False):
+def _transcription_calls(spec, sources):
+    return [{"tool": "analyze_video_source", "arguments": {
+        "source": source, "detail": "transcript", "transcription": "local", "prefer_subtitles": False,
+        **({"asr_context": spec["asr_context"]} if spec.get("asr_context") else {}),
+    }} for source in sources]
+
+
+def _save_plan(settings, spec, brief, media_root, scenes, dialogue, reviews):
+    folder = create_output_folder(settings, "scripts")
+    path, sheet = folder / "script.json", folder / "视频脚本.md"
+    media_dir = str(Path(media_root).expanduser().resolve()) if media_root else None
+    with atomic_text_writer(path) as f:
+        json.dump({**spec, "video_script": {"version": 1, "brief": brief, "media_root": media_dir, "scenes": scenes,
+                                          "dialogue_cut_review": dialogue, **reviews}}, f, ensure_ascii=False, indent=2)
+    sheet.write_text(_script_table(brief, spec["name"], scenes, dialogue["joins"]), encoding="utf-8")
+    return {"script_path": str(path), "script_table_path": str(sheet)}
+
+
+def plan_script(settings, brief, spec, media_root=None, *, open_login_if_needed=False, check_library=False,
+                rough_cut_only=False):
     if not brief.strip():
         raise ValueError("请写明本期视频要讲清的问题")
     spec = {"style_preset": "seller_reference", **spec}
@@ -651,34 +677,79 @@ def plan_script(settings, brief, spec, media_root=None, *, open_login_if_needed=
     if spec.get("bgm") is not None:
         spec.pop("music", None)
     try:
-        spec = prepare_ending(spec)
+        if not rough_cut_only or spec.get("ending"):
+            spec = prepare_ending(spec)
         resolved = resolve_episode_media(spec, Path(media_root).expanduser().resolve()) if media_root else spec
         portrait_review, composition_review = {}, {}
         transcripts = caption_transcripts(settings, spec.get("asr_context", ""))
+        beats = resolved.get("beats")
+        fps = spec.get("fps", 30)
+        if not isinstance(beats, list) or not 1 <= len(beats) <= MAX_BEATS or not all(isinstance(b, dict) for b in beats):
+            raise ValueError("口播粗剪需要非空的 beats 分镜对象数组")
+        if type(fps) is not int or not 1 <= fps <= 120:
+            raise ValueError("fps 需为 1–120 的整数")
+        dialogue_review = review_dialogue_cuts(beats, transcripts, fps, resolved, include_source_cues=rough_cut_only)
+        repeats = review_repeated_takes(beats, fps)
+        if rough_cut_only:
+            missing = list(dict.fromkeys(b["source"] for b in dialogue_review["boundaries"] if not b["first_cue"]))
+            issue = repeated_take_issue(repeats) if repeats else dialogue_preflight(dialogue_review, [], [], final=False, check_joins=True)
+            if missing and not issue:
+                issue = {"status": "caption_source_timing_required", "next_action": "先补原片转写或绑定带源时码的 SRT，再核对所选台词。"}
+            return {"stage": "rough_cut", "status": issue["status"] if issue else "rough_cut_review",
+                    "dialogue_cut_review": dialogue_review, "repeated_take_review": repeats,
+                    "missing_source_timing": missing, "caption_sync_calls": _transcription_calls(spec, missing),
+                    "stock_calls": [], "next_tool": "plan_video_script",
+                    "next_action": issue["next_action"] if issue else
+                                   "按原片时码复听 cleanup_candidates、cuts 和 joins，选定要保留的完整原话。"
+                                   "改好 beats 的入出点，再按美颜、BGM、素材的顺序完成视听脚本。"}
         scenes = list(_scenes(resolved, transcripts, portrait_review=portrait_review, composition_review=composition_review))
     except EndingError as exc:
         return exc.response()
     summary = ending_review(spec)
-    dialogue_review = review_dialogue_cuts(resolved["beats"], transcripts, spec.get("fps", 30), resolved)
     untimed = _untimed_lines(spec, scenes)
     publication = _publication(spec, scenes)
-    repeats = review_repeated_takes(resolved["beats"], resolved.get("fps", 30))
     sync_review = [{"scene": s["scene"], "source": s["source"], "at": s["at"], **s["caption_sync"]}
                    for s in scenes if any(s.get("caption_sync", {}).get(key) for key in ("issues", "script_corrections"))]
+    missing_sources = dict.fromkeys([*(row["source"] for row in sync_review if "missing_source_transcript" in row["issues"]),
+                                     *(row["source"] for row in untimed)])
+    sync_calls = _transcription_calls(spec, missing_sources)
+    sync_rows = [{**s["caption_sync"], "scene": s["scene"], "source": s["source"],
+                  "source_start": s["source_start"], "source_end": s["source_end"]} for s in scenes if s.get("caption_sync")]
+    scope = _auxiliary_sources(spec)
+    rough_issue = dialogue_preflight(dialogue_review, sync_rows, [], final=publication is not None, check_joins=True)
+    if repeats or (rough_issue and (publication is not None or scope == "allowed")):
+        issue = repeated_take_issue(repeats) if repeats else rough_issue
+        paths = _save_plan(settings, spec, brief, media_root, scenes, dialogue_review,
+                           {"summary_review": summary, "rough_cut_pending": True})
+        return {**issue, **paths, "stage": "rough_cut", "success": False, "next_tool": "plan_video_script",
+                "stock_calls": [], "scenes": scenes, "dialogue_cut_review": dialogue_review,
+                "caption_sync_calls": sync_calls, "caption_sync_review": sync_review, "untimed_lines": untimed,
+                "composition_review": composition_review, **({"repeated_take_review": repeats} if repeats else {})}
     if composition_review["violations"]:
         return {"success": False, "status": "layout_spacing_required", "next_tool": "plan_video_script",
                 "composition_review": composition_review, "dialogue_cut_review": dialogue_review,
                 "caption_sync_review": sync_review, "untimed_lines": untimed, "stock_calls": [],
                 "next_action": "按镜号重排构图。将适合的实景通过 broll 覆盖到相关口播上，保持原声、字幕和总时长，再校对标出的切点。"}
-    missing_sources = dict.fromkeys([*(row["source"] for row in sync_review if "missing_source_transcript" in row["issues"]),
-                                     *(row["source"] for row in untimed)])
-    scope = _auxiliary_sources(spec)
+    beauty = speaker_beauty(resolved)
     accents = [accent for scene in scenes for accent in scene["accents"]]
     if scope == "provided_only" and (accents or any(scene["query"] for scene in scenes)):
         raise ValueError("provided_only 限定使用已提供素材，库存检索请先明确允许的辅助素材范围")
     keyword_results, shelves = {}, {}
     stock_calls = []
     blocked_web = None
+    audio_review = audio_library_plan(settings, resolved) if spec.get("audio_library") else None
+    music = None
+    if check_library and scope == "allowed":
+        music_query = _library_queries(spec).get("music")
+        if not music_query and resolved.get("bgm"):
+            music = {"status": "selected", "bgm": resolved["bgm"]}
+        elif not music_query and audio_review and audio_review["music"]:
+            music = {"status": "audio_collection", "candidates": audio_review["music"]}
+        else:
+            music = _library_candidates(settings, "music", music_query or "纯音乐")
+        if music["status"] == "authorization_required":
+            blocked_web = {"status": "authorization_required", "next_tool": "authorize_jianying_web_stock"}
+            stock_calls = [{"tool": "authorize_jianying_web_stock", "arguments": {}}]
     reserved = _used_stock_scenes(settings, resolved) if scope == "allowed" else set()
     for scene in scenes:
         query = scene["query"]
@@ -716,27 +787,16 @@ def plan_script(settings, brief, spec, media_root=None, *, open_login_if_needed=
                     listing, scene["duration"], scene_only=True, speed=scene.get("stock_speed"), reserved=reserved)}
             scene["web_stock"]["collections"] = fallback
     _distribute_stock_candidates(scenes, reserved)
-    auxiliary = _review_auxiliary_materials(settings, spec, scenes, accents)
-    audio_review = audio_library_plan(settings, resolved) if spec.get("audio_library") else None
+    auxiliary = _review_auxiliary_materials(settings, spec, scenes, accents, blocked_web if stock_calls else None)
     split_review = review_stock_split(settings, resolved, scenes)
     if auxiliary.get("authorization_required"):
         stock_calls = [{"tool": "authorize_jianying_web_stock", "arguments": {}}]
-    library = _review_library(settings, spec, scenes, split_review, auxiliary, audio_review, bool(stock_calls)) if check_library else None
+    library = _review_library(settings, spec, scenes, split_review, auxiliary, audio_review, bool(stock_calls), music) if check_library else None
     if library and library["status"] == "authorization_required":
         stock_calls = [{"tool": "authorize_jianying_web_stock", "arguments": {}}]
-    folder = create_output_folder(settings, "scripts")
-    path = folder / "script.json"
-    sheet = folder / "视频脚本.md"
-    media_dir = str(Path(media_root).expanduser().resolve()) if media_root else None
-    with atomic_text_writer(path) as f:
-        json.dump({**spec, "video_script": {"version": 1, "brief": brief, "media_root": media_dir,
-                                          "scenes": scenes, "auxiliary_review": auxiliary, "summary_review": summary,
-                                          "dialogue_cut_review": dialogue_review,
-                                          "composition_review": composition_review,
-                                          "portrait_review": portrait_review,
-                                          **({"library_review": library} if library is not None else {})}},
-                  f, ensure_ascii=False, indent=2)
-    sheet.write_text(_script_table(brief, spec["name"], scenes, dialogue_review["joins"]), encoding="utf-8")
+    paths = _save_plan(settings, spec, brief, media_root, scenes, dialogue_review, {
+        "auxiliary_review": auxiliary, "summary_review": summary, "composition_review": composition_review,
+        "portrait_review": portrait_review, **({"library_review": library} if library is not None else {})})
     authorization = None
     if stock_calls and open_login_if_needed:
         try:
@@ -746,8 +806,9 @@ def plan_script(settings, brief, spec, media_root=None, *, open_login_if_needed=
         if authorization["status"] in ("login_window_opened", "session_busy"):
             stock_calls = []
         authorization["retry_tool"] = "plan_video_script"
-        authorization["retry_arguments"] = {"brief": brief, "spec": spec, **({"media_root": media_dir} if media_dir else {})}
-    return {"script_path": str(path), "script_table_path": str(sheet), "scenes": scenes, "stock_calls": stock_calls, "summary_review": summary,
+        authorization["retry_arguments"] = {"brief": brief, "spec": spec,
+                                           **({"media_root": str(Path(media_root).expanduser().resolve())} if media_root else {})}
+    return {**paths, "scenes": scenes, "stock_calls": stock_calls, "summary_review": summary, "speaker_beauty": beauty,
             "dialogue_cut_review": dialogue_review,
             "untimed_lines": untimed,
             "composition_review": composition_review,
@@ -755,10 +816,7 @@ def plan_script(settings, brief, spec, media_root=None, *, open_login_if_needed=
             "portrait_review": portrait_review,
             **({"repeated_take_review": repeats} if repeats else {}),
             "caption_sync_review": sync_review,
-            "caption_sync_calls": [{"tool": "analyze_video_source", "arguments": {
-                "source": source, "detail": "transcript", "transcription": "local", "prefer_subtitles": False,
-                **({"asr_context": spec["asr_context"]} if spec.get("asr_context") else {}),
-            }} for source in missing_sources],
+            "caption_sync_calls": sync_calls,
             **({"authorization": authorization} if authorization is not None else {}),
             **({"library_review": library} if library is not None else {}),
             "motion_suggestion": auxiliary["motion_suggestion"], "auxiliary_review": auxiliary,
@@ -799,18 +857,27 @@ def execute_script(settings, path, selections, media_root, dry_run, openfilm_pro
         scenes = list(_scenes(spec, transcripts, composition_review=composition_review))
     except EndingError as exc:
         return {**exc.response(), "script_path": str(file), "draft_path": None}
+    if repeats := review_repeated_takes(spec["beats"], spec.get("fps", 30)):
+        return repeated_take_issue(repeats)
+    publication_requested = export_mp4 or "publication" in spec
+    check_caption_timing = not dry_run and (publication_requested or spec.get("require_timed_lines"))
+    check_rough_cut = saved.get("rough_cut_pending") or (not dry_run and _auxiliary_sources(spec) == "allowed")
+    if check_rough_cut or check_caption_timing:
+        dialogue = review_dialogue_cuts(spec["beats"], transcripts, spec.get("fps", 30), spec)
+        sync_rows = [{**{key: s[key] for key in ("scene", "source", "source_start", "source_end")}, **s["caption_sync"]}
+                     for s in scenes if s.get("caption_sync")]
+        if issue := dialogue_preflight(dialogue, sync_rows, _untimed_lines(spec, scenes) if check_caption_timing else [],
+                                       final=publication_requested, check_joins=check_rough_cut):
+            return issue
+    if saved.get("rough_cut_pending"):
+        return {"success": False, "status": "replan_required", "draft_path": None, "next_tool": "plan_video_script",
+                "next_action": "原脚本在粗剪阶段暂停。请按改好的原片区间重新规划美颜、配乐和素材。"}
     if composition_review["violations"]:
         return {"success": False, "status": "layout_spacing_required", "draft_path": None,
                 "next_action": "将相关实景作为 broll 覆盖已有口播并保留字幕，或调整分屏顺序，然后重新规划。",
                 "composition_review": composition_review,
                 "dialogue_cut_review": review_dialogue_cuts(spec["beats"], transcripts, spec.get("fps", 30), spec),
                 "untimed_lines": _untimed_lines(spec, scenes), "next_tool": "plan_video_script"}
-    if not dry_run and (export_mp4 or "publication" in spec or spec.get("require_timed_lines")):
-        dialogue = review_dialogue_cuts(spec["beats"], transcripts, spec.get("fps", 30), spec)
-        sync_rows = [{**{key: s[key] for key in ("scene", "source", "source_start", "source_end")}, **s["caption_sync"]}
-                     for s in scenes if s.get("caption_sync")]
-        if issue := dialogue_preflight(dialogue, sync_rows, _untimed_lines(spec, scenes), final=export_mp4 or "publication" in spec):
-            return issue
     library = saved.get("library_review")
     if _auxiliary_sources(spec) == "allowed" and library and library["status"] == "authorization_required":
         return {"success": False, "status": "authorization_required", "draft_path": None,

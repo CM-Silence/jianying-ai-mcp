@@ -231,7 +231,7 @@ class ScriptWorkflowTests(unittest.TestCase):
             plan = plan_script(self.settings, "制作口播", spec, check_library=True, open_login_if_needed=True)
         self.assertEqual(set(plan["library_review"]["assets"]), {"video", "sticker", "gif", "sound", "music"})
         self.assertEqual([(call.kwargs.get("asset_type", "video"), call.kwargs["query"]) for call in search.call_args_list], [
-            ("video", ""), ("sticker", ""), ("gif", "动态箭头"), ("sound", "提示音"), ("music", "轻快钢琴"),
+            ("music", "轻快钢琴"), ("video", ""), ("sticker", ""), ("gif", "动态箭头"), ("sound", "提示音"),
         ])
         outcome = execute_script(self.settings, plan["script_path"], {}, None, False)
         self.assertEqual(outcome["status"], "library_selection_required")
@@ -243,7 +243,8 @@ class ScriptWorkflowTests(unittest.TestCase):
             plan = plan_script(self.settings, "首次授权", spec, check_library=True, open_login_if_needed=True)
         login.assert_called_once_with()
         search.assert_called_once()
-        self.assertEqual(plan["library_review"]["assets"]["music"]["status"], "waiting_for_authorization")
+        self.assertEqual(plan["library_review"]["assets"]["music"]["status"], "authorization_required")
+        self.assertEqual(plan["library_review"]["assets"]["video"]["status"], "waiting_for_authorization")
         self.assertEqual(execute_script(self.settings, plan["script_path"], {}, None, False)["status"], "authorization_required")
 
     def test_only_authored_stock_scenes_search_and_reasons_alone_keep_the_camera(self):
@@ -277,7 +278,7 @@ class ScriptWorkflowTests(unittest.TestCase):
 
     def test_missing_local_match_searches_the_web_and_groups_fallback_previews(self):
         scene = {**self.beat, "stock": {"query": "仓库扫码", "layout": {"kind": "full"}}}
-        spec = {"name": "主动查询", "beats": [scene, scene]}
+        spec = {"name": "主动查询", "beats": [scene, {**scene, "source": str(ROOT / "test_assets/compat_test_video_alt.mp4")}]}
         with patch("jianying_ai_mcp.video_script.search_web_stock", side_effect=[
             {"status": "stock_search_error"},
             {"status": "listed", "candidates": [{"candidate_id": "favorite", "display_seconds": 8}]},
@@ -771,6 +772,52 @@ class ScriptWorkflowTests(unittest.TestCase):
         complete = plan_script(self.settings, "完整问答", {**spec, "beats": [{**beat, "start": 0, "end": 5}]})
         self.assertEqual(complete["dialogue_cut_review"]["cuts"], [])
 
+    def test_rough_cut_reads_source_cues_and_defers_appearance_music_and_stock(self):
+        srt = self.root / "rough.srt"
+        srt.write_text("1\n00:00:00,100 --> 00:00:00,900\n我重新录一遍。\n\n"
+                       "2\n00:00:01,100 --> 00:00:01,350\n嗯。\n\n"
+                       "3\n00:00:03,000 --> 00:00:04,600\n先核对预算。\n", encoding="utf-8")
+        beat = {**self.beat, "end": 5, "caption": {"transcript_srt_path": str(srt)},
+                "stock": {"query": "对照预算表"}}
+        spec = {"name": "先听口播", "require_summary": True, "beats": [beat], "beauty": .3}
+        with patch("jianying_ai_mcp.video_script.speaker_beauty") as beauty, patch(
+            "jianying_ai_mcp.video_script.audio_library_plan") as music, patch(
+            "jianying_ai_mcp.video_script.search_web_stock") as search:
+            plan = plan_script(self.settings, "整理试说", spec, rough_cut_only=True, check_library=True)
+            beauty.assert_not_called()
+            music.assert_not_called()
+            search.assert_not_called()
+        review = plan["dialogue_cut_review"]
+        self.assertEqual([(r["kind"], r["start_ms"], r["end_ms"]) for r in review["cleanup_candidates"]],
+                         [("retake_marker", 100, 900), ("filler", 1100, 1350), ("pause", 1350, 3000)])
+        self.assertEqual(len(review["boundaries"][0]["source_cues"]), 3)
+        self.assertEqual(plan["missing_source_timing"], [])
+        kept = plan_script(self.settings, "保留完整结论", {**spec, "beats": [{**beat, "start": 2.8}]}, rough_cut_only=True)
+        self.assertEqual(kept["dialogue_cut_review"]["cleanup_candidates"], [])
+
+    def test_retake_between_two_reads_blocks_packaging_and_preserves_word_timed_pauses(self):
+        report = self.settings.work_root / "video_analyses/source/analysis.json"
+        report.parent.mkdir(parents=True)
+        cues = [
+            {"start_ms": 0, "end_ms": 3300, "text": "先确认预算。",
+             "words": [{"text": "先确认", "start_ms": 0, "end_ms": 800}, {"text": "预算。", "start_ms": 2400, "end_ms": 3300}]},
+            {"start_ms": 3400, "end_ms": 3900, "text": "再来一遍。"},
+            {"start_ms": 4200, "end_ms": 5600, "text": "先确认预算。"}]
+        report.write_text(json.dumps({"local_video_path": self.camera, "transcript": cues}), encoding="utf-8")
+        spec = {"name": "保留一次结论", "beats": [{**self.beat, "stock": {"query": "预算表"}}]}
+        with patch("jianying_ai_mcp.video_script.search_web_stock") as search:
+            result = plan_script(self.settings, "去掉重录", spec, check_library=True)
+            self.assertEqual(result["status"], "dialogue_cleanup_required")
+            self.assertEqual(execute_script(self.settings, result["script_path"], {}, None, False)["status"],
+                             "dialogue_cleanup_required")
+            search.assert_not_called()
+        pause, marker = result["dialogue_cut_review"]["cleanup_candidates"]
+        self.assertEqual((pause["start_ms"], pause["end_ms"]), (800, 2400))
+        self.assertEqual(marker["repeated_line"], "先确认预算。")
+        kept = {**self.beat, "start": 4.0, "end": 5.9}
+        final = plan_script(self.settings, "只留一遍", {**spec, "beats": [kept]}, rough_cut_only=True)
+        self.assertEqual(final["dialogue_cut_review"]["cleanup_candidates"], [])
+
     def test_complete_sentences_need_breath_at_a_new_topic_before_export(self):
         left = self.root / "left.srt"
         right = self.root / "right.srt"
@@ -789,6 +836,15 @@ class ScriptWorkflowTests(unittest.TestCase):
         self.assertIn("需补原声气口", Path(plan["script_table_path"]).read_text(encoding="utf-8"))
         self.assertGreater(join["check_previous_until_ms"], 2000)
         self.assertLess(join["check_next_from_ms"], 1000)
+        staged = {**spec, "auxiliary_sources": "allowed", "publication": {"title": "选稿"},
+                  "beats": [before, {**after, "stock": {"query": "审稿"}}]}
+        with patch("jianying_ai_mcp.video_script.speaker_beauty") as beauty, patch(
+            "jianying_ai_mcp.video_script.search_web_stock") as search:
+            stalled = plan_script(self.settings, "先保留问答气口", staged, check_library=True)
+            self.assertEqual(stalled["status"], "dialogue_pause_required")
+            self.assertEqual(stalled["stage"], "rough_cut")
+            beauty.assert_not_called()
+            search.assert_not_called()
         with patch("jianying_ai_mcp.video_script.publish_episode") as publish:
             result = execute_script(self.settings, plan["script_path"], {}, None, False, export_mp4=True)
             self.assertEqual(result["status"], "dialogue_pause_required")
@@ -958,6 +1014,7 @@ class ScriptWorkflowTests(unittest.TestCase):
 
     def test_one_minute_camera_script_requires_a_stock_split_before_publishing(self):
         beat = {**self.beat, "text": "保留现在的讲述。"}
+        beat = {**beat, "repeat_reason": "以短测试素材反复取镜，覆盖一分钟场景分屏"}
         spec = {"name": "一分钟场景", "beats": [beat] * 10}
         self.assertEqual(review_stock_split(self.settings, spec)["status"], "optional")
         spec["require_scene_split"] = True

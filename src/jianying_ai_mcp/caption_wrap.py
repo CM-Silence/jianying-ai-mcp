@@ -9,6 +9,7 @@ from .caption_text import _readable_breaks, caption_entities, caption_word_times
 # A sentence-timed SRT can still have a grammatical boundary without a word clock.
 # Keep interrogatives together and prefer the beginning of their verb phrase.
 _PHRASE_START = re.compile(r"(?:需要|要)?解决|是什么|是哪一|有哪些|有多少|为什么|怎么样|如何|但是|而且|因此|所以|然后|接下来")
+_STATIC_BREAK = re.compile(r"(?<=就是)|(?<=关键是)|(?<=原因是)|已经|也想|也需要|也要|才适合|可以考虑|能不能")
 
 
 def line_metrics(text, em, limit, serif=False, spacing=0):
@@ -49,6 +50,9 @@ def fit_caption_rows(rows, *, width, height, size, serif, windows=(), multi=True
         times = row.get("_wrap_onsets") or row.get("wrap_onsets", {})
         pauses = {m.end() for m in re.finditer(r"[\s，。！？、；：,;!?]+", text)}
         phrases = {m.start() for m in _PHRASE_START.finditer(text)}
+        if not multi and not (pauses or times or phrases):
+            # A line break on a static page introduces no new speech time.
+            phrases.update(m.start() for m in _STATIC_BREAK.finditer(text))
         candidates = _readable_breaks(text, pauses | set(times) | phrases)
         protected = [m.span() for term in terms if term for m in re.finditer(re.escape(term), text)]
         choices = []

@@ -20,6 +20,11 @@ def beauty_strength(value):
     return float(value)
 
 
+def speaker_beauty(spec):
+    return {number: beauty_strength(beat.get("beauty", spec.get("beauty", True)))
+            for number, beat in enumerate(spec["beats"], 1) if beat.get("kind", "talk") == "talk"}
+
+
 def attach_beauty(settings, content_path, requests):
     locations = [r.parent.parent / "Cache" for r in (settings.draft_root, default_draft_root())
                  if r.parent.name.lower() == "projects"]

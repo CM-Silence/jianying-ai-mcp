@@ -53,9 +53,23 @@ def video_range_frames(clip, fractions):
     capture = cv2.VideoCapture(str(clip["source"]))
     try:
         capture.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
+        # editing_clip creates CFR proxies. Re-seeking to the previous keyframe for
+        # every sample repeatedly decodes the same GOP. Keep original/VFR media on
+        # timestamp seeks, and only advance sequentially between nearby CFR samples.
+        rate = clip.get("_caption_proxy_fps")
+        if type(rate) is not int or rate <= 0 or capture.get(cv2.CAP_PROP_FPS) != rate:
+            rate = None
+        cursor = None
         for pos in fractions:
-            capture.set(cv2.CAP_PROP_POS_MSEC, (clip["source_start"] + pos * clip["source_duration"]) / 1000)
+            ms = (clip["source_start"] + pos * clip["source_duration"]) / 1000
+            target = int(ms * rate / 1000 + .5) if rate else None
+            if (cursor is None or not 0 <= target - cursor < 2 * rate
+                    or not all(capture.grab() for _ in range(target - cursor))):
+                capture.set(cv2.CAP_PROP_POS_MSEC, ms)
             ok, frame = capture.read()
+            cursor = None
+            if ok and rate and capture.get(cv2.CAP_PROP_POS_FRAMES) == target + 1:
+                cursor = target + 1
             if ok:
                 yield pos, frame
     finally:

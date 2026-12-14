@@ -752,7 +752,7 @@ def compile_video_timeline(
         material = materials.open(shot, label)
         segment = _segment(clock, shot, material, current, end, label, default_volume=1)
         segment.update({key: shot[key] for key in ("transition", "clip", "keyframes", "animations", "filter", "effects",
-                                                 "_caption_talk", "_story_push") if key in shot})
+                                                 "_caption_talk", "_caption_proxy_fps", "_story_push") if key in shot})
         if "layout" in shot:
             layout = read_interview_layout(shot["layout"], width, height, label)
             if layout is not None:
@@ -895,6 +895,9 @@ def compile_video_timeline(
         for i, shot in enumerate(shots):
             if shot.get("beauty"):
                 portraits.get(i, visual_data[i][0])["beauty"] = shot["beauty"]
+        music, music_info = [], None
+        if bgm is not None:
+            music, music_info = _background_music(settings, folder, bgm, duration, speech, materials)
         inserts = broll_tracks(settings, folder, placements, [(clip, mat.is_photo) for clip, mat in visual_data],
                                width=width, height=height, fps=fps, portrait_shots=portraits.keys())
         background_segments, top_segments, stock_preprocessing = [], [], []
@@ -1007,6 +1010,7 @@ def compile_video_timeline(
             tracks.extend(_lanes("text", "字幕", caption_items))
         for clip, _ in visual_data:
             clip.pop("_caption_talk", None)
+            clip.pop("_caption_proxy_fps", None)
         tracks.extend(_lanes("audio", "旁白", voice))
         tracks.extend(_lanes("audio", "音效", sounds))
         manifest = {"draft": {"name": name, "width": width, "height": height, "fps": fps}, "tracks": tracks}
@@ -1031,10 +1035,7 @@ def compile_video_timeline(
                                 for index, cue in enumerate(sorted(cues), start=1) if cue in highlights],
                     highlight_color=list(highlight_color),
                 )
-        music_info = None
-        music = []
         if bgm is not None:
-            music, music_info = _background_music(settings, folder, bgm, duration, speech, materials)
             tracks.append({"type": "audio", "name": "配乐", "segments": music})
         audio_path = None
         if mixdown or openfilm_project:

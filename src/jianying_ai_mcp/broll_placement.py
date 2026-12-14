@@ -14,7 +14,7 @@ from .editing_modules.captions.highlights import COLOR as HIGHLIGHT_COLOR
 from .episode_broll import stock_track_name
 from .picture_pacing import review_repeated_takes
 from .production_styles import SELLER_HIGHLIGHT
-from .storyboard import compile_episode, dialogue_preflight
+from .storyboard import compile_episode, dialogue_preflight, repeated_take_issue
 
 
 def place_broll_shots(settings: Settings, spec: dict, placements: list[dict], *, dry_run: bool = True,
@@ -43,9 +43,7 @@ def publish_episode(settings: Settings, episode: dict, *, dry_run: bool, openfil
                     update_existing: bool = False) -> dict:
     repeats = review_repeated_takes(episode.get("beats") or [], episode.get("fps", 30))
     if repeats:
-        return {"success": False, "status": "repeated_take_review_required", "draft_path": None,
-                "repeated_take_review": repeats,
-                "next_action": "重选重复镜头的原片区间，复核后重新规划。有意重放时在该镜填写 repeat_reason。"}
+        return repeated_take_issue(repeats)
     compiled = compile_episode(settings, episode, include_manifest=True, openfilm_project=openfilm_project)
     if not dry_run and (episode.get("require_timed_lines") or "publication" in episode):
         if issue := dialogue_preflight(compiled["dialogue_cut_review"], compiled["caption_sync_review"],

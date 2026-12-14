@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import unicodedata
 from bisect import bisect_left
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -32,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from .audio_production import create_music_bed
-from .asset_batch import load_batch_catalog
+from .asset_batch import is_retake_marker, load_batch_catalog
 from .caption_faces import _text_box
 from .portrait_focus import portrait_options
 from .caption_placement import (CAPTION_PRESENTATIONS, MOTION_CAPTION_PRESENTATIONS, _caption_widths,
@@ -51,7 +53,7 @@ from .media_info import parse_media_info
 from .media_prepare import editing_clip, extract_audio_range, loop_scene_video, needs_upright_copy
 from .motion_library import RECIPES, motion_item_starts, render_motion, scene_html
 from .picture_pacing import review_repeated_takes
-from .portrait_beauty import beauty_strength
+from .portrait_beauty import speaker_beauty
 from .point_overlay import (POINT_CAPTION_TOP, PointOverlaySpaceError, has_point_overlay, read_point_overlay,
                             render_point_overlay, vary_point_overlays)
 from .production import CaptionTheme, compile_video_timeline
@@ -367,9 +369,7 @@ def _review_dialogue_joins(beats, boundaries, fps):
         number = right["scene"]
         if left["scene"] + 1 != number or not left["last_cue"] or not right["first_cue"]:
             continue
-        before, after = beats[number - 2:number]
-        if any((b.get("voice") or b).get("volume") == 0 for b in (before, after)):
-            continue
+        after = beats[number - 1]
         hold = left.get("hold_after_voice_ms", 0)
         tail = max(0, left["source_end_ms"] - left["last_spoken_ms"]) + hold
         lead = max(0, right["first_spoken_ms"] - right["source_start_ms"])
@@ -413,16 +413,52 @@ def _review_dialogue_joins(beats, boundaries, fps):
     return joins
 
 
-def _speech_edge(cue, key):
+def _speech_spans(cue):
     words = cue.get("words") or cue.get("_source_tokens") or []
     if words and _normalise("".join(w["text"] for w in words)) == _normalise(cue["text"]):
-        return words[0 if key == "start_ms" else -1][key]
-    return cue[key]
+        return words
+    return [cue]
 
 
-def review_dialogue_cuts(beats, transcripts, fps, spec=None):
+def _speech_edge(cue, key):
+    return _speech_spans(cue)[0 if key == "start_ms" else -1][key]
+
+
+def _cleanup_candidates(cues, start, end, repeat_reason):
+    """Source-time audition ranges. Subtitle gaps and filler words can be intentional."""
+    if not cues:
+        return
+    cursor = start
+    for index, cue in enumerate(cues):
+        spans = _speech_spans(cue)
+        first = max(start, spans[0]["start_ms"])
+        last = min(end, spans[-1]["end_ms"])
+        if last <= first:
+            continue
+        for span in spans:
+            a, b = max(start, span["start_ms"]), min(end, span["end_ms"])
+            if b <= a:
+                continue
+            if a - cursor >= 1500:
+                yield {"kind": "pause", "start_ms": cursor, "end_ms": a}
+            cursor = max(cursor, b)
+        text = cue["text"].strip()
+        if is_retake_marker(text):
+            marker = {"kind": "retake_marker", "start_ms": first, "end_ms": last, "text": text}
+            if not repeat_reason and 0 < index < len(cues) - 1:
+                before, after = cues[index - 1], cues[index + 1]
+                if (len(_normalise(before["text"])) >= 4 and _similarity(before["text"], after["text"]) >= .85):
+                    marker["repeated_line"] = before["text"]
+            yield marker
+        elif re.fullmatch(r"[嗯呃额]+", _normalise(text)):
+            yield {"kind": "filler", "start_ms": first, "end_ms": last, "text": text}
+    if cursor > start and end - cursor >= 1500:
+        yield {"kind": "pause", "start_ms": cursor, "end_ms": end}
+
+
+def review_dialogue_cuts(beats, transcripts, fps, spec=None, *, include_source_cues=False):
     """Compare each audible edge with the source cues on both sides of the cut."""
-    cuts, take_changes, boundaries = [], [], []
+    cuts, take_changes, boundaries, cleanup = [], [], [], []
     voices = []
     for beat in beats:
         voice = beat.get("voice") or (beat if beat.get("kind", "talk") == "talk" else {})
@@ -435,7 +471,7 @@ def review_dialogue_cuts(beats, transcripts, fps, spec=None):
     for i, (beat, voice) in enumerate(zip(beats, voices)):
         previous_chapter, chapter = chapter, beat.get("chapter") or chapter
         source = voice.get("source")
-        if not source or voice.get("end") is None:
+        if not source or voice.get("end") is None or voice.get("volume", 1) == 0:
             previous_cues = []
             continue
         subtitle = (beat.get("caption") or {}).get("transcript_srt_path")
@@ -448,6 +484,8 @@ def review_dialogue_cuts(beats, transcripts, fps, spec=None):
                     *(c for c in full if c["start_ms"] >= cues[-1]["end_ms"])]
         start, end = round(1000 * voice.get("start", 0)), round(1000 * voice["end"])
         inside = [c for c in cues if c["start_ms"] < end - tolerance and c["end_ms"] > start + tolerance]
+        cleanup.extend({"scene": i + 1, "source": source, **item}
+                       for item in _cleanup_candidates(inside, start, end, beat.get("repeat_reason")))
         script = _normalise(str(voice.get("text") or ""))
         kept = _normalise("".join(c["text"] for c in inside))
         boundaries.append({"scene": i + 1, "source": source, "source_start_ms": start, "source_end_ms": end,
@@ -458,6 +496,8 @@ def review_dialogue_cuts(beats, transcripts, fps, spec=None):
                            "last_spoken_ms": _speech_edge(inside[-1], "end_ms") if inside else None,
                            "first_cue": {k: inside[0][k] for k in ("text", "start_ms", "end_ms")} if inside else None,
                            "last_cue": {k: inside[-1][k] for k in ("text", "start_ms", "end_ms")} if inside else None})
+        if include_source_cues:
+            boundaries[-1]["source_cues"] = [{k: cue[k] for k in ("start_ms", "end_ms", "text")} for cue in inside]
         if beat.get("kind") == "graphic" and beat.get("voice"):
             frames, _ = graphic_timing(beat, i, spec or {}, fps)
             boundaries[-1]["hold_after_voice_ms"] = max(0, round(frames * 1000 / fps) - (end - start))
@@ -465,7 +505,7 @@ def review_dialogue_cuts(beats, transcripts, fps, spec=None):
             head = edge == "start"
             other = voices[neighbor] if 0 <= neighbor < len(voices) else {}
             other_edge = other.get("end") if head else other.get("start", 0)
-            if (other.get("source") and Path(other["source"]).resolve() == Path(source).resolve()
+            if (other.get("source") and other.get("volume", 1) != 0 and Path(other["source"]).resolve() == Path(source).resolve()
                     and other_edge is not None and abs(other_edge * 1000 - at) <= tolerance):
                 continue  # A picture change within continuous source audio.
             crossing = next((c for c in inside if c["start_ms"] + tolerance < at < c["end_ms"] - tolerance), None)
@@ -511,11 +551,12 @@ def review_dialogue_cuts(beats, transcripts, fps, spec=None):
         previous_cues = cues
     joins = _review_dialogue_joins(beats, boundaries, fps)
     return {"cuts": cuts, "take_changes": take_changes, "boundaries": boundaries, "joins": joins,
+            "cleanup_candidates": cleanup,
             "needs_pause": any(j["status"] == "needs_pause" for j in joins),
             "needs_recut": bool(cuts)}
 
 
-def dialogue_preflight(dialogue, sync_rows, untimed_lines, *, final):
+def dialogue_preflight(dialogue, sync_rows, untimed_lines, *, final, check_joins=False):
     """Return the same actionable review from a planned script or its fitted timeline."""
     differences, missing = [], []
     for row in sync_rows:
@@ -527,19 +568,27 @@ def dialogue_preflight(dialogue, sync_rows, untimed_lines, *, final):
             missing.append(location)
     if dialogue.get("needs_recut"):
         status, action = "dialogue_cut_required", "按相邻的源字幕补齐问句和结论，核对同一观点的录次后重新规划。"
+    elif any(c.get("repeated_line") for c in dialogue.get("cleanup_candidates", [])):
+        status, action = "dialogue_cleanup_required", "复听 cleanup_candidates 中重录口令前后的两次试说，保留完整录次，更新原片区间再规划。"
     elif final and missing:
         status, action = "caption_source_timing_required", "补这些原片的本地转写，或绑定带源时码的 SRT 后重新规划。"
     elif final and differences:
         status, action = "dialogue_text_review_required", "对照原片与逐字稿，先恢复漏掉的原声，再校对字幕。镜头概述写在 intent。"
+    elif (final or check_joins) and dialogue.get("needs_pause"):
+        status, action = "dialogue_pause_required", "复听 joins 标出的两句，优先留原片句尾，再保留下句开口前的呼吸。按新源时码移动配画和音效，再重新规划。"
     elif untimed_lines:
         status, action = "caption_line_timing_required", "按原声为每行补独立入点，再核对实际构图下的字幕。"
-    elif final and dialogue.get("needs_pause"):
-        status, action = "dialogue_pause_required", "复听 joins 标出的两句，优先留原片句尾，再保留下句开口前的呼吸。按新源时码移动配画和音效，再重新规划。"
     else:
         return None
     return {"success": False, "status": status, "draft_path": None, "next_tool": "plan_video_script", "next_action": action,
             "dialogue_cut_review": dialogue, "script_differences": differences, "missing_source_timing": missing,
             "untimed_lines": untimed_lines}
+
+
+def repeated_take_issue(repeats):
+    return {"success": False, "status": "repeated_take_review_required", "draft_path": None,
+            "repeated_take_review": repeats, "next_tool": "plan_video_script",
+            "next_action": "重选重复镜头的原片区间，复听完整原话。有意重放时在该镜填写 repeat_reason。"}
 
 
 def _frame_cues(
@@ -1440,11 +1489,12 @@ def _transitions(
                 }
 
 
-def _is_rotated(settings: Settings, path: Path) -> bool:
+def _rotated_source(settings: Settings, path: Path) -> dict | None:
     """Quarter-turn display rotation; without FFmpeg tools nothing can be baked anyway."""
     if settings.ffprobe_exe is None or settings.ffmpeg_exe is None:
-        return False
-    return needs_upright_copy(parse_media_info(settings, str(path))["media_info"])
+        return None
+    info = parse_media_info(settings, str(path))["media_info"]
+    return info if needs_upright_copy(info) else None
 
 
 def _circle_overlay(settings: Settings, raw: Any, frames: int, fps: int, width: int, height: int) -> dict:
@@ -1496,12 +1546,13 @@ def _footage_beat(
         shot["_skip_split_return"] = True
     if not image:
         source_start = start
-        if upright and not split and _is_rotated(settings, path):
+        if upright and not split and (info := _rotated_source(settings, path)):
             # Draft libraries register rotated phone/camera clips by coded size, so the
             # editor would fit them sideways. Hand it an upright copy of just this range.
-            clip = editing_clip(settings, path, start, end, width=width, height=height, fps=fps)
+            clip = editing_clip(settings, path, start, end, width=width, height=height, fps=fps, source_info=info)
             shot["source"] = clip["path"]
             shot["_original_take"] = (str(path), round(start * fps))
+            shot["_caption_proxy_fps"] = fps
             source_start = clip["offset"]
         shot.update(source_start_frame=round(source_start * fps), source_frames=frames)
     volume = raw.get("volume", None if kind == "talk" else 0)
@@ -1554,6 +1605,30 @@ def _footage_beat(
         point_rects=point_rects, point_design=point_design,
     )
 
+
+
+def _batch_takes(settings: Settings, beats: list, **options) -> dict[int, Beat]:
+    """Prepare plain on-camera footage only. Timeline, sound and layout stay sequential."""
+    if (os.cpu_count() or 1) < 8:
+        return {}
+    groups = {}
+    for i, raw in enumerate(beats):
+        if (not isinstance(raw, dict) or raw.get("kind", "talk") != "talk"
+                or any(k in raw for k in ("layout", "point_overlay", "circle_mask"))):
+            return {}
+        path = _local_file(raw.get("source"), f"beats[{i}].source")
+        start, end = _source_range(raw, f"beats[{i}]", image=False)
+        groups.setdefault(path, []).append((i, end - start))
+    if len(groups) < 2:
+        return {}
+
+    def prepare(group):
+        # Same-source ranges may share the same proxy cache key. Keep them on one worker.
+        return {i: _footage_beat(settings, beats[i], i, "talk", upright=True, **options) for i, _ in group}
+
+    ordered = sorted(groups.values(), key=lambda group: -sum(seconds for _, seconds in group))
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="jy-proxy") as pool:
+        return {i: beat for group in pool.map(prepare, ordered) for i, beat in group.items()}
 
 
 def _voice_range(
@@ -1841,12 +1916,13 @@ def compile_episode(
     if type(max_chars) is not int or not 6 <= max_chars <= 40:
         raise ProductionError("caption_max_chars 需为 6–40 的整数")
     source_proxy = spec.get("source_proxy", "auto")
-    if source_proxy not in ("auto", "off"):
-        raise ProductionError("source_proxy 需为 auto 或 off")
+    if source_proxy not in ("auto", "off", "batch"):
+        raise ProductionError("source_proxy 需为 auto、batch 或 off")
     check_structure(raw_beats)
     transitions_policy = spec.get("transitions", "none" if reference else "auto")
     if transitions_policy not in TRANSITION_POLICIES:
         raise ProductionError(f"transitions 支持 {'、'.join(TRANSITION_POLICIES)}")
+    beauty = speaker_beauty(spec)
     library_audio = audio_library_plan(settings, spec)
 
     beats: list[Beat] = []
@@ -1863,6 +1939,8 @@ def compile_episode(
     transcripts = caption_transcripts(settings, spec.get("asr_context", ""))
     small_captions: set[float] = set()
     total_frames = 0
+    prepared = (_batch_takes(settings, raw_beats, fps=fps, width=width, height=height, style_preset=style_preset)
+                if source_proxy == "batch" else {})
     for index, raw in enumerate(raw_beats):
         if not isinstance(raw, dict):
             raise ProductionError(f"beats[{index}] 必须是对象")
@@ -1882,12 +1960,12 @@ def compile_episode(
             beat = Beat(kind="graphic", frames=frames, seconds=frames / fps, shot={"frames": frames, "volume": 0, "_graphic": True},
                         label=RECIPES[recipe].label, recipe=recipe)
         else:
-            beat = _footage_beat(
+            beat = prepared.get(index) or _footage_beat(
                 settings, raw, index, kind, fps=fps, width=width, height=height,
-                style_preset=style_preset, upright=source_proxy == "auto",
+                style_preset=style_preset, upright=source_proxy != "off",
             )
             if kind == "talk":
-                beat.shot["beauty"] = beauty_strength(raw.get("beauty", spec.get("beauty", True)))
+                beat.shot["beauty"] = beauty[index + 1]
         beat = replace(beat, at=total_frames / fps, seconds=beat.frames / fps)
         if beat.point_rects and any(isinstance(row, dict) and isinstance(row.get("at"), (int, float))
                                    and isinstance(row.get("duration"), (int, float))
@@ -2003,6 +2081,7 @@ def compile_episode(
                 "region": caption_region,
                 "point_caption_band": bool(beat.point_rects),
                 "keep_dialogue_lower": ((raw.get("caption") or {}).get("zone", spec.get("caption_zone")) not in ("top", "upper")
+                                        and not any(box[3] > .60 for box in options["avoid"])
                                         and ((raw.get("caption") or {}).get("y") or 0) <= 0
                                         and beat.layout.get("kind", "full") == "full"),
                 "timing": (CAPTION_CLOCK_LABELS[sync["method"]] if sync else

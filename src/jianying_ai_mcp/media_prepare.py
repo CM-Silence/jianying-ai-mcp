@@ -157,6 +157,7 @@ def needs_upright_copy(info: dict[str, Any]) -> bool:
 def editing_clip(
     settings: Settings, source: Path, start: float, end: float, *,
     width: int, height: int, fps: int, handle: float = 1.0, source_sha256: str | None = None,
+    source_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Cut ``start``–``end`` (plus handles) into an upright, canvas-sized copy.
 
@@ -166,7 +167,7 @@ def editing_clip(
     """
     if end <= start:
         raise ValueError("editing_clip 需要 end 大于 start")
-    info = parse_media_info(settings, str(source))["media_info"]
+    info = source_info if source_info is not None else parse_media_info(settings, str(source))["media_info"]
     duration = info.get("duration") or end
     first = max(0.0, start - handle)
     last = min(float(duration), end + handle)

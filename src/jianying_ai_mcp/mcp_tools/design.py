@@ -13,12 +13,23 @@ from ..picture_pacing import review_repeated_takes
 from ..production_styles import StylePreset
 from ..sound_design import list_sfx as list_sounds
 from ..storyboard import compile_episode as compile_spec
-from ..storyboard import EndingError, check_script_graphics, dialogue_preflight, episode_input as _episode_input, prepare_ending
+from ..storyboard import (EndingError, caption_transcripts, check_script_graphics, dialogue_preflight,
+                          episode_input as _episode_input, prepare_ending, repeated_take_issue, review_dialogue_cuts)
 from ..storyboard import select_take as pick_take
 from ..storyboard import transcript_pool as load_pool
 from ..video_script import plan_script, review_compiled_materials, review_stock_split
 from ..workflow import making_guide
 from .common import run_tool
+
+
+def _rough_cut_issue(settings, spec):
+    beats, fps = spec.get("beats") or [], spec.get("fps", 30)
+    if repeats := review_repeated_takes(beats, fps):
+        return repeated_take_issue(repeats)
+    if any(b.get("kind", "talk") == "talk" or b.get("voice") for b in beats):
+        dialogue = review_dialogue_cuts(beats, caption_transcripts(settings, spec.get("asr_context", "")), fps, spec)
+        return dialogue_preflight(dialogue, [], [], final=True)
+    return None
 
 
 async def list_motion_recipes(ctx: Context) -> dict[str, Any]:
@@ -111,10 +122,8 @@ async def place_broll_shots(
         except EndingError as exc:
             return exc.response()
         check_script_graphics(value.get("beats") or [])
-        repeats = review_repeated_takes(value.get("beats") or [], value.get("fps", 30))
-        if repeats:
-            return {"success": False, "status": "repeated_take_review_required", "repeated_take_review": repeats,
-                    "next_tool": "plan_video_script", "next_action": "重选重复的原片区间后重新规划。"}
+        if issue := _rough_cut_issue(settings, value):
+            return issue
         return place_selected(settings, value, placements, dry_run=dry_run)
     return await run_tool(ctx, ["核对选段与分镜", "编排静音补充画面", "返回草稿校验结果"], place, threaded=True)
 
@@ -183,6 +192,8 @@ async def compile_episode(
         except EndingError as exc:
             return exc.response()
         check_script_graphics(value.get("beats") or [])
+        if issue := _rough_cut_issue(settings, value):
+            return issue
         split = review_stock_split(settings, value)
         if split["status"] == "required" or any(isinstance(beat, dict) and (beat.get("stock") or beat.get("accents"))
                                                 for beat in value.get("beats") or []):

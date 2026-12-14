@@ -82,15 +82,19 @@ _OPENING_ANGLES = (
 )
 
 
+def is_retake_marker(text: str) -> bool:
+    return bool(_RETAKE.fullmatch(text.strip(" ，,。.!！?？\r\n\t")))
+
+
 def _opening_evidence(source, cues, openings, retakes):
     lines = [cue["text"].strip(" ，,。.!！?？") for cue in cues]
     for index, (cue, line) in enumerate(zip(cues, lines)):
-        if _RETAKE.fullmatch(line):
+        if is_retake_marker(line):
             retakes.append(_compact_evidence(source, cue, 80))
             continue
         if cue.get("quality") == "review" or not 6 <= len(line) <= 48:
             continue
-        if index + 1 < len(lines) and _RETAKE.fullmatch(lines[index + 1]):
+        if index + 1 < len(lines) and is_retake_marker(lines[index + 1]):
             continue
         for angle, pattern in _OPENING_ANGLES:
             if angle not in openings and pattern.search(line):
@@ -353,9 +357,9 @@ def get_media_batch_context(
 
     terms = (query or "").casefold().split()
     matches = (
-        _compact_evidence(row, cue, 300)
+        {**_compact_evidence(row, cue, 300), "cue_number": index}
         for row in rows
-        for cue in _read_transcript(row)
+        for index, cue in enumerate(_read_transcript(row), 1)
         if (start_ms is None or cue["end_ms"] >= start_ms)
         and (end_ms is None or cue["start_ms"] <= end_ms)
         and all(term in cue["text"].casefold() for term in terms)

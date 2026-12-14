@@ -219,7 +219,10 @@ async def get_media_batch_context(
     batch_id: str, ctx: Context, query: str | None = None, source_id: str | None = None,
     start_ms: int | None = None, end_ms: int | None = None, offset: int = 0, limit: int = 20,
 ) -> dict[str, Any]:
-    """按关键词、素材编号或毫秒时间范围读取批次对白。未指定筛选条件时分页读取素材目录。"""
+    """按关键词、素材编号或毫秒时间范围读取批次对白。cue_number 是原片 SRT 序号，从 1 开始。
+
+    未指定筛选条件时分页读取素材目录。同栏目装配填 source_id 和 cue_number，查询过滤不改变编号。
+    """
     return await run_tool(ctx, ["读取批次证据"], lambda settings: batch_context(
         settings, batch_id, query=query, source_id=source_id, start_ms=start_ms, end_ms=end_ms, offset=offset, limit=limit,
     ), threaded=True)
