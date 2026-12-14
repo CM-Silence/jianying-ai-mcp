@@ -1,0 +1,28 @@
+{
+  "content_type": "decision",
+  "facts": [
+    {
+      "role": "question",
+      "source_id": "S1",
+      "first": 2,
+      "last": 3
+    },
+    {
+      "role": "claim",
+      "source_id": "S2",
+      "first": 1
+    },
+    {
+      "role": "evidence",
+      "source_id": "S3",
+      "first": 5,
+      "last": 6
+    },
+    {
+      "role": "condition",
+      "source_id": "S3",
+      "first": 8
+    }
+  ],
+  "needs_cta": false
+}

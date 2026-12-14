@@ -15,6 +15,7 @@ from PIL import Image
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.editorial_review import motion_clip_review, recipe_check
 from jianying_ai_mcp.mcp_tools.design import compile_episode as compile_episode_tool
+from jianying_ai_mcp.mcp_tools.design import place_broll_shots
 from jianying_ai_mcp.mcp_tools.workflow import plan_video_edit, plan_video_script
 from jianying_ai_mcp.motion_library import scene_html
 from jianying_ai_mcp.storyboard import compile_episode
@@ -34,6 +35,11 @@ class GuidanceRoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result["success"], result)
             self.assertEqual(Path(result["scenes"][0]["source"]), video)
             self.assertTrue(Path(result["script_table_path"]).is_file())
+            rough = await plan_video_script("先听原片", ctx=AsyncMock(), spec_path=str(path),
+                                            media_root=str(video.parent), rough_cut_only=True)
+            self.assertEqual(rough["stage"], "rough_cut")
+            self.assertEqual(rough["missing_source_timing"], [str(video)])
+            self.assertEqual(rough["stock_calls"], [])
             invalid = await plan_video_script("核对", spec, ctx=AsyncMock(), spec_path=str(path))
             self.assertFalse(invalid["success"])
 
@@ -58,6 +64,29 @@ class GuidanceRoutingTests(unittest.IsolatedAsyncioTestCase):
             limited = await compile_episode_tool(spec={**spec, "auxiliary_sources": "provided_only"}, ctx=AsyncMock())
             self.assertEqual(limited["auxiliary_review"]["status"], "provided_only")
             self.assertEqual(web.call_count, 1)
+
+    async def test_direct_tools_check_an_uncut_retake_before_stock_or_rendering(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"JIANYING_MCP_WORK_ROOT": str(root)}))
+        subtitles = root / "source.srt"
+        subtitles.write_text("1\n00:00:00,100 --> 00:00:01,400\n先确认预算。\n\n"
+                             "2\n00:00:01,600 --> 00:00:02,500\n再来一遍。\n\n"
+                             "3\n00:00:02,800 --> 00:00:04,200\n先确认预算。\n", encoding="utf-8")
+        video = Path(__file__).resolve().parents[1] / "test_assets/compat_test_video.mp4"
+        spec = {"name": "预算", "beats": [{"kind": "talk", "source": str(video), "start": 0, "end": 4.5,
+                "caption": {"transcript_srt_path": str(subtitles)}, "stock": {"query": "预算表"}}]}
+        with patch("jianying_ai_mcp.mcp_tools.design.compile_spec") as render, patch(
+            "jianying_ai_mcp.mcp_tools.design.place_selected") as place, patch(
+            "jianying_ai_mcp.mcp_tools.design.plan_script") as lookup:
+            compiled = await compile_episode_tool(spec=spec, ctx=AsyncMock())
+            placed = await place_broll_shots([{"shot_id": "budget", "at": 0, "duration": 1}], ctx=AsyncMock(), spec=spec)
+        for result in (compiled, placed):
+            self.assertFalse(result["success"], result)
+            self.assertEqual(result["status"], "dialogue_cleanup_required")
+            self.assertEqual(result["dialogue_cut_review"]["cleanup_candidates"][0]["repeated_line"], "先确认预算。")
+        render.assert_not_called()
+        place.assert_not_called()
+        lookup.assert_not_called()
 
     async def test_column_can_require_summary(self):
         spec = {"name": "最终交付", "beats": [{"kind": "talk", "start": 0, "end": 5}],

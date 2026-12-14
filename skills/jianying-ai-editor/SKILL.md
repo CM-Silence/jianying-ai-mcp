@@ -5,16 +5,24 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 # 剪映 AI 剪辑
 
+## 同栏目口播优先走装配
+
+已有栏目进料时，单期用 `assemble_series_episode`，连续多期按给定顺序用 `assemble_series_batch`。用 `get_media_batch_context` 的 `source_id`、`cue_number` 或本期校对 SRT 的编号提取完整原话。只填 `content_type`、`facts`、`needs_cta`。一项事实填 `role, source_id, first, last`，首尾均含，单条省略 last。保留主体、数量口径和限定条件，不把通用引子或后续另一个话题带进来。缺证据就省略并交复核。进料授权和人工覆盖留给栏目负责人。
+
+每期只装配一个版本，不现场设计开场、排版、动画、混音，不写 HTML、不搜库。两种开场对照只在研发期做。默认试编译，要求草稿时用 `dry_run=false`。报告 `lock_path`、草稿路径、审片时点和未决项。复刻用 `replay_series_episode`。收到复核结果保留原因和原稿，不绕过检查。编辑签收和正式导出仍按原流程。以下设计步骤只供自由剪辑或编辑接手。
+
 ## 从需求到草稿
 
 先写一句观众看完能复述的结论。制作发布版时，从全稿和 `opening_candidates` 取两种开头，比对目标观众、原话上下文和可见证据，自动选一版并把源区间放到第一拍。复听 `retake_markers` 前后两遍，剔除口令和废弃的试说，保持原意。给 `spec.publication` 填 `title,cover_text,evidence_scene`，可用 `image_path` 指定已核对的封面照片；交付时带上标题和 `publication.cover_path`。剪辑配方用于已定剪的选段。转写未完成时，把选段暂存为只有 `source/start/end` 的骨架；示例只借结构和已核对的时间码。用 `export_media_batch_transcript` 的 `source_subtitles` 按原片路径绑定各镜的 `caption.transcript_srt_path`。逐拍写明它在证明什么。
 
 试编译后逐条复听和处理 `warnings`，修正字幕或切点并重跑；有意保留的情况记录镜号和依据。遇到规则冲突，先说清保护的叙事关系，再比较各方案会让观众看到、听到什么。移动镜头后重读末三镜 `narrative_order`。正式草稿逐页核对 `summary_review.status`、主轨区间和顺序。成片目检覆盖最后 15 秒，逐页传 `review_at_s` 给 `review_export.focus_times` 并打开实际图片。用「成片区间｜预期｜实见｜结论」记录关键切点和每一页片尾；缺少成片时把成片目检列为待办。
 
-1. 定受众、画幅和目标时长。先读完本期候选或指定选段的带时码台词。复用已有转写，缺失的素材用 `analyze_media_batch` 补齐，读 `transcript_path` 全文。标出同一论点的起止、并列项和排比句，再决定哪些地方需要观众跟读、哪些需要留屏对照。按 `batch_id` 用 `select_episode_take` 限定本期选段。
-2. 新需求先用 `plan_video_script` 保存带时码的视听脚本，并展示 `script_table_path`。逐镜写原话、源入出点、画面用途、构图、字幕和声音。按 `repeated_take_review` 重选重复的原片区间。有意重放须说明依据。按用户要求的阶段继续，只有用户要求先审稿时才等脚本确认。已有锁定选段可用 `plan_video_edit`，跨目录用 `media_root`。
-3. 有 `caption_sync_calls` 时先补转写并重新规划。按 `library_review` 选材，用 `execute_video_script` 生成新草稿并回读正式轨道。先看实际布局、字幕与音轨，再决定是否交付或修改。
-4. 用户要发布版时，在同一次 `execute_video_script` 调用中设 `export_mp4=true`，回执含草稿、原生 MP4 和已配置的封面。遇到 `caption_phrasing_required` 时按原声时码修订断句。已有草稿可单独用 `export_jianying_mp4`，定剪配方用 `deliver_video_edit`。收到 `manual_export_required` 就交还草稿名、绝对路径、失败原因和剪映内手动导出提示。用 `review_export` 和 `verify_audio_dialogue` 验收已有成片。
+1. **粗剪口播，先理气口。** 通读带时码的原话，缺转写用 `analyze_media_batch`。用 `plan_video_script(rough_cut_only=true)` 看所选台词、`cleanup_candidates` 和 `repeated_take_review`。只听主讲，把重录口令、废弃录次、口误重说和对本期结论无用的铺垫剪掉。长等待听过再收短，保留问答、转折和句尾需要的呼吸。把取舍落实到 `beats[].source/start/end`，连播前后两句定剪。
+2. **美颜。** 只对保留的主讲镜头定磨皮强度。默认 0.20，全片或逐镜可调 `beauty`。看脸部纹理和相邻镜头的一致性，写轨后查 `beauty_review`。
+3. **配 BGM。** 在定剪对白下试听配乐，用 `bgm.source` 或已选音乐设置音量、对白压低和覆盖时长，检查轻声和句尾仍听得清。
+4. **加素材。** 按定剪台词排实景、B-roll、分屏、贴纸和动作音效，把字幕入点映射至新时码。用 `plan_video_script` 保存完整视听表，按 `library_review` 查漏补缺，逐镜核对 `script_table_path`。中途调整口播时，重算后续素材的入点和配乐长度。
+
+按用户指定的交付阶段继续。已有锁定选段可用 `plan_video_edit`。交付成片时调用 `execute_video_script(export_mp4=true)`，回读素材与字幕，再用 `review_export` 和 `verify_audio_dialogue` 核对实际文件。已有草稿可单独用 `export_jianying_mp4`，定剪配方用 `deliver_video_edit`。遇到 `manual_export_required`，交还草稿名、绝对路径、原因和剪映内手动导出提示。
 
 ## 关键制作判断
 

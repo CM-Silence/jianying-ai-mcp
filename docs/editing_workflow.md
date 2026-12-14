@@ -2,13 +2,19 @@
 
 面向维护者。Agent 从 [`jianying-ai-editor`](../skills/jianying-ai-editor/SKILL.md) 进入。无技能目录的 MCP 客户端可用 `get_video_workflow()` 获取默认流程，`section="prompts"` 获取[可复用提示词](../src/jianying_ai_mcp/workflow_guides/prompts.md)。本页用于定位该改哪一层，以及改完如何复验。
 
+## 同栏目口播
+
+按[栏目装配指南](series_workflow.md)走 `assemble_series_batch` 或 `assemble_series_episode`。Agent 只选事实范围，栏目负责人维护进料、授权和人工覆盖。选配在 `series_recipes.py`，源段与轨道配置在 `series_assembly.py`，编排、回读检查和复刻在 `series.py`。仍经原有 `plan_script`、`execute_script` 和草稿编译器。两版开场对照只在研发期做，[验证记录](series_validation.md)列出适用范围。下表供自由剪辑及人工接手使用。
+
 ## 一次制作的交接
 
 | 环节 | 做法与工具 | 完成证据 |
 | --- | --- | --- |
 | 明确任务 | 定受众、观点、画幅、目标时长、来源范围和交付阶段。参考稿按 `get_video_workflow(profile="reference", detail="profile")` 提取编排、字体和动画 | 本期简报；《不用操心10》《大单8》《复盘11》的使用范围是设计参考 |
-| 盘点与定稿 | `analyze_media_batch` 查源时码、对白和代表帧。用 `plan_video_script` 保存视听脚本和执行参数。已有锁定选段也可走 `plan_video_edit` | `batch_id`、`transcript_path`、`script_path`、`script_table_path` 或 `recipe_path` |
-| 选材 | 优先查本期实拍，缺场景就查剪映。按 `library_review` 查场景、贴纸、GIF、音效和 BGM。登录后按 `retry_arguments` 续查 | 实际预览、素材名或 ID、可取源区间、入轨方式 |
+| 1. 粗剪口播 | 读本期原话，用 `plan_video_script(rough_cut_only=true)` 复核废弃录次、无关内容、长等待及换话气口，改好原片选段 | `dialogue_cut_review.cleanup_candidates`、`boundaries`、`joins` 和定剪源时码 |
+| 2. 美颜 | 只给保留的主讲设置 `beauty`，同一机位核对肤质一致 | 规划的 `speaker_beauty`、草稿的 `beauty_review` |
+| 3. 配 BGM | 用定剪对白试听配乐，按讲话和留白调音量，随成片时长铺设 | `bgm` 的源、音量与对白压低，正式草稿的配乐轨 |
+| 4. 加素材 | 优先查本期实拍，缺镜再查剪映。按新时码排场景、贴纸、GIF、字幕和音效，保存视听脚本 | `script_table_path`、实际预览和素材入轨时段 |
 | 入轨 | 处理 `caption_sync_calls` 和素材选择，用 `execute_video_script` 生成新草稿。局部分镜可以直接用 `compile_episode` 验证 | 草稿名和路径、`episode.beats`、素材 `readback`、`caption_readback` |
 | 校片 | 先读结构，再用 `look_openfilm` 核对时点与构图，回听原声及配乐。回到原拍修正后再查同一区间 | 对照过的时间点、画面或试听证据、具体修订字段 |
 | 导出与交接 | 整片 MP4 用剪映原生 `export_jianying_mp4`，定剪配方可由 `deliver_video_edit` 调用原生导出。`manual_export_required` 时直接交还草稿 | `mp4_path` 和 `review_export` 结果，或草稿名、绝对路径、原因与手动导出提示 |
