@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.0"
+VERSION = "1.2"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -26,6 +26,12 @@ class Fact(Record):
     first: int = Field(ge=1)
     last: int | None = Field(default=None, ge=1)
     quote: str | None = Field(default=None, min_length=1)
+    # A local grouping key, not screen copy. A topic can span several takes.
+    topic: int | None = Field(default=None, ge=1, le=120,
+                              description="本段在回答的具体问题编号。同题接话跨素材仍用同一号，按接话顺序提交。")
+    # Source SRT cue numbers where the subject changes inside a complete fact.
+    subtopics: list[int] = Field(default_factory=list, max_length=30,
+                                 description="选段内部各新子主题第一条的源 SRT 编号，严格递增，首条不填。")
 
 
 class SeriesFacts(Record):
@@ -45,6 +51,7 @@ class Source(Record):
     source_id: str = Field(min_length=1)
     source: str
     transcript_srt_path: str
+    word_timing_path: str | None = None
     rights: Rights = "unknown"
 
 
@@ -84,6 +91,13 @@ class Measure(Record):
 class Music(Record):
     source: str
     rights: Rights = "unknown"
+    resource_key: str | None = Field(default=None, pattern=r"^[0-9]{6,30}$")
+
+
+class LibrarySound(Music):
+    """Local Jianying catalogue receipt required for automated punctuation."""
+
+    resource_key: str = Field(pattern=r"^[0-9]{6,30}$")
 
 
 class Overrides(Record):
@@ -93,8 +107,11 @@ class Overrides(Record):
     captions: Literal["plain", "focus"] | None = None
     picture: Literal["camera", "proof", "operation"] | None = None
     card: Literal["none", "compare"] | None = None
-    motion: Literal["still", "pair_reveal"] | None = None
+    motion: Literal["still", "pair_reveal", "speaker"] | None = None
+    pace: Literal["original", "adaptive"] | None = None
+    splice: Literal["auto", "cut"] = "auto"
     sound: Literal["voice", "ducked"] | None = None
+    dialogue: Literal["auto", "original"] = "auto"
 
 
 class Intake(Record):
@@ -111,6 +128,7 @@ class Intake(Record):
     visuals: list[Visual] = Field(default_factory=list)
     measures: list[Measure] = Field(default_factory=list)
     music: Music | None = None
+    accent: LibrarySound | None = None
     overrides: Overrides = Field(default_factory=Overrides)
 
     @model_validator(mode="after")
@@ -179,6 +197,8 @@ class Clip:
     requested: tuple[int, int] | None = None
     head_room: int = 0
     tail_room: int = 0
+    topic: int | None = None
+    subtopics: tuple[int, ...] = ()
 
     @property
     def frames(self) -> int:

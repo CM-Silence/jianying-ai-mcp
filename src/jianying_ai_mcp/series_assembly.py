@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import replace
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from .asset_batch import is_retake_marker
@@ -11,7 +12,7 @@ from .config import Settings
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
 from .series_recipes import Clip, Fact, Intake, SeriesFacts, Visual
-from .storyboard import source_caption_cues
+from .storyboard import _normalise, source_caption_cues
 
 
 FPS = 30
@@ -69,9 +70,17 @@ def _frame(ms: int) -> int:
     return round(ms * FPS / 1000)
 
 
-def _question_range(job: Intake, fact: Fact, rows: list[dict]) -> tuple[int, int]:
-    """Narrow an overselected question at SRT boundaries only. A quoted span is pinned."""
+def _fact_range(job: Intake, fact: Fact, rows: list[dict]) -> tuple[int, int]:
+    """Narrow a generic lead at SRT boundaries only. A quoted span is pinned."""
     whole = (fact.first, fact.last or fact.first)
+    if fact.role == "evidence" and not fact.quote and len(rows) > 1 and fact.first+1 not in fact.subtopics:
+        # "先说库存，库存…" only. A date, qualification, instruction or
+        # different subject is not a removable introduction.
+        lead = re.fullmatch(r"先(?:说|讲|聊|谈)([\u4e00-\u9fff]{2,5})[，。]", rows[0]["text"].strip())
+        if (lead and rows[1]["text"].strip().startswith(lead[1])
+                and not _QUALIFIER.search(lead[1]) and rows[0]["end_ms"]-rows[0]["start_ms"] <= 2000
+                and all(term in "".join(row["text"] for row in rows[1:]) for term in job.required_terms.get("evidence", []))):
+            return fact.first+1, whole[1]
     terms = job.required_terms.get("question")
     if fact.role != "question" or not terms or fact.quote or len(rows) < 2:
         return whole
@@ -132,7 +141,9 @@ def read_clips(settings: Settings, job: Intake, form: SeriesFacts) -> list[Clip]
         if not f.first <= last <= len(cues):
             raise NeedsReview(f"{f.source_id} 的字幕编号越界或顺序错误")
         requested = (f.first, last)
-        first, last = _question_range(job, f, cues[f.first - 1:last])
+        first, last = _fact_range(job, f, cues[f.first - 1:last])
+        if sorted(set(f.subtopics)) != f.subtopics or any(not first < n <= last for n in f.subtopics):
+            raise NeedsReview(f"{f.source_id} 子主题起句必须在选段首句之后，按源字幕编号递增且不重复")
         rows = cues[first - 1:last]
         text = "".join(r["text"] for r in rows)
         if f.quote is not None and f.quote != text:
@@ -161,7 +172,8 @@ def read_clips(settings: Settings, job: Intake, form: SeriesFacts) -> list[Clip]
             raise NeedsReview(f"{f.source_id} 源片段为空或重复")
         selected.add((path, head, tail))
         clips.append(Clip(f.role, src, first, last, text, head, tail, rows,
-                          requested if requested != (first, last) else None, head - earliest, latest - tail))
+                          requested if requested != (first, last) else None, head - earliest, latest - tail,
+                          f.topic, tuple(f.subtopics)))
     for role, terms in job.required_terms.items():
         if not terms or not any(c.role == role and all(t and t in c.text for t in terms) for c in clips):
             missing = [t for t in terms if t and not any(t in c.text for c in clips if c.role == role)]
@@ -186,6 +198,66 @@ def retain_breath(clips: list[Clip], order: list[int], joins: list[dict]) -> lis
         adjusted[i] = replace(a, end_frame=a.end_frame + tail)
         adjusted[j] = replace(b, start_frame=b.start_frame - lead)
     return adjusted
+
+
+def _repeat_at_splice(a: Clip, b: Clip) -> bool:
+    """Flag a near-repeated passage across takes. Shared jargon is insufficient."""
+    if a.source == b.source or a.role != b.role:
+        return False
+    left, right = _normalise(a.text)[-120:], _normalise(b.text)[:120]
+    if min(len(left), len(right)) < 14:
+        return False
+    blocks = [block for block in SequenceMatcher(None, left, right, autojunk=False).get_matching_blocks()
+              if block.size >= 3]
+    if not blocks or blocks[0].b > 5 or len(left) - blocks[-1].a - blocks[-1].size > 8:
+        return False
+    overlap = sum(block.size for block in blocks)
+    # Both the end of A and the beginning of B must repeat substantially.
+    span = max(len(left)-blocks[0].a, blocks[-1].b + blocks[-1].size)
+    return overlap >= 14 and overlap >= .72 * span and max(x.size for x in blocks) >= 8
+
+
+def _topics(ordered: list[Clip]) -> tuple[list[Clip], list[dict]]:
+    """Group by the subject of speech. A file change has no editorial meaning."""
+    clips = ordered.copy()
+    topics, used = [], set()
+    previous = None
+    for i, c in enumerate(clips):
+        key = c.topic if c.topic is not None else c.role
+        if i and key == previous and c.role in {"condition", "question"} and clips[i-1].role != c.role:
+            # A second, explicit decision question cannot silently inherit the
+            # previous argument. Do not infer a boundary from a new file alone.
+            line = c.cues[0]["text"].strip()
+            if line.endswith(("?", "？")) and re.search(r"什么时候|何时|什么情况|什么条件|哪种情况|什么阶段", line):
+                raise NeedsReview(f"{c.source.source_id} 第 {c.first} 条重新提问，请核对 topic。"
+                                  "同一期可有多个分镜，按正在回答的小问题分组，换文件本身不换分镜")
+        if key != previous:
+            if key in used and c.topic is not None:
+                raise NeedsReview("该剪序会把同一主题拆开，请核对事实分组和顺序")
+            topics.append({"topic": len(topics) + 1, "key": key, "roles": [], "takes": []})
+            used.add(key)
+        if i:
+            a = clips[i - 1]
+            if key == previous and _repeat_at_splice(a, c):
+                raise NeedsReview(f"{a.source.source_id} 第 {a.first}–{a.last} 条与 "
+                                  f"{c.source.source_id} 第 {c.first}–{c.last} 条疑似重复录次。"
+                                  "同一主题跨素材时只选互补的完整原话，保留条件，回听接点")
+            # Rejoin adjacent speech in the same take, including the original breath.
+            # Do not recover unselected words or carry a long retake gap into the cut.
+            if (a.source == c.source and a.last + 1 == c.first
+                    and 0 <= c.cues[0]["start_ms"] - a.cues[-1]["end_ms"] <= 800):
+                boundary = _frame((a.cues[-1]["end_ms"] + c.cues[0]["start_ms"]) / 2)
+                clips[i - 1] = replace(a, end_frame=boundary, tail_room=0)
+                clips[i] = replace(c, start_frame=boundary, head_room=0)
+        for n in (c.first, *c.subtopics):
+            if n != c.first:
+                topics.append({"topic": len(topics) + 1, "key": key, "roles": [], "takes": []})
+            if c.role not in topics[-1]["roles"]:
+                topics[-1]["roles"].append(c.role)
+            topics[-1]["takes"].append(i + 1)
+            topics[-1].setdefault("first_cue", n)
+        previous = key
+    return clips, topics
 
 
 def _comparison(job: Intake, clips: list[Clip]) -> dict | None:
@@ -269,7 +341,14 @@ def _proof(settings: Settings, job: Intake, clips: list[Clip], operations: set[i
 
 def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, name: str) -> tuple[dict, dict]:
     """Only this adapter decides layout, sound and effects. The planner still owns all timeline math."""
-    ordered = [clips[i] for i in pick["order"]]
+    seen = {}
+    for i in pick["order"]:
+        key = clips[i].topic
+        if key is not None:
+            if i < seen.get(key, -1):
+                raise NeedsReview("配方不能逆转同一 topic 内已核对的接话顺序")
+            seen[key] = i
+    ordered, topics = _topics([clips[i] for i in pick["order"]])
     override, notes = job.overrides, []
     ops = {i for i, c in enumerate(ordered) if c.role == "operation" or
            (c.role == "step" and any(v.protect and c.cue(v.source_id, v.cue) for v in job.visuals))}
@@ -298,9 +377,13 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         raise NeedsReview("对比卡缺少同口径原话、独立收尾或足够读时，或与操作冲突")
     if job.measures and not card:
         notes.append("对比卡未满足口径、读时或构图条件，保留原话")
-    motion = "pair_reveal" if card else "still"
+    can_direct = (not card and not ops and override.captions != "plain" and
+                  pick["recipe"] in ("choice_first", "rule_first", "boundary_first", "test_first"))
+    motion = ("pair_reveal" if card else "speaker" if can_direct and override.motion != "still" else "still")
     if override.motion and override.motion != motion:
         raise NeedsReview("图卡与动效不兼容")
+    if override.pace == "adaptive" and (motion != "speaker" or picture != "camera"):
+        raise NeedsReview("语速微调只用于全屏主讲，操作、补镜和图卡保留原速")
     captions = override.captions or ("plain" if ops else "focus")
     if ops and captions != "plain":
         raise NeedsReview("操作演示仅允许避让的静态原话字幕")
@@ -324,8 +407,9 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
     for i, clip in enumerate(ordered):
         v = proof.get(i)
         if clip.requested:
-            notes.append(f"{clip.source.source_id} 问句从 {clip.requested[0]}–{clip.requested[1]} "
-                         f"收至 {clip.first}–{clip.last}，去掉通用引子，保留完整提问")
+            kind = "问句" if clip.role == "question" else "依据"
+            notes.append(f"{clip.source.source_id} {kind}从 {clip.requested[0]}–{clip.requested[1]} "
+                         f"收至 {clip.first}–{clip.last}，去掉通用引子，保留完整{kind}")
         anchors = job.required_terms.get(clip.role) or [job.subject]
         caption = {"transcript_srt_path": clip.source.transcript_srt_path,
                    "keywords": [t for t in anchors if 1 < len(t) <= 10 and t in clip.text][:2]
@@ -350,17 +434,42 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         beats.append(beat)
         audit.append({"scene": i + 1, "role": clip.role, "source_id": clip.source.source_id,
                       "first": clip.first, "last": clip.last, "source_frames": [clip.start_frame, clip.end_frame],
+                      "continuous_source": bool(i and ordered[i-1].source == clip.source
+                                                and ordered[i-1].end_frame == clip.start_frame),
                       **({"requested": list(clip.requested)} if clip.requested else {}),
                       "frames": [cursor, cursor + clip.frames],
                       "speech_frame": cursor + _frame(clip.cues[0]["start_ms"]) - clip.start_frame,
+                      "speech_end_frame": cursor + _frame(clip.cues[-1]["end_ms"]) - clip.start_frame,
                       **({"insert": inserts[-1], "adds": v.adds, "protect": v.protect} if v else {})})
         cursor += clip.frames
+    for topic in topics:
+        i = topic["takes"][0] - 1
+        clip, row = ordered[i], audit[i]
+        frame = row["frames"][0]
+        if topic["first_cue"] != clip.first:
+            j = topic["first_cue"] - clip.first
+            # Midpoint of the original breath. No sound is removed or restarted.
+            frame += _frame((clip.cues[j-1]["end_ms"] + clip.cues[j]["start_ms"]) / 2) - clip.start_frame
+            if not row["frames"][0] < frame < row["frames"][1]:
+                raise NeedsReview("子主题起点没有可用的画面帧")
+            row.setdefault("subtopics", []).append({"topic": topic["topic"], "frame": frame,
+                                                    "first_cue": topic["first_cue"]})
+        else:
+            row.update(topic=topic["topic"], join="opening" if i == 0 else "new_topic")
+        if topic["topic"] > 1:
+            prev = topics[topic["topic"] - 2]
+            if frame <= prev["frames"][0]:
+                raise NeedsReview("分镜时长不足一个画面帧")
+            prev["frames"][1] = frame
+        topic["frames"] = [frame, cursor]
+        for n in topic["takes"][1:]:
+            audit[n-1].update(topic=topic["topic"], join="continue")
     proof_scene = next(r["scene"] for r in audit if r["role"] == pick["signature"]["proof"])
     spec = {"name": name, "beats": beats, "fps": FPS, "style_preset": "seller_reference",
             "source_proxy": "batch", "min_scene_seconds": 0, "auxiliary_sources": "provided_only", "multi_captions": False,
             "transitions": "none", "caption_sfx": False, "caption_max_chars": 14, "caption_size": 11.5,
-            "require_timed_lines": True, "broll": inserts,
+            "require_timed_lines": True, "broll": inserts, "topics": topics,
             "publication": {"title": job.title, "cover_text": job.title, "evidence_scene": proof_scene}}
     if bed:
         spec["bgm"] = bed
-    return spec, {"modules": modules, "notes": notes, "timeline": audit}
+    return spec, {"modules": modules, "notes": notes, "timeline": audit, "topics": topics}

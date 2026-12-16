@@ -16,7 +16,8 @@ mcp = FastMCP(
     "JianyingAIEditor",
     instructions=(
         "提供视频、图片、带时间码的对白、音乐和音效信息，以及剪辑、渲染与检查工具。"
-        "同栏目批量口播优先用 assemble_series_batch，单期用 assemble_series_episode。只填事实和源字幕编号，不做开场对照、不设计分镜或混音、不写 HTML、不搜库。"
+        "同栏目批量口播优先用 assemble_series_batch，单期用 assemble_series_episode。只填事实和源字幕编号。"
+        "按小问题给 topic 编号，同题跨素材沿用同号，段内换子主题用 subtopics 标首句。不要现场设计动效、混音、写 HTML、搜库或做开场对照。"
         "缺事实、权限或关键演示时交复核。MP4 检查与编辑签收分开。以下自由剪辑指引只适用于常规任务。"
         "新口播按粗剪、美颜、配 BGM、加素材的顺序工作。先读完带时码的台词，用 plan_video_script(rough_cut_only=true) 检查气口。"
         "复听 cleanup_candidates，剪掉重录、口误、多余等待和无用铺垫，保留换题呼吸。锁定原声选段后设置主讲 beauty，"

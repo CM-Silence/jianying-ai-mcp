@@ -206,6 +206,9 @@ async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Cont
     """同栏目口播的默认入口。传本期本地进料 JSON 路径，表单只填 content_type、facts、needs_cta。
 
     facts 每项用 role、source_id 和源 SRT 的 first、last（从 1 开始，含末条），单条省 last。
+    topic 是正在回答的具体问题编号。同一小问题跨录次填同一正整数，只取互补原话，不重复整段。
+    同一取段内出现新的子主题时，subtopics 填各新子主题首句的源字幕原编号，如 first=5,last=10,subtopics=[8]。
+    换文件不另设分镜。先看 topics 的内容顺序，再按 checks.listen 和 speaker_review.splices 复听同题拼接。
     保留主体和条件，原话由工具读取。需要一个 claim，decision 还要 evidence，tutorial 需 step、result，
     case 需 evidence、result，correction 需 myth、evidence，demo 需 operation、result 和已授权操作画面。
     缺项留缺。recheck 只定位可能命中的句子，必须复核原话再补表。checks.listen 列出切点与两侧源时码。
@@ -224,6 +227,8 @@ async def replay_series_episode(lock_path: str, ctx: Context, dry_run: bool = Tr
 async def assemble_series_batch(jobs: list[SeriesJob], ctx: Context, dry_run: bool = True) -> dict[str, Any]:
     """按栏目期序提交 intake_path 和 form。逐期沿用 assemble_series_episode，缺事实的期次保留复核记录。
 
+    每段按具体小问题标 topic，同题跨素材沿用同一号。段内转入子题时在 subtopics 填首句的源 SRT 编号。
+    逐期查看 topics 和 checks.listen，同题接话复看手势、视线和收音，不因素材切换另开分镜。
     默认试编译，批内模拟历史。dry_run=false 按顺序新建可编辑草稿，记录各期机器装配秒数。不会发布。
     """
     return await run_tool(ctx, ["按期序核对素材", "逐期装配并保留复核项"],
