@@ -1001,6 +1001,9 @@ def compile_video_timeline(
                 samples = {}
                 tags, speaker_review = direct(speaker_edit, tracks, caption_items, samples, width, height, fps,
                                               scenes=scenes)
+                if any(s.get("move") == "board" for s in scenes):
+                    from .scene_depth import lift_boards
+                    lift_boards(settings, tracks, placements, speaker_review)
                 tracks.extend(_lanes("text", "口播题签", tags))
                 caption_safety = protect_captions(caption_items, tracks, width, height, cache=samples)
             else:

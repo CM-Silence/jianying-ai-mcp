@@ -128,12 +128,17 @@ def _film(folder, clip, count):
             draw.rounded_rectangle((xx, yy, xx+22, yy+15), radius=3,
                                    fill="#FADB77" if j == 0 else "#EEE6D4")
     sleeve = _plate(folder, "film", clip, (x+w/2, y+h/2), strip)
+    roll_film(clip, sleeve, count)
+    return sleeve
+
+
+def roll_film(clip, sleeve, count):
+    """Animate the plate and its frame together, even when the front plane exits early."""
     poses = [(0, .976, -.24, -.096, -2., .15), (5, .994, -.086, -.026, -1.15, .95),
              (12, 1., -.03, 0, -.55, 1.), (count-12, 1., .026, .004, .48, 1.),
              (count-5, .997, .109, -.021, 1., .92), (count-1, .985, .23, -.067, 1.7, .1)]
     for layer in (clip, sleeve):
         _pose(layer, poses)
-    return sleeve
 
 
 def _relay(folder, clip, actor, scene):
@@ -206,6 +211,6 @@ def motion_layers(settings, folder, rows, footage, actors):
             if "product" in scene:
                 for name, layer in product_layers(folder, clip, scene, poses, _plate, _pose):
                     front[name].append(layer)
-        elif move == "folio":
+        elif move in ("folio", "board"):
             back["胶片"].append(_film(folder, clip, count))
     return [[("分镜"+name, segments) for name, segments in layers.items()] for layers in (back, front, over)]

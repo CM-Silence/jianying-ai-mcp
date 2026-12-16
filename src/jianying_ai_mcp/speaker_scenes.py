@@ -9,7 +9,7 @@ from .scene_aperture import TRACE, REVEAL
 LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window",
            "match": "full"}
 MOVES = {"push": {"register", "expand", "swatch"}, "pull": {"register", "expand", "swatch"},
-         "stacked": {"unfold"}, "cutout": {"print"}, "window": {"folio"}, "match": {"ink"}}
+         "stacked": {"unfold"}, "cutout": {"print"}, "window": {"folio", "board"}, "match": {"ink"}}
 
 
 def _valid_point(point):
@@ -63,6 +63,16 @@ def bind_scenes(plans, placements):
                     or not all(map(_valid_point, outline)) or row.get("speed") != 1
                     or row.get("source_start") != product.get("source_start")):
                 raise ProductionError("单品展示的原画面、轮廓或停留时长不符")
+        if move == "board" or "board" in scene:
+            board = scene.get("board")
+            if (move != "board" or not isinstance(board, dict) or type(board.get("at")) is not int
+                    or not 24 <= board["at"] <= b-a-65 or not _valid_point(board.get("contact"))
+                    or type(board.get("at_ms")) is not int or row.get("speed") != 1
+                    or round((board["at_ms"]/1000-row["source_start"])*30) != board["at"]
+                    or not isinstance(board.get("details"), list) or not 1 <= len(board["details"]) <= 2
+                    or any(not isinstance(quad, list) or len(quad) != 4 or not all(map(_valid_point, quad))
+                           for quad in [board.get("heading"), *board["details"]])):
+                raise ProductionError("指示动作、纸面范围或可用时段与横向画面不符")
         if move == "expand":
             lead = scene.get("lead_frames")
             if (previous != "stacked" or prior["frames"][1] != a or prior_plan is not plan

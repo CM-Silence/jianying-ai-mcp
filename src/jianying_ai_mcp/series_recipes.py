@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.7"
+VERSION = "1.8"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -86,6 +86,29 @@ class ProductFrame(Record):
     context_anchor: str = Field(min_length=2, max_length=24)
 
 
+class BoardFrame(Record):
+    """A real, pointed-at diagram in a wide shot. Corners start at the readable top left."""
+
+    at_ms: int = Field(ge=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    anchor: str = Field(min_length=2, max_length=24)
+    contact: list[float] = Field(min_length=2, max_length=2)
+    heading: list[list[float]] = Field(min_length=4, max_length=4)
+    details: list[list[list[float]]] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def check_planes(self):
+        for corners in [self.heading, *self.details]:
+            if len(corners) != 4 or any(len(p) != 2 for p in corners):
+                raise ValueError("示意板每个区域需要四个角")
+            for i, (x, y) in enumerate(corners):
+                u, v = corners[(i+1) % 4]
+                r, b = corners[(i+2) % 4]
+                if (u-x)*(b-y) - (v-y)*(r-x) < .0005:
+                    raise ValueError("从正读左上角顺时针标注可见的四个角，排除反向、过小和交叉的区域")
+        return self
+
+
 class Illustration(Record):
     """Editor-reviewed visible action. It can illustrate speech but cannot prove a fact."""
 
@@ -107,6 +130,7 @@ class Illustration(Record):
     motif: str | None = Field(default=None, min_length=2, max_length=24)
     point: list[float] | None = Field(default=None, min_length=2, max_length=2)
     product: ProductFrame | None = None
+    board: BoardFrame | None = None
 
     @model_validator(mode="after")
     def check_action(self):
@@ -132,6 +156,13 @@ class Illustration(Record):
                     or self.swatches or self.lead_anchor
                     or any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in obj.outline)):
                 raise ValueError("产品轮廓必须在已核对的源区间和动作框内，并分别标出物件、场景两处原话")
+        if self.board:
+            obj = self.board
+            if (self.motif or self.product or self.lead_anchor or self.swatches or obj.anchor not in self.anchors
+                    or self.end_ms is None or not self.start_ms <= obj.at_ms < self.end_ms
+                    or any(not (x <= p[0] <= r and y <= p[1] <= b)
+                           for quad in [[obj.contact], obj.heading, *obj.details] for p in quad)):
+                raise ValueError("示意板需要指向原片中同一帧、同一动作框的可见内容和对应原话，不能叠加其他动作")
         return self
 
 

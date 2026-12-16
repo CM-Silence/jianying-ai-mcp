@@ -80,8 +80,9 @@ def _asset(settings, action, cameras):
     path = absolute_file(action.source, "场景素材")
     if path in cameras:
         raise ValueError("不能把主讲当补镜")
-    if action.product and _digest(path) != action.product.sha256:
-        raise ValueError("产品源文件与核对轮廓时不一致")
+    registered = action.product or action.board
+    if registered and _digest(path) != registered.sha256:
+        raise ValueError("源文件与核对画面时不一致")
     record, receipt = {}, None
     if action.origin == "jianying":
         if (not action.resource_key or path.parent.name != "downloads" or path.parent.parent.name != "stock_web"
@@ -232,6 +233,14 @@ def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, 
     if style == "cutout":
         return {"move": "print"}
     if style == "window":
+        if action.board:
+            board = action.board
+            at = round((board.at_ms-action.start_ms)*FPS/1000)
+            if (24 <= at <= last-first-65 and _on_page(pages, (first+at, first+at+1), [board.anchor])):
+                rect = 9/16 * .856/.271
+                return {"move": "board", "board": {
+                    "at": at, "at_ms": board.at_ms, "heading": board.heading, "details": board.details,
+                    "contact": _point(board.contact, aspect, rect, row["focus"])}}
         return {"move": "folio"}
     if style == "stacked":
         # Leave room to read the panorama before a handoff. Do not start a second accordion in one edit.
@@ -317,6 +326,7 @@ def _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receip
               "expand": "前后子题都提到同一动作，用同一串源帧接到近景",
               "register": "动作完整落在竖屏内，短暂提示取景范围",
               "swatch": "核对实拍色块后显示对应颜色",
+              "board": "原话与手指落点同步，从同一帧取出手写图示，放在主讲身后",
               "folio": "横向动作适合放在下方短窗，保留上方主讲"
               }.get(row.get("move"), "在不裁掉动作的构图中选择与上一处不同的画面")
     if row.get("product"):
@@ -371,8 +381,11 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
             notes.append(f"场景 {i} 已使用同一素材，跳过")
             continue
         skipped = "没有能保留完整动作且不重复的构图"
-        for style, layout, focus in _treatments(action, aspect, styles, last_panel, paired=i in partners,
-                                                 history=recent, relay=(m.take, m.topic) in relays):
+        treatments = _treatments(action, aspect, styles, last_panel, paired=i in partners,
+                                 history=recent, relay=(m.take, m.topic) in relays)
+        if action.board and job.overrides.scene_motion == "auto":
+            treatments = sorted(treatments, key=lambda option: option[0] != "window")
+        for style, layout, focus in treatments:
             detail = layout["kind"] == "full"
             left, boundary = audit["topics"][m.topic-1]["frames"]
             span = _interval(m, pages[m.take], boundary, min(length, remaining), detail)
@@ -400,6 +413,8 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                         notes.append(f"场景 {i} 照片边缘会裁到动作，保留原分屏")
                 if (action.lead_anchor or action.swatches) and row.get("move") not in ("expand", "swatch"):
                     notes.append(f"场景 {i} 的前置语句、余量或色样不符，只用常规镜头")
+                if action.board and row.get("move") != "board":
+                    notes.append(f"场景 {i} 的指示动作与原话、停留或构图不符，保留基础画面")
             if i in partners and row.get("move") == "print":
                 before, index, other = partners[i]
                 try:

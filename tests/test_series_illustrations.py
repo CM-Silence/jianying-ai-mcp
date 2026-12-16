@@ -117,6 +117,45 @@ class ActionSelectionTests(TestCase):
         with self.assertRaises(ValueError):
             _asset(self.settings, Illustration(**self.actions[0], end_ms=1200), set())
 
+    def test_board_requires_real_pixels_a_single_action_and_the_correct_spoken_page(self):
+        import hashlib
+        action = {**self.actions[1], "end_ms": 6000}
+        corners = [[.3, .25], [.46, .25], [.46, .4], [.3, .4]]
+        board = dict(at_ms=1100, sha256=hashlib.sha256(b"").hexdigest(), anchor=self.words[1], contact=[.56, .5],
+                     heading=corners, details=[[[.5, .22], [.7, .22], [.7, .4], [.5, .4]]])
+        for bad in (dict(heading=corners[::-1]), dict(heading=corners[:2]+corners[2:][::-1]),
+                    dict(details=[corners[:3]]), dict(contact=[.07, .21]), dict(anchor="过期登记"),
+                    dict(at_ms=6000), dict(sha256="")):
+            with self.assertRaises(ValidationError):
+                Illustration(**action, board={**board, **bad})
+        with self.assertRaises(ValidationError):
+            Illustration(**action, board=board, swatches=[[.4, .3]]*3)
+        other = Illustration(**action, board={**board, "sha256": "0"*64})
+        with self.assertRaisesRegex(ValueError, "源文件"):
+            _asset(self.settings, other, set())
+        self.cues["a"][1]["end_ms"] = 9200
+        self.pages[0][1:2] = [(150, 208, self.words[1]), (208, 276, "已经完成")]
+        for when, motion, expected in ((1100, "auto", "board"), (300, "auto", "folio"),
+                                        (2400, "auto", "folio"), (1100, "simple", None)):
+            with self.subTest(at_ms=when, motion=motion):
+                self.spec["broll"].clear()
+                self.spec["speaker_edit"][0].pop("illustrations", None)
+                self.audit.pop("illustrations", None)
+                self.select([{**action, "board": dict(board, at_ms=when)}], scene_motion=motion)
+                row = self.audit["illustrations"][0]
+                self.assertEqual(row.get("move"), expected)
+                if expected == "board":
+                    self.assertEqual(row["board"]["at"], 33)
+                    self.assertEqual(compact(row)["board"], {"at": 33})
+                    self.assertEqual(row["style"], "window")
+                    layout = dict(start_frame=150, end_frame=276, source_start=0., speed=1.,
+                                  layout={"kind": "scene_window"})
+                    plan = self.spec["speaker_edit"][0]
+                    bind_scenes([plan], [layout])
+                    for change in ({"source_start": .15}, {"speed": .92}):
+                        with self.assertRaises(ProductionError):
+                            bind_scenes([plan], [{**layout, **change}])
+
     def test_a_still_cannot_split_a_long_page_and_the_editor_gets_the_reason(self):
         self.probe.return_value = {"media_info": {"type": "image", "display_width": 900, "display_height": 1600}}
         self.cues["a"][0]["end_ms"] = 3900

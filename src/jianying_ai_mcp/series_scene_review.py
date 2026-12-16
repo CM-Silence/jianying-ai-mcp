@@ -22,9 +22,11 @@ def _plain(total, intervals):
 
 def compact(scene):
     """The full polygon stays in the receipt and lock. The production agent needs only its timing."""
-    if "product" not in scene:
-        return scene
-    return {**scene, "product": {k: v for k, v in scene["product"].items() if k != "outline"}}
+    if "board" in scene:
+        return {**scene, "board": {"at": scene["board"]["at"]}}
+    if "product" in scene:
+        return {**scene, "product": {k: v for k, v in scene["product"].items() if k != "outline"}}
+    return scene
 
 
 def report_scenes(report, total):
@@ -43,6 +45,8 @@ def report_scenes(report, total):
                "treatment": actual or scene["style"]}
         if scene.get("fallback"):
             cue["review"] = scene["fallback"]
+            if scene.get("move") == "board":
+                cue["treatment"] = "folio"
         elif actual == "expand":
             cue["enter_s"] = _clock(a-scene["lead_frames"])
         elif actual == "ink":
@@ -51,6 +55,9 @@ def report_scenes(report, total):
             cue["context_s"] = _clock(a+scene["product"]["at"])
         elif actual == "swatch" and scene.get("chip_starts"):
             cue["color_s"] = _clock(a+min(scene["chip_starts"]))
+        elif actual == "board":
+            cue["touch_s"] = _clock(a+scene["board"]["at"])
+            cue["foreground_exit_s"] = _clock(a+scene["desk_end"])
         cues.append(cue)
     return {"illustrated_topics": len(topics), "illustration_frames": used,
             "longest_camera_only": _plain(total, occupied), "watch": cues}
@@ -59,5 +66,5 @@ def report_scenes(report, total):
 def scene_state(report):
     """Keep the resolved picture choices, not detector scores or machine-local paths."""
     return [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases",
-                              "chip_side", "chip_starts", "lead_frames") if k in s}
+                              "chip_side", "chip_starts", "lead_frames", "desk_end", "board_side") if k in s}
             for s in report.get("illustrations", [])]
