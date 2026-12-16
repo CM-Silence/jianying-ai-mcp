@@ -1,8 +1,8 @@
-# 同栏目口播装配 · 1.2
+# 同栏目口播装配 · 1.8
 
 目标是尽快拿到一份可以按时间码审的首稿。主编先定栏目承诺、可用素材范围和权限。生产 Agent 核对原话，工具确定剪序和模块。每期只编译选中的版本。开场对照、视觉实验及规则更新留在开发期。
 
-[最小事实表](../examples/series/form.json) · [按主题选段](../examples/series/topic_form.json) · [进料示例](../examples/series/intake.json) · [编辑依据](series_research.md) · [开场对照](series_validation.md) · [口播与接话实验](series_speaker.md)
+[最小事实表](../examples/series/form.json) · [按主题选段](../examples/series/topic_form.json) · [进料示例](../examples/series/intake.json) · [编辑依据](series_research.md) · [开场对照](series_validation.md) · [口播与接话实验](series_speaker.md) · [动态分镜和示意素材](series_scenes.md)
 
 ## Agent 每期只交这些
 
@@ -84,10 +84,11 @@
 | 字幕 `focus / plain` | `focus` 最多取两个核实的短关键词着色。口播模式按人脸和字数保持同主题基线稳定，长句有词时码才分时翻页。同一取段内不跨子主题，短停顿最多续显原句 8 帧。`plain` 关闭强调 | 操作使用 `plain`。避让操作区、顶部 8% 和底部 14%。原生回读逐条对文字和起止帧，允许一帧取整。数量不符、重叠、换行风险或无安全空间必须复核 |
 | 画面 `camera / proof / operation` | 默认主讲。`proof` 只在绑定的证据、结果或步骤源句覆盖全屏。`operation` 完整覆盖该拍，保留原声，必须有画布保护区 | 无新增信息、同一镜头重复、时长不足、无授权、未对准原话的可选补镜撤下。缺关键操作、保护区或操作许可就停，不用库存替代 |
 | 图卡 `none / compare` | 仅两条独立证据或结果源句，选项不同，指标、单位、时间、总体相同，数字和各字段能逐一核对。已有独立判断或条件收尾才替换其画面，原声继续 | 无同口径数字、近似值、预测值、混入另一方或差额、多值歧义、读时不足、操作中、末拍有补镜或 CTA 时留原话与案例，不编数据 |
-| 口播 `motion=speaker` | 四个二选一配方在使用 `focus`、无图卡和关键操作时默认开启。先确认脸部位置和安全空间，再随分镜做小幅景别变化。短标题仅用已核对的选项、原句或清单序号 | 无可靠人脸时保留原构图。读时、字体或空间不足就放弃提示。额外标题每次 24–78 帧、间隔至少 15 帧、全片合计至多 1/4。这是该栏目 30 fps 的默认值 |
+| 口播 `motion=speaker` | 四个二选一配方默认支持。其他题材有与原话匹配的已授权示意素材时也可用。使用 `focus`、无图卡和关键操作时默认开启。先确认脸部位置和安全空间，再随分镜做小幅景别变化。短标题仅用已核对的选项、原句或清单序号 | 无可靠人脸时保留原构图。读时、字体或空间不足就放弃提示。额外标题每次 24–78 帧、间隔至少 15 帧、全片合计至多 1/4。这是该栏目 30 fps 的默认值 |
+| 示意画面 `scene_motion=auto / simple` | `speaker` 用最终字幕页匹配编辑登记的 `illustrations` 或 `illustration_catalog_path`。`auto` 可对位物件、实物取色和指示动作。`simple` 保留基本构图和轻微推拉。详见[可替换动作与禁配表](series_scenes.md#动作与禁配) | `visuals` 证据与操作、图卡、`picture=camera` 人工覆盖、`motion=still` 优先。示意画面不参与举证。不因长时间主讲而强行插入 |
 | 动效 `still / pair_reveal` | `still` 保留普通剪法。只有 `compare` 搭配内置分栏揭示。最后一项约 1.36 秒后出现，预留约每秒 5 字的稳定阅读时间，卡片总长至多 30 秒 | 读时为栏目筛查假设。禁止单独加揭示动效或在关键操作上叠大字卡，不让 Agent 写 HTML |
 | 接话 `splice=auto / cut` | 默认尝试对齐人脸和景别。全屏口播同题换录次，原速、双侧安静且离发声各至少 3 帧、无字幕跨接、构图对齐、姿态变化适中才尝试两帧轻叠化 | 其余保留直切，画面变化过大、声音不明或构图无法确认时标记复核。`cut` 禁用叠化，草稿也可直接删除「同题接话」轨 |
-| 语速 `pace=original / adaptive` | 全屏 `speaker` 且所选原片均显式绑定词时码时自动评估。只对有逐句依据、读时充足的慢句微调，最高 1.10 倍，条件段最高 1.075 倍。成片时钟重算，源帧保留 | 同题接话、连续原声、气口偏紧、数字密集或词时码不足的取段保持原速。操作、补镜和图卡禁用微调。`original` 保留全片原速 |
+| 语速 `pace=original / adaptive` | 全屏 `speaker` 且所选原片均显式绑定词时码时自动评估。只对有逐句依据、读时充足的慢句微调，最高 1.10 倍，条件段最高 1.075 倍。成片时钟重算，源帧保留 | 同题接话、连续原声、气口偏紧、数字密集或词时码不足的取段保持原速。操作、实证补镜和图卡禁用微调。示意镜头在语速确定后按新时钟匹配。`original` 保留全片原速 |
 | 对白 `dialogue=auto / original` | 可用 FFmpeg 时检查左右声道。确认一个声道几乎无声、另一侧有明确有效信号才把有效麦克风独立居中。连续主讲换景别可共用一段原声 | 普通立体声保留双侧。无法判断时不选边，复听人声。`original` 关闭自动声道处理 |
 | 声音 `voice / ducked` | 默认无配乐。授权 `music` 可循环铺底，常态与对白时的增益在 `speaker` 下为 0.098 和 0.064，其余为 0.16 和 0.08。另有经剪映回执核验的可选短音 `accent` | 操作不用配乐和短音。音源不可读、缺许可或回执不符时撤下对应声音。强制 `sound=voice` 仅用原声。实际音量和尾音仍须复听 |
 
@@ -95,7 +96,7 @@
 
 `measures` 每项提供 `source_id, cue, label, metric, value, unit, period, population`，`value` 是不带单位的十进制字符串。`music` 提供 `source, rights`。限定剪映素材库时同时提供 `resource_key`，使用插件下载缓存及对应候选回执。`accent` 必须提供三项，支持 0.1–2 秒的 16 位单声道或双声道 WAV。回执只核对来源，授权由栏目方另行确认。
 
-编辑可以在进料的 `overrides` 写 `recipe, captions, picture, card, motion, pace, splice, sound, dialogue`。不兼容的强制组合返回复核。比较直切时仅设置 `{"overrides":{"splice":"cut"}}`，其他字段保持一致。`speaker_review.splices[].status=aligned` 只表示检测到的位置和大小接近。实际用什么过渡看 `treatment`，`soft_cut` 对应两帧无声画面，`cut` 对应直切。核对 `speaker_review.readback` 中的草稿回读数量，按 `review` 和 `checks.listen` 看实片。
+编辑可以在进料的 `overrides` 写 `recipe, captions, picture, card, motion, scene_motion, pace, splice, sound, dialogue`。不兼容的强制组合返回复核。比较直切时仅设置 `{"overrides":{"splice":"cut"}}`，其他字段保持一致。`speaker_review.splices[].status=aligned` 只表示检测到的位置和大小接近。实际用什么过渡看 `treatment`，`soft_cut` 对应两帧无声画面，`cut` 对应直切。核对 `speaker_review.readback` 中的草稿回读数量，按 `review`、`checks.listen` 和 `checks.scene_review.watch` 看实片。`longest_camera_only` 标识最长的纯口播段，只供复看。
 
 ## 选配和复刻
 
@@ -103,10 +104,10 @@
 2. 用原有 `plan_script(rough_cut_only=True)` 检查每种可用顺序。主题能否在首段落地优先。直接问答衔接困难时才考虑条件先行。再比较需复听的接话数、实证画面与图卡匹配情况。仍同等合适时，按最近三期同栏目、不同期号成功装配记录的开场、证据角色及呈现方式、收尾计重复分，最近一期权重最高，依次 3、2、1，最后按目录顺序。试编译只在批内模拟历史。重做同一期和复刻不挤占历史位置。实际签收另记。
 3. 仅对选中剪序执行完整 `plan_script → execute_script → publish_episode → compile_episode → build_manifest`。保留原模板的构图检查与源字幕校验。短完整问句按原话处理，不硬套库存场景的四秒下限。二选一按主题超过 4 秒、判断锚句超过 10 秒或单镜短于 1.5 秒提示复看，均不自动删片。
 4. 打开 `checks.listen`，优先连播每个 `at` 前后各一秒。`at` 是成片秒数，`left` 和 `right` 分别是两侧原片编号与源秒数。跨字幕警告只能定位到一拍时，列出两端供复听。再看 `checks.anchor_cues_s`、`joins`、`fast_captions` 与 `receipt_path`，在真机看主体、字幕、示范按钮和证据。`claim_s` 是被标为判断的原话开头，关键词时点是包含该词的字幕入点，二者都不等于听完或看懂。`success` 只说明请求的技术阶段完成，`review_required` 始终保留。批次中合法表单若缺事实，只阻止该期。结构错误先由 MCP 参数校验拒绝。
-5. `work_root/production/series/job-*/lock.json` 记录配方版本、表单、进料、模块、候选、排除原因、历史、成片帧与源帧、脚本和输入的 SHA-256。源帧和成片帧均左闭右开。`script_path` 与 `script_table_path` 可编辑，手改前复制。`replay_series_episode(lock_path=..., dry_run=false)` 支持 1.0、1.1、1.2，校验原件并用新名字写稿，不重选剪序。原件、脚本变化或版本不兼容时重新装配。复刻依赖本机字体、媒体和兼容运行时，不承诺不同机器的编码字节相同。
-6. 任何一步都不会替用户发布或覆盖旧稿。编辑签收后仍用现有 `export_jianying_mp4`，再用 `review_export` 核验时长、重点帧、黑绿帧和音频。不要用 MP4 成功率代替首版直发率。历史和回执含本地原话与路径，留在本机。
+5. `work_root/production/series/job-*/lock.json` 记录配方版本、表单、进料、模块、候选、排除原因、历史、成片帧与源帧、脚本和输入的 SHA-256。源帧和成片帧均左闭右开。`script_path` 与 `script_table_path` 可编辑，手改前复制。`replay_series_episode(lock_path=..., dry_run=false)` 支持 1.0 至 1.8，校验原件并用新名字写稿，不重选剪序。共用清单在装配时写入快照。带 `scene_state` 的锁若复刻出不同的实际构图或降级结果，返回 `scene_replay_review`，检查新回执。原件、脚本变化或版本不兼容时重新装配。复刻依赖本机字体、媒体和兼容运行时，不承诺不同机器的编码字节相同。
+6. 任何一步都不会替用户发布或覆盖旧稿。编辑签收后仍用现有 `export_jianying_mp4`，再用 `review_export` 核验时长、重点帧、黑绿帧和音频。若 `alternating_segments` 非空，先暂停播放和交付，按时码排查跳动。不要用 MP4 成功率代替首版直发率。历史和回执含本地原话与路径，留在本机。
 
-同栏目默认用 `source_proxy=batch` 准备正向代理。在至少 8 个逻辑处理器且所有主画面为普通口播的机器上，最多同时处理两份不同源文件。同一文件内的多段、复杂画面、单源及较小机器走原串行路径。选配、写稿和回读保持原顺序。自由剪辑仍默认 `auto`。
+同栏目默认用 `source_proxy=batch` 准备正向代理。在至少 8 个逻辑处理器且所有主画面为普通口播的机器上，最多同时处理两份不同源文件。同一文件内的多段、复杂画面、单源及较小机器走原串行路径。人像处理在至少 16 个逻辑处理器、至少 9 帧时可并行估计两帧的轮廓。画面稳定、写入、选配和回读保持原顺序。自由剪辑仍默认 `auto`。
 
 ## 命令行
 

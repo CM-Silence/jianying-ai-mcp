@@ -91,6 +91,8 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
+**让画面跟着口播走。** 栏目编辑可参照[示例清单](examples/series/illustrations.json)登记已核对的本地素材，将清单路径填入进料的 `illustration_catalog_path`。生产表单不变。工具按原话选择折页、物件接续、实物取色或人物后方的图板。按 `checks.scene_review.watch` 复看，缺合适画面就保留主讲。见[动态分镜搭配与实测](docs/series_scenes.md)。
+
 以下脚本设计和开场对照用于自由剪辑。
 
 长分镜可以存成 JSON，用 `plan_video_script(brief=..., spec_path=...)` 规划。规划和直接编译均返回可逐镜核对的 `script_table_path`。执行发布脚本后，`caption_overlap_review.windows` 列出正式草稿中至少两条独立字幕同时出现的成片区间，起止时间以微秒计，可用于定位 MP4 审片。
@@ -286,7 +288,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | `export_openfilm_draft` | 把 OpenFilm 时间线转换为可编辑剪映草稿，支持暂存和发布。 |
 | `probe_jianying_desktop` | 查看剪映安装版本、草稿目录和桌面导出后端状态。 |
 | `export_jianying_mp4` | 使用已配置的剪映后台引擎或桌面端导出指定草稿，并校验输出文件。 |
-| `review_export` | 抽样检查成片画面、黑场、综合响度和真峰值。 |
+| `review_export` | 复查实际 MP4 的隔帧跳动、黑场、绿屏、综合响度和真峰值。 |
 | `verify_audio_dialogue` | 重新转写实际成片或混音，核对指定时段里的关键句。 |
 | `master_video_audio` | 对成片做双遍响度处理，保留视频流并复测输出音频。 |
 
@@ -436,7 +438,7 @@ Skill 位于 `skills/jianying-ai-editor`。未安装 Skill 的客户端可通过
 
 `project_path` 是含有 `film.html` 的本地绝对目录。OpenFilm 会执行自己的网页镜头并写入项目缓存，所以使用你信任的项目。安装入口已准备工作流使用的浏览器和运行时。
 
-`review_export` 也可以独立检查剪映导出的 MP4。`start`、`end` 以秒为单位，单次最长检查 10 分钟，可通过 `max_frames` 控制抽样帧数。黑场和响度为自动检测指标，画面排版与字幕正确性可以通过返回的预览帧抽检。
+`review_export` 也可以独立检查剪映导出的 MP4。`start`、`end` 以秒为单位，单次最长检查 10 分钟，可通过 `max_frames` 控制抽样帧数。黑场和响度为自动检测指标，画面排版与字幕正确性可以通过返回的预览帧抽检。若 `alternating_segments` 非空，暂停播放与交付，先按时码和 `regions` 检查固定轴位置与往返跳动。`max_frames=0` 可只做数值检查，不返回预览图。
 
 ## 剪映桌面导出
 
