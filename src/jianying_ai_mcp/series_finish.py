@@ -17,6 +17,7 @@ from .export_review import dialogue_levels
 from .file_io import atomic_text_writer
 from .production_graphics import absolute_file
 from .series_assembly import FPS, NeedsReview
+from .series_illustrations import illustrate
 from .series_recipes import Intake, Music, SeriesFacts
 from .storyboard import _line_onsets, _normalise, _similarity, source_caption_cues
 
@@ -597,5 +598,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                 inputs.add(str(receipt))
                 audit["modules"]["accent"] = job.accent.resource_key
         spec["speaker_edit"] = directions
+        illustrate(settings, job, spec, audit, cues_by_source, inputs)
+    elif job.illustrations:
+        audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
     if inputs:
         spec["series_dependencies"] = sorted(inputs)

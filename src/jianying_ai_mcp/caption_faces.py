@@ -245,7 +245,8 @@ def _shift_boxes(boxes, faces, region, *, faces_by_box=None):
 
 def _caption_scenes(tracks):
     layers = {t["name"]: t["segments"] for t in tracks if t["type"] == "video"}
-    clips = [s for name in ("主画面", "补充镜头", "补充镜头人物", "白边人物") for s in layers.get(name, [])]
+    clips = [s for name in ("主画面", "补充镜头", "补充镜头人物", "白边人物") for s in layers.get(name, [])
+             if not (name == "补充镜头" and s.get("_caption_outside_panel"))]
     cuts = sorted({t for s in clips for t in (s["start"], s["start"] + s["duration"])})
     scenes = []
     for a, b in zip(cuts, cuts[1:]):

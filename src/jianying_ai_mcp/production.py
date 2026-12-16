@@ -828,6 +828,9 @@ def compile_video_timeline(
                 warnings.append(f"镜头 {index + 1} 的副画面会被裁掉约 {crop:.0%}。请预览主体与裁切重心，或改用更合适的素材。")
     placements = plan_broll(settings, broll, fps=fps, total_frames=current, width=width, height=height,
                             seen_stock_scenes=seen_stock_scenes)
+    if speaker_edit:
+        from .speaker_scenes import bind_scenes
+        bind_scenes(speaker_edit, placements)
     if callable(caption_items):
         windows = speaker_panel_windows(placements, fps=fps, width=width, height=height)
         windows.extend((shot_ranges[i]["start_frame"], shot_ranges[i]["end_frame"], panel.main_rect)
@@ -911,6 +914,9 @@ def compile_video_timeline(
             music, music_info = _background_music(settings, folder, bgm, duration, speech, materials)
         inserts = broll_tracks(settings, folder, placements, [(clip, mat.is_photo) for clip, mat in visual_data],
                                width=width, height=height, fps=fps, portrait_shots=portraits.keys())
+        scenes = [row["speaker_scene"] for row in placements if "speaker_scene" in row]
+        temporal_reviews.extend({"topic": s["topic"], "frames_range": s["frames"], **s["temporal"]}
+                                for s in scenes if "temporal" in s)
         background_segments, top_segments, stock_preprocessing = [], [], []
         for index, (layout, top, top_material) in layouts.items():
             lower, lower_material = visual_data[index]
@@ -993,7 +999,8 @@ def compile_video_timeline(
             if speaker_edit is not None:
                 from .speaker_edit import direct
                 samples = {}
-                tags, speaker_review = direct(speaker_edit, tracks, caption_items, samples, width, height, fps)
+                tags, speaker_review = direct(speaker_edit, tracks, caption_items, samples, width, height, fps,
+                                              scenes=scenes)
                 tracks.extend(_lanes("text", "口播题签", tags))
                 caption_safety = protect_captions(caption_items, tracks, width, height, cache=samples)
             else:

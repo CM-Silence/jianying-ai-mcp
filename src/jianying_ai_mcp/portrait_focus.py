@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from math import ceil
 import subprocess
 from contextlib import contextmanager
 from functools import lru_cache
@@ -184,7 +185,9 @@ def _render(settings, folder, clip, width, height, fps, options):
     fit = min(width / sw, height / sh, 1.)
     w, h = (max(2, 2 * round(n * fit / 2)) for n in (sw, sh))
     duration = clip["source_duration"] / 1e6
-    frames = max(1, round(duration * fps))
+    # An accelerated shot can end between source frames. Cover its complete
+    # requested time range with the same final-frame padding as a layout panel.
+    frames = max(1, ceil((clip["source_duration"] - .5) * fps / 1_000_000))
     source = ["-protocol_whitelist", "file", "-ss", f'{clip["source_start"] / 1e6:.6f}',
               "-t", f"{duration:.6f}", "-i", clip["source"]]
     # Both layers sample exactly the same source clock, including VFR and display rotation.
@@ -245,7 +248,7 @@ def portrait_layers(settings, clip, width, height, fps, options):
     stat = source.stat()
     # A change of screen position only moves the editable track. Reuse the same matte and plate.
     centered = {**options, "x": .5, "y": 1.}
-    key = [4, str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
+    key = [5, str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
            clip["source_duration"], width, height, fps, centered]
     digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:32]
     root = settings.work_root / "portrait_focus"

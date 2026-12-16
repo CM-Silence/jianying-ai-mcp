@@ -19,6 +19,7 @@ from .overlay_media import alpha_decoder, overlay_compositing
 from .production_graphics import ProductionError, absolute_file, write_contact_sheet
 from .production_layouts import draw_layout_background, fit_scene_split, overlap_panel, prepare_layout_panel
 from .scene_timing import fit_source_duration, read_scene_speed
+from .speaker_scenes import animate, cutout_layers
 from .stock_scene import stock_scene_crop
 
 
@@ -208,9 +209,12 @@ def broll_tracks(
     fps: int, width: int, height: int, portrait_shots=(),
 ) -> list[dict]:
     """Add only silent picture layers. The primary camera's source audio remains continuous."""
-    mattes, speakers, footage, accents = [], [], [], []
+    mattes, speakers, footage, accents, cutouts = [], [], [], [], []
     media = {}
     for index, row in enumerate(rows):
+        scene = row.get("speaker_scene")
+        if scene and portrait_shots:
+            raise ProductionError("整镜白边人物和局部口播分镜不可同时使用")
         first, last = (round(row[k] * 1_000_000 / fps) for k in ("start_frame", "end_frame"))
         duration = last - first
         stamp = f"broll-{index + 1:03d}"
@@ -256,21 +260,27 @@ def broll_tracks(
             info = media[clip["source"]]
             photo = info["type"] == "image"
         if layout is None:
-            if source_crop or needs_upright_copy(info):
-                clip = prepare_layout_panel(settings, folder, clip, False, (0, 0, width, height), (.5, .5),
+            if source_crop or needs_upright_copy(info) or scene:
+                focus = scene["focus"] if scene else (.5, .5)
+                clip = prepare_layout_panel(settings, folder, clip, photo, (0, 0, width, height), focus,
                                             name=stamp, width=width, height=height, fps=fps, source_crop=source_crop)
             else:
                 # Native and OpenFilm both aspect-fit the source. Enlarge to cover the canvas completely.
                 ratio = (info["display_width"] / info["display_height"]) / (width / height)
                 scale = max(ratio, 1 / ratio)
                 clip["clip"] = {"scale_x": scale, "scale_y": scale}
+            if scene:
+                animate(clip, scene["style"], fps)
             footage.append(clip)
             continue
 
         intersections = [(cut, base, photo) for cut, (base, photo) in enumerate(primary)
                          if base["start"] < last and first < base["start"] + base["duration"]]
         free_background = layout.kind == "scene_window" or all(cut in portrait_shots for cut, _, _ in intersections)
-        if not free_background:
+        cutout = scene and scene["style"] == "cutout"
+        if cutout and (len(intersections) != 1 or intersections[0][2]):
+            raise ProductionError("局部白边人物需要同一段连续实拍")
+        if not free_background and not cutout:
             matte = folder / f"{stamp}-background.png"
             draw_layout_background(matte, layout, width, height)
             mattes.append({**clip, "source": str(matte), "source_start": 0, "source_duration": duration})
@@ -279,8 +289,13 @@ def broll_tracks(
             footage.append(prepare_layout_panel(
                 settings, folder, clip, photo, rect, layout.top_focus, name=f"{stamp}-insert",
                 width=width, height=height, fps=fps, fit=layout.top_fit, background=layout.background,
-                source_crop=source_crop, edge=edge if free_background else None,
+                source_crop=source_crop, edge=edge if free_background or cutout else None,
+                corner_radius=round(width * .028) if scene and scene["style"] == "window" else 0,
             ))
+            if scene:
+                animate(footage[-1], scene["style"], fps)
+                if scene["style"] == "window":
+                    footage[-1]["_caption_outside_panel"] = True
         if free_background:
             continue
         # One silent crop per intersecting primary clip, including cuts inside one B-roll insert.
@@ -296,13 +311,20 @@ def broll_tracks(
                        **({"beauty": base["beauty"]} if base.get("beauty") else {}),
                        "source_start": 0 if is_photo else base["source_start"] + offset,
                        "source_duration": end_offset - offset}
+            if cutout:
+                layers = cutout_layers(settings, speaker, scene, width, height, fps)
+                if layers:
+                    mattes.append(layers[0])
+                    cutouts.append(layers[1])
+                    continue
             rect, edge = overlap_panel(layout, layout.main_rect)
             speakers.append(prepare_layout_panel(
                 settings, folder, speaker, is_photo, rect, layout.bottom_focus, name=f"{stamp}-main-{cut}",
                 width=width, height=height, fps=fps, edge=edge,
             ))
     return [{"type": "video", "name": name, "segments": segments} for name, segments in (
-        ("补充镜头底板", mattes), ("补充镜头", footage), ("补充镜头人物", speakers), ("素材动效", accents),
+        ("补充镜头底板", mattes), ("补充镜头", footage), ("补充镜头人物", speakers),
+        ("白边人物", cutouts), ("素材动效", accents),
     ) if segments]
 
 

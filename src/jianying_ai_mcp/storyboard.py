@@ -2097,6 +2097,7 @@ def compile_episode(
                                    "fade_in": raw.get("dialogue_fade_in") is True,
                                    "fade_out": raw.get("dialogue_fade_out") is True,
                                    "volume": beat.shot.get("volume", 1.0)})
+            beat.shot["_audible_stem"] = dialogue_parts[-1]["volume"] > 0
             beat.shot["volume"] = 0
         authored = (raw.get("caption") or {}).get("cues")
         if authored is not None and not raw.get("captions", True):

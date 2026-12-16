@@ -306,7 +306,7 @@ def _soft_splice(left, right, previous, splice, captions):
             layer(left, edge, left["source_start"] + left["source_duration"] - _clock(1), *previous["end_pose"])]
 
 
-def direct(plans, tracks, captions, cache, width, height, fps):
+def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
     main = next(t["segments"] for t in tracks if t["name"] == "主画面")
     if (width, height, fps) != (1080, 1920, 30) or not isinstance(plans, list) or len(main) != len(plans):
         raise ProductionError("口播镜头设计需要匹配的 1080×1920、30 fps 取段")
@@ -314,6 +314,10 @@ def direct(plans, tracks, captions, cache, width, height, fps):
     body = SPEAKER_FONT if jianying_font_file(FontType[SPEAKER_FONT].value) else None
     display = SPEAKER_DISPLAY if jianying_font_file(FontType[SPEAKER_DISPLAY].value) else None
     report = {"camera": [], "marks": [], "splices": [], "review": [], "font": body, "display": display}
+    if scenes:
+        report["illustrations"] = scenes
+        report["review"].extend({"at": s["frames"][0]/fps, "reason": s["fallback"]}
+                                for s in scenes if "fallback" in s)
     if not body:
         report["review"].append({"at": 0., "reason": "缺少口播正文字体，沿用普通字幕并检查断行"})
     if not display:
@@ -359,7 +363,8 @@ def direct(plans, tracks, captions, cache, width, height, fps):
                 splice.update(delta_px=[round(width*dx), round(height*dy)], height_change=round(change, 3))
                 if dx < .035 and dy < .025 and change < .12:
                     splice["status"] = "aligned"
-                    if plan.get("quiet_splice") and plan.get("frame_clock") == "floor" and not inserts:
+                    clear = not any(left < _clock(a+3) and _clock(a-3) < right for left, right in inserts)
+                    if plan.get("quiet_splice") and plan.get("frame_clock") == "floor" and clear:
                         blends.extend(_soft_splice(main[len(poses)-2], clip, old, splice, captions))
                         if splice.get("motion") in ("unreadable", "review"):
                             report["review"].append({"take": i, "at": a/fps,
@@ -395,10 +400,18 @@ def direct(plans, tracks, captions, cache, width, height, fps):
         y = max(.552, bottom + .067)
         for item in captions:
             if clip["start"] <= item["start"] < clip["start"] + clip["duration"]:
-                if not _style(item, plan, body, display or body, y):
+                scene = next((s for s in scenes if _clock(s["frames"][0]) <= item["start"] <
+                              _clock(s["frames"][1])), None)
+                baseline = {"stacked": .745, "cutout": .754, "push": .772, "pull": .772}.get(
+                    scene["style"], y) if scene else y
+                if not _style(item, plan, body, display or body, baseline):
                     report["review"].append({"at": item["start"] / 1e6, "reason": "长句保留原排版，需检查读时与断行"})
-    if not inserts and all(p.get("frame_clock") == "floor" for p in plans):
-        _align_targets([*main, *captions, *tags, *blends])
+                elif scene and scene["style"] == "window":
+                    item["_caption_exclusions"].append([0, .62, 1, 1])
+    if (not inserts or scenes) and all(p.get("frame_clock") == "floor" for p in plans):
+        pictures = [s for t in tracks if t["type"] == "video" and t["name"].startswith(("补充镜头", "白边人物"))
+                    for s in t["segments"]] if scenes else []
+        _align_targets([*main, *captions, *tags, *blends, *pictures])
         report["frame_clock"] = "floor"
     if blends:
         tracks.append({"type": "video", "name": "同题接话", "segments": blends})
@@ -416,7 +429,8 @@ def readback(content: dict, manifest: dict) -> dict:
     counts = {"pictures": 0, "labels": 0, "stems": 0, "keys": 0}
     for track in manifest["tracks"]:
         name = track["name"]
-        if name not in ("主画面", "同题接话") and not name.startswith(("口播题签 ", "旁白 ")):
+        panel = name.startswith(("补充镜头", "白边人物"))
+        if not panel and name not in ("主画面", "同题接话") and not name.startswith(("口播题签 ", "旁白 ")):
             continue
         rows = actual.get(name, [])
         if len(track["segments"]) != len(rows):
@@ -444,7 +458,11 @@ def readback(content: dict, manifest: dict) -> dict:
                         if any(saved.get(f"fade_{k}_duration") != v for k, v in fade.items()):
                             raise ValueError(f"原声气口淡化回读不符，起点 {at} 微秒")
                     continue
-                if name == "同题接话":
+                if panel:
+                    if row["volume"] != 0:
+                        raise ValueError(f"补镜必须静音，起点 {at} 微秒")
+                    counts["scene_layers"] = counts.get("scene_layers", 0) + 1
+                elif name == "同题接话":
                     if abs(row["clip"]["alpha"] - clip["clip"]["alpha"]) > 1e-5 or row["volume"] != 0:
                         raise ValueError(f"接话过渡透明度或静音回读不符，起点 {at} 微秒")
                     counts["blend_frames"] = counts.get("blend_frames", 0) + 1

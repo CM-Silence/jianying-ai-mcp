@@ -217,6 +217,7 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
             "script_table_path": lock["script_table_path"],
             "lock_path": str(folder / "lock.json"), "receipt_path": str(folder / "receipt.json"),
             "version": lock["version"], "recipe": lock["recipe"], "modules": lock["modules"],
+            **({"illustrations": lock["illustrations"]} if "illustrations" in lock else {}),
             "reason": lock["reason"], "alternatives": lock["alternatives"], "notes": lock["notes"],
             "checks": lock["checks"], "topics": lock.get("topics", []), "speaker_review": result.get("speaker_review"),
             "caption_count": len(result.get("caption_readback", [])) if not dry_run else None,
@@ -355,7 +356,7 @@ def assemble_batch(settings: Settings, jobs: list[SeriesJob], *, dry_run: bool =
 def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
     try:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
-        if not isinstance(lock, dict) or lock.get("version") not in ("1.0", "1.1", VERSION):
+        if not isinstance(lock, dict) or lock.get("version") not in ("1.0", "1.1", "1.2", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

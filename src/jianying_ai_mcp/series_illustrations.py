@@ -1,0 +1,238 @@
+"""Bind reviewed actions to speech after pacing. No stock searches, copywriting or new audio."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+
+from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_scene_keys
+from .media_info import parse_media_info
+from .production_graphics import absolute_file
+from .series_assembly import FPS
+from .series_recipes import Illustration
+from .storyboard import _normalise
+
+
+@dataclass(frozen=True)
+class Moment:
+    topic: int
+    take: int
+    cue: int
+    first: int
+    last: int
+
+
+def _match(action: Illustration, timeline, cues, directions) -> Moment | None:
+    """A unique positive anchor in one subject. A take boundary is never a trigger."""
+    found = []
+    for i, row in enumerate(timeline):
+        if row["role"] not in ("claim", "condition", "evidence", "step", "result"):
+            continue
+        if action.source_id and row["source_id"] != action.source_id:
+            continue
+        start, stop = row["frames"]
+        a, b = row["source_frames"]
+        def frame(ms):
+            return start + round((round(ms * FPS / 1000) - a) * (stop-start) / (b-a))
+        marks = [(row["first"], start, row["topic"])]
+        marks.extend((m["first_cue"], m["frame"], m["topic"]) for m in row.get("subtopics", []))
+        marks.append((row["last"] + 1, stop, None))
+        source = cues[row["source_id"]]
+        for (n, left, topic), (limit, right, _) in zip(marks, marks[1:]):
+            for j in range(n, limit):
+                if action.cue and action.cue != j:
+                    continue
+                begin = source[j-1]
+                if not any(t in begin["text"] for t in action.anchors):
+                    continue
+                text = begin["text"]
+                end = begin
+                if not all(t in text for t in action.anchors) and j+1 < limit:
+                    end = source[j]
+                    text += end["text"]
+                if (not all(t in text for t in action.anchors) or re.search(r"不需要|不要|不能|没有|并非|取消|[？?]", text)
+                        or _normalise(action.adds) in _normalise(text)):
+                    continue
+                first, last = max(left, frame(begin["start_ms"])), min(right, frame(end["end_ms"]))
+                if first-left <= 9:
+                    first = left
+                if right-last <= 9:
+                    last = right
+                # Keep both sides of a continuous-topic camera splice clear.
+                if ((row["join"] == "continue" and first-start < FPS//2)
+                        or (i+1 < len(timeline) and timeline[i+1]["join"] == "continue" and stop-last < FPS//2)
+                        or any(t["at"] < last and first < t["end"] for t in directions[i]["tags"])):
+                    continue
+                found.append(Moment(topic, i, j, first, last))
+                break
+    return found[0] if len(found) == 1 else None
+
+
+def _asset(settings, action, cameras):
+    if action.rights != "cleared":
+        raise ValueError("权限未确认")
+    path = absolute_file(action.source, "场景素材")
+    if path in cameras:
+        raise ValueError("不能把主讲当补镜")
+    record, receipt = {}, None
+    if action.origin == "jianying":
+        if (not action.resource_key or path.parent.name != "downloads" or path.parent.parent.name != "stock_web"
+                or not re.fullmatch(r"[0-9a-f]{32}", path.stem)):
+            raise ValueError("缺剪映场景回执")
+        receipt = path.parent.parent / "candidates" / (path.stem + ".json")
+        record = json.loads(receipt.read_text(encoding="utf-8-sig"))
+        if (not isinstance(record, dict) or any(record.get(k) != v for k, v in {
+                "candidate_id": path.stem, "resource_key": action.resource_key,
+                "asset_type": "video", "acquisition": "official_download",
+        }.items()) or not is_stock_scene(record)):
+            raise ValueError("剪映实景编号、类型或下载记录不符")
+    elif action.resource_key or stock_origin(stock_roots(settings), path) or path.parent.parent.name == "stock_web":
+        raise ValueError("库存素材不能标为用户实拍")
+    info = parse_media_info(settings, str(path))["media_info"]
+    if info["type"] == "image" and not action.start_ms and not action.end_ms:
+        length = 3 * FPS
+    elif info["type"] == "video":
+        duration = (info.get("video_duration") or info["duration"] or 0) * 1000
+        end = action.end_ms or duration
+        if end > duration + .5:
+            raise ValueError("场景出点越界")
+        length = int((end - action.start_ms) * FPS / 1000)
+    else:
+        raise ValueError("仅接受视频或未指定时段的用户图片")
+    return path, receipt, stock_scene_keys(record, path), length, info["display_width"]/info["display_height"]
+
+
+def _focus(box, aspect, target, margin):
+    """Convert action bounds into cover-crop offsets, excluding unsafe reframes."""
+    anchors = []
+    for lo, hi, visible in zip(box[:2], box[2:], (min(1., target/aspect), min(1., aspect/target))):
+        offset = max(0., min(1.-visible, (lo+hi-visible)/2))
+        if lo < offset + visible*margin or hi > offset + visible*(1-margin):
+            return None
+        anchors.append(round(offset/(1-visible), 6) if visible < 1 else .5)
+    return anchors
+
+
+def _treatments(action, aspect, recent, previous, last_panel):
+    """Select a crop before considering variety. Never force a wide action to fill a portrait canvas."""
+    full = _focus(action.subject_box, aspect, 9/16, .045)
+    if full and previous not in ("push", "pull"):
+        detail = next((s for s in reversed(recent) if s in ("push", "pull")), None)
+        yield "pull" if detail == "push" else "push", {"kind": "full"}, full
+    if previous in ("stacked", "cutout", "window"):
+        return
+    panels = ["stacked", "cutout", "window"]
+    if last_panel:
+        index = panels.index(last_panel) + 1
+        panels = panels[index:] + panels[:index]
+    for style in panels:
+        if style == last_panel:
+            continue
+        if style == "window":
+            rect = [.072, .635, .856, .271]
+            focus = _focus(action.subject_box, aspect, rect[2]/rect[3]*9/16, .025)
+            if focus:
+                yield style, {"kind": "scene_window", "rect": rect, "broll_focus": focus}, focus
+        else:
+            split = .408 if style == "cutout" else .358
+            feather = .036 if style == "cutout" else 0
+            focus = _focus(action.subject_box, aspect, 9/16/(split+feather/2), .035)
+            if focus:
+                yield style, {"kind": "stacked", "split": split, "focus": [.5, .37], "broll_focus": focus,
+                              "background": "#F7D562", "feather": feather}, focus
+
+
+def _caption_edges(spec):
+    """Use the same word pages, holds and rate conversion as the script table."""
+    from .video_script import _scenes
+    return [[(round((s["at"]+c["at"])*FPS), round((s["at"]+c["end"])*FPS))
+             for c in s["caption_cues"]] for s in _scenes(spec, {})]
+
+
+def _interval(moment, pages, boundary, available, detail):
+    """Do not split one readable page between two caption baselines."""
+    first, end = moment.first, moment.last
+    for a, b in pages:
+        if a < first < b:
+            first = a if first-a <= 2 else b
+        if a < end < b and b-end <= 8:
+            end = b
+    last = min(end, first + min(available, 99 if detail else 158))
+    if 0 < boundary-last < 18:
+        last = boundary-18
+    for a, b in pages:
+        if a < last < b:
+            last = a
+    if last-first >= (51 if detail else 66):
+        return first, last
+    return None
+
+
+def illustrate(settings, job, spec, audit, cues, inputs):
+    if not job.illustrations:
+        return
+    notes, modules = audit["notes"], audit["modules"]
+    if (job.overrides.picture == "camera" or modules["picture"] != "camera" or modules["motion"] != "speaker"
+            or spec["broll"]):
+        notes.append("保留指定主讲、证据、图卡或操作，不添加示意镜头")
+        return
+    candidates = []
+    for i, action in enumerate(job.illustrations, 1):
+        moment = _match(action, audit["timeline"], cues, spec["speaker_edit"])
+        if moment is None:
+            notes.append(f"场景 {i} 未找到唯一可用的原话位置，保留主讲")
+        else:
+            candidates.append((moment, i, action))
+    cameras = {Path(s.source).resolve() for s in job.source_subtitles}
+    used, topics, styles = set(), set(), []
+    last_panel, end = None, -FPS
+    total = audit["timeline"][-1]["frames"][1]
+    remaining = total // 2
+    pages = _caption_edges(spec) if candidates else []
+    # Prefer an explicit binding, then the user's footage. Do not reuse an action across topics.
+    for m, i, action in sorted(candidates, key=lambda v: (v[0].topic, not v[2].source_id, v[2].origin != "provided")):
+        if m.topic in topics or (m.first != end and m.first-end < FPS):
+            notes.append(f"场景 {i} 同题已有画面或回到主讲时间过短，跳过")
+            continue
+        try:
+            path, receipt, keys, length, aspect = _asset(settings, action, cameras)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, ZeroDivisionError):
+            notes.append(f"场景 {i} 来源、权限、格式或可用区间未核实，保留主讲")
+            continue
+        if used & keys:
+            notes.append(f"场景 {i} 已使用同一素材，跳过")
+            continue
+        for style, layout, focus in _treatments(action, aspect, styles, styles[-1] if styles else None, last_panel):
+            detail = layout["kind"] == "full"
+            left, boundary = audit["topics"][m.topic-1]["frames"]
+            span = _interval(m, pages[m.take], boundary, min(length, remaining), detail)
+            if not span:
+                continue
+            first, last = span
+            if first < max(left, end) or last > boundary or (first == end and first != left):
+                continue
+            frames = [first, last]
+            row = {"topic": m.topic, "frames": frames, "style": style, "focus": focus}
+            spec["speaker_edit"][m.take].setdefault("illustrations", []).append(row)
+            spec["broll"].append({"source": str(path), "source_start": action.start_ms/1000, "at": first/FPS,
+                                  "duration": (last-first)/FPS, "speed": 1, "layout": layout})
+            audit.setdefault("illustrations", []).append({
+                **row, "index": i, "source_id": audit["timeline"][m.take]["source_id"], "cue": m.cue,
+                "origin": action.origin, "resource_key": action.resource_key, "adds": action.adds,
+            })
+            if receipt:
+                inputs.add(str(receipt))
+            remaining -= last-first
+            topics.add(m.topic)
+            used.update(keys)
+            styles.append(style)
+            end = last
+            if not detail:
+                last_panel = style
+            break
+        else:
+            notes.append(f"场景 {i} 动作会被裁掉、构图重复或停留不足，保留主讲")
+    if styles:
+        modules["illustrations"] = styles
+        notes.append("示意镜头跟随原话，只说明可见动作，不充当案例证据。请核对裁切和人物边缘")

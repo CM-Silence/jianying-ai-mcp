@@ -1,0 +1,160 @@
+"""The episode facts stay unchanged. All scene choices come from a reviewed local intake."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from pydantic import ValidationError
+
+from jianying_ai_mcp.config import Settings
+from jianying_ai_mcp.picture_pacing import check_layout_spacing
+from jianying_ai_mcp.production_graphics import ProductionError
+from jianying_ai_mcp.series_illustrations import Moment, _asset, _focus, _interval, illustrate
+from jianying_ai_mcp.series_recipes import Illustration, Intake, SeriesFacts
+from jianying_ai_mcp.speaker_scenes import animate, bind_scenes, cutout_layers
+from tests.test_series import VIDEO
+
+
+class ActionSelectionTests(TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.settings = Settings(self.root / "drafts", self.root, None)
+        self.probe = self.enterContext(patch("jianying_ai_mcp.series_illustrations.parse_media_info", return_value={
+            "media_info": {"type": "video", "duration": 8, "display_width": 1920, "display_height": 1080}}))
+        self.data = {"series": "试片", "episode": "甲", "title": "如何配货", "subject": "配货",
+                     "source_subtitles": [{"source_id": "a", "source": VIDEO, "transcript_srt_path": "a.srt"}]}
+        self.words = ["条码核对", "货架布局", "发货单号", "打包流程", "快递面单", "装车顺序"]
+        self.actions = []
+        for i, word in enumerate(self.words):
+            path = self.root / f"{i}.mp4"
+            path.touch()
+            self.actions.append(dict(source=str(path), origin="provided", rights="cleared", anchors=[word],
+                                     subject_box=[.16 if i%2 else .43, .2, .82 if i%2 else .55, .6],
+                                     adds=f"工位{i}的手部操作细节"))
+        self.cues = {"a": [{"text": word, "start_ms": 5000*i, "end_ms": 5000*i+3000}
+                            for i, word in enumerate(self.words)]}
+        self.pages = [[(i*150, i*150+90) for i in range(len(self.words))]]
+        self.enterContext(patch("jianying_ai_mcp.series_illustrations._caption_edges", return_value=self.pages))
+        self.row = dict(scene=1, source_id="a", first=1, last=6, role="evidence", topic=1, join="new_topic",
+                        frames=[0, 900], source_frames=[0, 900],
+                        subtopics=[dict(topic=i+1, frame=i*150, first_cue=i+1) for i in range(1, 6)])
+        self.spec = {"speaker_edit": [{**self.row, "frame_clock": "floor", "tags": []}], "broll": []}
+        self.audit = {"timeline": [self.row], "notes": [], "modules": {"picture": "camera", "motion": "speaker"},
+                      "topics": [dict(topic=i+1, frames=[i*150, (i+1)*150]) for i in range(6)]}
+
+    def select(self, actions, **overrides):
+        job = Intake(**self.data, illustrations=actions, overrides=overrides)
+        inputs = set()
+        illustrate(self.settings, job, self.spec, self.audit, self.cues, inputs)
+        return inputs
+
+    def test_distinct_crops_on_subtopics_within_one_take_and_bounded_coverage(self):
+        self.select(self.actions)
+        picked = self.audit["illustrations"]
+        self.assertEqual([s["style"] for s in picked], ["push", "stacked", "pull", "cutout", "push"])
+        self.assertLessEqual(sum(s["frames"][1]-s["frames"][0] for s in picked), 450)
+        self.assertEqual(self.row["frames"], [0, 900])
+        self.assertTrue(all(b["speed"] == 1 for b in self.spec["broll"]))
+
+    def test_camera_override_and_critical_operation_take_precedence(self):
+        self.select(self.actions, picture="camera")
+        self.audit["modules"]["picture"] = "operation"
+        self.select(self.actions)
+        self.assertEqual(self.spec["broll"], [])
+        self.probe.assert_not_called()
+
+    def test_unknown_rights_off_topic_camera_short_or_negated_actions_do_not_fill_time(self):
+        self.cues["a"][4]["text"] = "不需要快递面单"
+        self.select([{**self.actions[0], "rights": "unknown"}, {**self.actions[1], "source": VIDEO},
+                     {**self.actions[2], "end_ms": 250}, {**self.actions[3], "source": "missing"},
+                     self.actions[4], {**self.actions[5], "anchors": ["无人机拍摄"]}])
+        self.assertEqual(self.spec["broll"], [])
+
+    def test_pin_resolves_an_ambiguous_anchor_and_cannot_cross_another_topic(self):
+        self.cues["a"][2]["text"] = self.words[0]
+        self.select([self.actions[0], {**self.actions[0], "source_id": "a", "cue": 3},
+                     {**self.actions[1], "anchors": [self.words[1], self.words[0]]}])
+        self.assertEqual([(a["index"], a["cue"]) for a in self.audit["illustrations"]], [(2, 3)])
+
+    def test_same_topic_does_not_restart_effect_or_win_a_second_camera_join(self):
+        self.row["join"] = "continue"
+        self.row["subtopics"] = self.row["subtopics"][2:]
+        self.audit["topics"][0]["frames"][1] = 450
+        self.select(self.actions[:3])
+        self.assertEqual([a["index"] for a in self.audit["illustrations"]], [2])
+
+    def test_no_repeated_source_and_no_alternating_two_splits_without_a_detail(self):
+        self.select([self.actions[1], {**self.actions[2], "source": self.actions[1]["source"]}, self.actions[3]])
+        self.assertEqual(len(self.spec["broll"]), 1)
+
+    def test_provenance_requires_official_matching_video_and_receipt_enters_replay(self):
+        file = self.root / "stock_web/downloads" / ("b"*32 + ".mp4")
+        receipt = self.root / "stock_web/candidates" / (file.stem+".json")
+        for p in (file, receipt):
+            p.parent.mkdir(parents=True)
+            p.touch()
+        action = {**self.actions[0], "origin": "jianying", "source": str(file), "resource_key": "123456789"}
+        record = dict(candidate_id=file.stem, resource_key="123456789", asset_type="video",
+                      acquisition="official_download")
+        for bad in ({"origin": "provided", "resource_key": None}, {"resource_key": "987654321"}):
+            receipt.write_text(json.dumps(record))
+            with self.assertRaises(ValueError):
+                _asset(self.settings, Illustration(**{**action, **bad}), set())
+        for bad in (dict(asset_type="audio"), dict(candidate_id="x"), dict(acquisition="preview")):
+            receipt.write_text(json.dumps({**record, **bad}))
+            with self.assertRaises(ValueError):
+                _asset(self.settings, Illustration(**action), set())
+        receipt.write_text(json.dumps(record))
+        self.assertEqual(self.select([action, self.actions[1]]), {str(receipt)})
+
+    def test_form_has_no_effects_and_bad_metadata_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            SeriesFacts(content_type="decision", facts=[], illustrations=self.actions)
+        for invalid in (dict(style="push"), dict(subject_box=[.1, .2, .1, .3]), dict(start_ms=50, end_ms=30),
+                        dict(source_id="a"), dict(anchors=[""])):
+            with self.assertRaises(ValidationError):
+                Illustration(**{**self.actions[0], **invalid})
+
+    def test_crop_keeps_the_whole_action_and_end_never_bisects_a_page(self):
+        self.assertIsNone(_focus([.1, .3, .9, .7], 16/9, 9/16, .04))
+        self.assertGreater(_focus([.6, .3, .8, .7], 16/9, 9/16, .04)[0], .7)
+        m = Moment(1, 0, 1, 0, 180)
+        self.assertEqual(_interval(m, [(0, 94), (94, 180)], 180, 120, False), (0, 94))
+        self.assertIsNone(_interval(m, [(0, 180)], 180, 120, False))
+
+
+class SceneDirectionTests(TestCase):
+    def test_a_muted_camera_only_counts_when_its_synchronized_voice_is_on(self):
+        shot = {"_caption_talk": True, "volume": 0, "frames": 600}
+        inserts = [{"start_frame": a, "end_frame": a+80, "layout": {"kind": kind}}
+                   for a, kind in ((0, "stacked"), (150, "full"), (350, "stacked"))]
+        with self.assertRaises(ProductionError):
+            check_layout_spacing([shot], inserts, 30, set())
+        result = check_layout_spacing([{**shot, "_audible_stem": True}], inserts, 30, set())
+        self.assertFalse(result["violations"])
+
+    def test_camera_join_and_subject_boundaries_are_validated_before_render(self):
+        scene = dict(style="cutout", frames=[90, 180], topic=2, focus=[.5, .5])
+        plan = dict(frames=[0, 200], topic=1, frame_clock="floor", subtopics=[dict(frame=80, topic=2)],
+                    illustrations=[scene])
+        row = {"start_frame": 90, "end_frame": 180, "layout": {"kind": "stacked"}}
+        bind_scenes([plan], [row])
+        self.assertEqual(row["speaker_scene"], scene)
+        for change in (dict(style="window"), dict(topic=1), dict(frames=[50, 180]), dict(focus=[1.1, .4])):
+            with self.assertRaises(ProductionError):
+                bind_scenes([{**plan, "illustrations": [{**scene, **change}]}], [row])
+
+    def test_offline_portrait_falls_back_and_split_motion_is_locked_to_seam(self):
+        scene = dict(style="cutout")
+        with patch("jianying_ai_mcp.speaker_scenes.portrait_layers", side_effect=ProductionError("no subject")):
+            self.assertIsNone(cutout_layers(None, {}, scene, 1080, 1920, 30))
+        self.assertEqual(scene["style"], "stacked")
+        self.assertIn("fallback", scene)
+        clip = {"clip": {"scale_x": 1., "transform_y": .65}, "duration": 2_000_000}
+        animate(clip, "stacked", 30)
+        for scale, pos in zip(clip["keyframes"][::2], clip["keyframes"][1::2]):
+            self.assertAlmostEqual(pos["value"]-.35*scale["value"], .3)
+            self.assertLess(pos["time"], clip["duration"])

@@ -360,7 +360,7 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         proof, picture = {}, "camera"
     if override.picture and override.picture != picture:
         raise NeedsReview("指定画面无法满足证据或操作要求")
-    if not proof:
+    if not proof and not job.illustrations:
         notes.append("没有可补充事实的镜头，使用主讲原画")
     card = _comparison(job, ordered)
     last = ordered[-1]

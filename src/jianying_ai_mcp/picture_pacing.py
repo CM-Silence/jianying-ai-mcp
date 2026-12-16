@@ -64,7 +64,9 @@ def check_layout_spacing(shots, inserts, fps, portrait_beats, *, collect_issues=
         # Media on the main track displaces the speaker. A visual insert over a
         # talk beat uses the same source audio and captions as the underlying beat.
         standalone_media = shot.get("kind") == "media" or shot.get("_caption_talk") is False
-        muted_talk = shot.get("volume") == 0 and shot.get("_caption_talk", shot.get("kind") == "talk")
+        # An isolated mic still carries this shot's speech on a synchronized track.
+        muted_talk = (shot.get("volume") == 0 and not shot.get("_audible_stem")
+                      and shot.get("_caption_talk", shot.get("kind") == "talk"))
         excluded = speech_edit and not special and (standalone_media or muted_talk)
         if (key, excluded) == last_kind:
             history[-1].update(end_s=end / fps, last_scene=base + 1)

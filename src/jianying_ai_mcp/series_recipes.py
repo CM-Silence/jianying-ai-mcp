@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.2"
+VERSION = "1.3"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -77,6 +77,36 @@ class Visual(Record):
         return self
 
 
+class Illustration(Record):
+    """Editor-reviewed visible action. It can illustrate speech but cannot prove a fact."""
+
+    origin: Literal["provided", "jianying"]
+    source: str = Field(min_length=1)
+    resource_key: str | None = Field(default=None, pattern=r"^[0-9]{6,30}$")
+    rights: Rights = "unknown"
+    anchors: list[str] = Field(min_length=1, max_length=4)
+    adds: str = Field(min_length=4, max_length=120)
+    # Bounds of the action throughout the selected range, in the upright source.
+    subject_box: list[float] = Field(min_length=4, max_length=4)
+    start_ms: int = Field(ge=0, default=0)
+    end_ms: int | None = Field(default=None, gt=0)
+    source_id: str | None = Field(default=None, min_length=1)
+    cue: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def check_action(self):
+        x, y, r, b = self.subject_box
+        if not (0 <= x < r <= 1 and 0 <= y < b <= 1):
+            raise ValueError("subject_box 需为素材画面内的 [左,上,右,下] 归一化坐标")
+        if any(not 2 <= len(a) <= 24 for a in self.anchors) or len(set(self.anchors)) != len(self.anchors):
+            raise ValueError("anchors 需要不重复的原话短语，每个 2–24 字")
+        if (self.source_id is None) != (self.cue is None):
+            raise ValueError("指定原话位置时须同时填写 source_id 和 cue")
+        if self.end_ms is not None and self.end_ms <= self.start_ms:
+            raise ValueError("镜头可用区间的终点须晚于起点")
+        return self
+
+
 class Measure(Record):
     source_id: str
     cue: int = Field(ge=1)
@@ -126,6 +156,7 @@ class Intake(Record):
     batch_rights: Rights = "unknown"
     source_subtitles: list[Source] = Field(default_factory=list)
     visuals: list[Visual] = Field(default_factory=list)
+    illustrations: list[Illustration] = Field(default_factory=list, max_length=120)
     measures: list[Measure] = Field(default_factory=list)
     music: Music | None = None
     accent: LibrarySound | None = None

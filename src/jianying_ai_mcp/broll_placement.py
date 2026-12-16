@@ -222,7 +222,8 @@ def _read_placements(content: dict, compiled: dict) -> list[dict]:
     fps = compiled["manifest"]["draft"]["fps"]
     for row in compiled["broll"]:
         track = stock_track_name(row)
-        start = round(row["start_frame"] * 1_000_000 / fps)
+        start = (row["start_frame"] * 1_000_000 // fps if row.get("speaker_scene")
+                 else round(row["start_frame"] * 1_000_000 / fps))
         clip = expected[(track, start)]
         end = start + clip["duration"]
         segment = segments.get((track, start))
@@ -254,6 +255,7 @@ def _read_placements(content: dict, compiled: dict) -> list[dict]:
                      "transform": s["clip"]["transform"]} for s in speaker_segments
                     if "inset_rect" not in row and start <= s["target_timerange"]["start"] < end]
         readback.append({"shot_id": row.get("shot_id"), "layout": row["layout"], "track": track,
+                         **({"speaker_scene": row["speaker_scene"]} if "speaker_scene" in row else {}),
                          "segment_id": segment["id"], "target_range_us": segment["target_timerange"],
                          "selected_source_start_s": row["source_start"], "track_source_range_us": segment["source_timerange"],
                          "selected_source_duration_s": row["source_duration_us"] / 1e6,
