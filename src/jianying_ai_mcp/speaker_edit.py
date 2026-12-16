@@ -409,7 +409,7 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
                 elif scene and scene["style"] == "window":
                     item["_caption_exclusions"].append([0, .62, 1, 1])
     if (not inserts or scenes) and all(p.get("frame_clock") == "floor" for p in plans):
-        pictures = [s for t in tracks if t["type"] == "video" and t["name"].startswith(("补充镜头", "白边人物"))
+        pictures = [s for t in tracks if t["type"] == "video" and t["name"].startswith(("补充镜头", "白边人物", "分镜"))
                     for s in t["segments"]] if scenes else []
         _align_targets([*main, *captions, *tags, *blends, *pictures])
         report["frame_clock"] = "floor"
@@ -425,11 +425,12 @@ def readback(content: dict, manifest: dict) -> dict:
     materials = {m["id"]: m for group in ("videos", "audios", "texts")
                  for m in content["materials"].get(group, [])}
     fades = {m["id"]: m for m in content["materials"].get("audio_fades", [])}
-    props = {"uniform_scale": "KFTypeScaleX", "position_x": "KFTypePositionX", "position_y": "KFTypePositionY"}
+    props = {"uniform_scale": "KFTypeScaleX", "position_x": "KFTypePositionX", "position_y": "KFTypePositionY",
+             "rotation": "KFTypeRotation", "alpha": "KFTypeAlpha"}
     counts = {"pictures": 0, "labels": 0, "stems": 0, "keys": 0}
     for track in manifest["tracks"]:
         name = track["name"]
-        panel = name.startswith(("补充镜头", "白边人物"))
+        panel = name.startswith(("补充镜头", "白边人物", "分镜"))
         if not panel and name not in ("主画面", "同题接话") and not name.startswith(("口播题签 ", "旁白 ")):
             continue
         rows = actual.get(name, [])

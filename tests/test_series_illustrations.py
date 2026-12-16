@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -12,7 +13,7 @@ from pydantic import ValidationError
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.picture_pacing import check_layout_spacing
 from jianying_ai_mcp.production_graphics import ProductionError
-from jianying_ai_mcp.series_illustrations import Moment, _asset, _focus, _interval, illustrate
+from jianying_ai_mcp.series_illustrations import Moment, _asset, _focus, _interval, _sample_swatches, illustrate
 from jianying_ai_mcp.series_recipes import Illustration, Intake, SeriesFacts
 from jianying_ai_mcp.speaker_scenes import animate, bind_scenes, cutout_layers
 from tests.test_series import VIDEO
@@ -125,6 +126,38 @@ class ActionSelectionTests(TestCase):
         self.assertEqual(_interval(m, [(0, 94), (94, 180)], 180, 120, False), (0, 94))
         self.assertIsNone(_interval(m, [(0, 180)], 180, 120, False))
 
+    def test_parallel_to_detail_only_if_both_subjects_include_the_action(self):
+        for anchor, duration, option, expected in [
+            (self.words[1], 6000, "auto", 60), (self.words[2], 6000, "auto", 0),
+            (self.words[1], 3400, "auto", 0), (self.words[1], 6000, "simple", 0),
+        ]:
+            with self.subTest(anchor=anchor, duration=duration, option=option):
+                self.spec["broll"].clear()
+                self.spec["speaker_edit"][0].pop("illustrations", None)
+                self.audit.pop("illustrations", None)
+                self.cues["a"][1]["end_ms"] = 10000
+                self.pages[0][1:2] = [(150, 240)]
+                pages = [*self.pages[0][:2], (240, 300), *self.pages[0][2:]]
+                with patch("jianying_ai_mcp.series_illustrations._caption_edges", return_value=[pages]):
+                    self.select([self.actions[1], {**self.actions[2], "lead_anchor": anchor, "end_ms": duration}],
+                                scene_motion=option)
+                self.assertEqual(len(self.spec["broll"]), 2)
+                self.assertEqual(self.audit["illustrations"][-1].get("lead_frames", 0), expected)
+                self.assertAlmostEqual(self.spec["broll"][-1]["source_start"], expected/30)
+
+    def test_real_flat_color_patches_only(self):
+        import numpy as np
+        image = np.zeros((100, 100, 3), np.uint8)
+        for y, bgr in ((30, [191, 144, 113]), (40, [1, 2, 3]), (50, [60, 70, 80])):
+            image[y-4:y+4, 46:54] = bgr
+        action = Illustration(**self.actions[0], swatches=[[.5, y] for y in (.3, .4, .5)], end_ms=3000)
+        with patch("jianying_ai_mcp.series_illustrations.video_range_frames", return_value=[(.5, image)]):
+            self.assertEqual(_sample_swatches("file", action), [[113, 144, 191], [3, 2, 1], [80, 70, 60]])
+            image[27:31] = 0
+            self.assertFalse(_sample_swatches("file", action))
+        with self.assertRaises(ValidationError):
+            Illustration(**self.actions[0], swatches=[[.1, .1]]*3, end_ms=3000)
+
 
 class SceneDirectionTests(TestCase):
     def test_a_muted_camera_only_counts_when_its_synchronized_voice_is_on(self):
@@ -158,3 +191,28 @@ class SceneDirectionTests(TestCase):
         for scale, pos in zip(clip["keyframes"][::2], clip["keyframes"][1::2]):
             self.assertAlmostEqual(pos["value"]-.35*scale["value"], .3)
             self.assertLess(pos["time"], clip["duration"])
+
+    def test_expansion_has_no_repeat_or_dropped_frame_and_is_anchor_safe(self):
+        from jianying_ai_mcp.scene_motion import _relay
+        lead = 1_866_667
+        clip = {"clip": {"scale_x": 1., "transform_y": 0}, "start": 6_000_000,
+                "source_start": lead, "source_duration": 2_000_000, "duration": 2_000_000}
+        actor = {"panel_rect": [0, 694, 1080, 1226], "start": 1_000_000, "duration": 5_000_000,
+                 "source_duration": 5_400_000}
+        animate(clip, "pull", 30)
+        scene = {"frames": [180, 240], "lead_frames": 56}
+        with TemporaryDirectory() as tmp, patch("jianying_ai_mcp.scene_motion._sample") as sample:
+            sample.return_value = [(0, (), [(.42, .1, .68, .4)])]
+            panel, divider = _relay(Path(tmp), clip, actor, scene)
+            self.assertEqual(panel["source_duration"], clip["source_start"])
+            self.assertEqual(panel["start"]+panel["duration"], clip["start"])
+            self.assertEqual(clip["keyframes"][0]["time"], lead)
+            self.assertEqual(divider["volume"], 0)
+            scales = [p["value"] for p in panel["keyframes"] if p["property"] == "uniform_scale"]
+            self.assertEqual(scales[-1], clip["keyframes"][0]["value"])
+            actor = deepcopy(actor)
+            actor.pop("keyframes")
+            sample.return_value = [(0, (), [(.1, .1, .46, .4)])]
+            self.assertIsNone(_relay(Path(tmp), clip, actor, scene))
+            self.assertNotIn("keyframes", actor)
+            self.assertIn("fallback", scene)

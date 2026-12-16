@@ -6,6 +6,8 @@ from .production_graphics import ProductionError
 
 
 LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window"}
+MOVES = {"push": {"register", "expand", "swatch"}, "pull": {"register", "expand", "swatch"},
+         "stacked": set(), "cutout": {"print"}, "window": {"folio"}}
 
 
 def bind_scenes(plans, placements):
@@ -23,15 +25,30 @@ def bind_scenes(plans, placements):
         topic = next((key for start, key in reversed(marks) if start <= a), None)
         style = scene.get("style")
         focus = scene.get("focus")
+        move = scene.get("move")
         if (scene.get("frames") != [a, b] or not first <= a < b <= last or b-a < 30
                 or any(a < start < b for start, _ in marks) or topic != scene.get("topic") or topic in topics
                 or plan.get("frame_clock") != "floor" or style not in LAYOUTS or style == previous
                 or LAYOUTS[style] != row["layout"].get("kind") or "native_size" in row
+                or (move is not None and move not in MOVES[style])
                 or not isinstance(focus, list) or len(focus) != 2
                 or any(type(v) not in (float, int) or not 0 <= v <= 1 for v in focus)):
             raise ProductionError("口播分镜的主题、时码或构图与补镜冲突，请重新装配")
+        if move == "expand":
+            lead = scene.get("lead_frames")
+            if (previous != "stacked" or prior["frames"][1] != a or prior_plan is not plan
+                    or type(lead) is not int or not 42 <= lead <= 78 or a-lead-prior["frames"][0] < 36
+                    or row["source_start"]*30 < lead-1e-5 or row["speed"] != 1):
+                raise ProductionError("分镜接力需要相邻的子主题、同一段实拍和足够的连续源画面")
+        if move == "swatch":
+            colors = scene.get("colors")
+            if (not isinstance(colors, list) or not 3 <= len(colors) <= 5
+                    or any(not isinstance(c, list) or len(c) != 3 or
+                           any(type(v) is not int or not 0 <= v <= 255 for v in c) for c in colors)):
+                raise ProductionError("实物色票需要 3–5 个核对过的 RGB 取样")
         topics.add(topic)
         previous = style
+        prior, prior_plan = scene, plan
         row["speaker_scene"] = dict(scene)
 
 
@@ -65,7 +82,7 @@ def animate(clip, style, fps):
         values = [(0, 1.042), (7, 1.015), (16, 1.008), (count-1, 1.)]
     keys = []
     for frame, z in values:
-        at = round(frame * 1e6 / fps)
+        at = clip.get("source_start", 0) + round(frame * 1e6 / fps)
         keys.append({"property": "uniform_scale", "time": at, "value": round(scale*z, 6)})
         if style in ("stacked", "cutout", "foreground", "window"):
             distance = {"foreground": 1+y, "window": .56}.get(style, 1-y)

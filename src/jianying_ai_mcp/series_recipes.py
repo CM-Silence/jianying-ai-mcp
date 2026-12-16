@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.3"
+VERSION = "1.4"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -92,6 +92,9 @@ class Illustration(Record):
     end_ms: int | None = Field(default=None, gt=0)
     source_id: str | None = Field(default=None, min_length=1)
     cue: int | None = Field(default=None, ge=1)
+    # Optional extra facts from the editor's reusable action catalogue.
+    lead_anchor: str | None = Field(default=None, min_length=2, max_length=24)
+    swatches: list[list[float]] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def check_action(self):
@@ -104,6 +107,9 @@ class Illustration(Record):
             raise ValueError("指定原话位置时须同时填写 source_id 和 cue")
         if self.end_ms is not None and self.end_ms <= self.start_ms:
             raise ValueError("镜头可用区间的终点须晚于起点")
+        if self.swatches and (len(self.swatches) < 3 or self.end_ms is None or
+                              any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in self.swatches)):
+            raise ValueError("swatches 需要在指定区间中点标记 3–5 个位于动作框内的实物色块坐标")
         return self
 
 
@@ -138,6 +144,7 @@ class Overrides(Record):
     picture: Literal["camera", "proof", "operation"] | None = None
     card: Literal["none", "compare"] | None = None
     motion: Literal["still", "pair_reveal", "speaker"] | None = None
+    scene_motion: Literal["auto", "simple"] = "auto"
     pace: Literal["original", "adaptive"] | None = None
     splice: Literal["auto", "cut"] = "auto"
     sound: Literal["voice", "ducked"] | None = None

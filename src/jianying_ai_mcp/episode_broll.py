@@ -260,6 +260,12 @@ def broll_tracks(
             info = media[clip["source"]]
             photo = info["type"] == "image"
         if layout is None:
+            lead = 0
+            if scene and scene.get("move") == "expand":
+                lead = first - round((row["start_frame"]-scene["lead_frames"]) * 1_000_000 / fps)
+                if photo or clip["source_start"] < lead:
+                    raise ProductionError("接力展示需同一条可向前延伸的视频")
+                clip.update(source_start=clip["source_start"]-lead, source_duration=clip["source_duration"]+lead)
             if source_crop or needs_upright_copy(info) or scene:
                 focus = scene["focus"] if scene else (.5, .5)
                 clip = prepare_layout_panel(settings, folder, clip, photo, (0, 0, width, height), focus,
@@ -270,6 +276,8 @@ def broll_tracks(
                 scale = max(ratio, 1 / ratio)
                 clip["clip"] = {"scale_x": scale, "scale_y": scale}
             if scene:
+                if lead:
+                    clip.update(source_start=lead, source_duration=clip["source_duration"]-lead)
                 animate(clip, scene["style"], fps)
             footage.append(clip)
             continue
@@ -286,6 +294,8 @@ def broll_tracks(
             mattes.append({**clip, "source": str(matte), "source_start": 0, "source_duration": duration})
         if "native_size" not in row:
             rect, edge = overlap_panel(layout, layout.secondary_rect)
+            if cutout and scene.get("move") == "print":
+                rect, edge = (60, 94, 960, 690), None
             footage.append(prepare_layout_panel(
                 settings, folder, clip, photo, rect, layout.top_focus, name=f"{stamp}-insert",
                 width=width, height=height, fps=fps, fit=layout.top_fit, background=layout.background,
@@ -317,14 +327,24 @@ def broll_tracks(
                     mattes.append(layers[0])
                     cutouts.append(layers[1])
                     continue
+                if scene.get("move") == "print":
+                    rect = overlap_panel(layout, layout.secondary_rect)[0]
+                    footage[-1] = prepare_layout_panel(
+                        settings, folder, clip, photo, rect, layout.top_focus, name=f"{stamp}-plain",
+                        width=width, height=height, fps=fps, source_crop=source_crop,
+                    )
             rect, edge = overlap_panel(layout, layout.main_rect)
             speakers.append(prepare_layout_panel(
                 settings, folder, speaker, is_photo, rect, layout.bottom_focus, name=f"{stamp}-main-{cut}",
                 width=width, height=height, fps=fps, edge=edge,
             ))
+    back, front = [], []
+    if any((r.get("speaker_scene") or {}).get("move") for r in rows):
+        from .scene_motion import motion_layers
+        back, front = motion_layers(folder, rows, footage, speakers)
     return [{"type": "video", "name": name, "segments": segments} for name, segments in (
-        ("补充镜头底板", mattes), ("补充镜头", footage), ("补充镜头人物", speakers),
-        ("白边人物", cutouts), ("素材动效", accents),
+        ("补充镜头底板", mattes), *back, ("补充镜头", footage), ("补充镜头人物", speakers),
+        *front, ("白边人物", cutouts), ("素材动效", accents),
     ) if segments]
 
 

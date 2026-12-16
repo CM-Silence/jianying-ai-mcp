@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 import re
 
+import numpy as np
+
+from .caption_faces import video_range_frames
 from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_scene_keys
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
@@ -114,8 +117,9 @@ def _focus(box, aspect, target, margin):
     return anchors
 
 
-def _treatments(action, aspect, recent, previous, last_panel):
+def _treatments(action, aspect, recent, last_panel):
     """Select a crop before considering variety. Never force a wide action to fill a portrait canvas."""
+    previous = recent[-1] if recent else None
     full = _focus(action.subject_box, aspect, 9/16, .045)
     if full and previous not in ("push", "pull"):
         detail = next((s for s in reversed(recent) if s in ("push", "pull")), None)
@@ -169,6 +173,52 @@ def _interval(moment, pages, boundary, available, detail):
     return None
 
 
+def _sample_swatches(path, action):
+    """Read tiny, flat patches from the approved frame. Never invent a brand colour."""
+    source = {"source": str(path), "source_start": action.start_ms * 1000,
+              "source_duration": (action.end_ms-action.start_ms) * 1000}
+    frames = list(video_range_frames(source, [.5]))
+    if not frames:
+        return []
+    image = frames[0][1]
+    h, w = image.shape[:2]
+    pixels = []
+    for x, y in action.swatches:
+        i, j = round(x*w), round(y*h)
+        patch = image[max(0, j-3):j+4, max(0, i-3):i+4]
+        if patch.shape != (7, 7, 3) or np.std(patch, axis=(0, 1)).max() > 12:
+            return []
+        pixels.append(np.median(patch, axis=(0, 1))[::-1].astype(int).tolist())
+    return pixels if np.ptp(pixels, axis=0).max() >= 24 else []
+
+
+def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, length):
+    """Use a second angle only where the same physical action is relevant to both subjects."""
+    first, last = row["frames"]
+    style = row["style"]
+    if style == "cutout":
+        return {"move": "print"}
+    if style == "window":
+        return {"move": "folio"}
+    if style == "stacked":
+        return {}
+    if action.swatches:
+        colors = _sample_swatches(path, action)
+        return {"move": "swatch", "colors": colors} if colors else {}
+    prior = plan.get("illustrations", [])
+    if (action.lead_anchor and prior and previous and prior[-1]["style"] == "stacked"
+            and prior[-1]["frames"][1] == first and prior[-1]["topic"]+1 == moment.topic
+            and moment.cue > timeline["first"] and length >= last-first+42):
+        cue = cues[timeline["source_id"]][moment.cue-2]
+        if (action.lead_anchor in cue["text"] and not re.search(r"不需要|不要|不能|没有|并非|取消|[？?]", cue["text"])
+                and any(m["first_cue"] == moment.cue and m["frame"] == first for m in plan["subtopics"])):
+            start = prior[-1]["frames"][0]
+            for a, _ in pages:
+                if a-start >= 36 and 42 <= first-a <= 78 and last-a <= length:
+                    return {"move": "expand", "lead_frames": first-a}
+    return {"move": "register"} if not previous else {}
+
+
 def illustrate(settings, job, spec, audit, cues, inputs):
     if not job.illustrations:
         return
@@ -203,7 +253,7 @@ def illustrate(settings, job, spec, audit, cues, inputs):
         if used & keys:
             notes.append(f"场景 {i} 已使用同一素材，跳过")
             continue
-        for style, layout, focus in _treatments(action, aspect, styles, styles[-1] if styles else None, last_panel):
+        for style, layout, focus in _treatments(action, aspect, styles, last_panel):
             detail = layout["kind"] == "full"
             left, boundary = audit["topics"][m.topic-1]["frames"]
             span = _interval(m, pages[m.take], boundary, min(length, remaining), detail)
@@ -214,8 +264,15 @@ def illustrate(settings, job, spec, audit, cues, inputs):
                 continue
             frames = [first, last]
             row = {"topic": m.topic, "frames": frames, "style": style, "focus": focus}
-            spec["speaker_edit"][m.take].setdefault("illustrations", []).append(row)
-            spec["broll"].append({"source": str(path), "source_start": action.start_ms/1000, "at": first/FPS,
+            plan = spec["speaker_edit"][m.take]
+            if job.overrides.scene_motion == "auto":
+                row.update(_movement(action, path, m, row, plan, pages[m.take], styles, cues,
+                                     audit["timeline"][m.take], length))
+                if (action.lead_anchor or action.swatches) and row.get("move") not in ("expand", "swatch"):
+                    notes.append(f"场景 {i} 的前置语句、余量或色样不符，只用常规镜头")
+            plan.setdefault("illustrations", []).append(row)
+            source_start = action.start_ms/1000 + row.get("lead_frames", 0)/FPS
+            spec["broll"].append({"source": str(path), "source_start": source_start, "at": first/FPS,
                                   "duration": (last-first)/FPS, "speed": 1, "layout": layout})
             audit.setdefault("illustrations", []).append({
                 **row, "index": i, "source_id": audit["timeline"][m.take]["source_id"], "cue": m.cue,
