@@ -12,6 +12,18 @@ from jianying_ai_mcp.workflow import WorkflowProfile, load_video_workflow
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_series_guides_agree_on_topic_markers_and_splice_review(self) -> None:
+        for text in (
+            load_video_workflow(detail="brief")["workflow"],
+            load_video_workflow("dialogue", detail="profile")["profile_notes"],
+            load_video_workflow(section="plan")["workflow"],
+            load_video_workflow(section="edit")["production_guidance"],
+            load_video_workflow(section="prompts")["workflow"],
+        ):
+            with self.subTest(guide=text[:25]):
+                for field in ("topic", "subtopics", "checks.listen"):
+                    self.assertIn(field, text)
+
     def test_prompts_are_available_as_an_optional_bundled_section(self) -> None:
         guides = files("jianying_ai_mcp").joinpath("workflow_guides")
         prompts = guides.joinpath("prompts.md").read_text(encoding="utf-8")
