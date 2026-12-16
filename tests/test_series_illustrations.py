@@ -14,6 +14,7 @@ from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.draft_ops import native_position_keys
 from jianying_ai_mcp.picture_pacing import check_layout_spacing
 from jianying_ai_mcp.production_graphics import ProductionError
+from jianying_ai_mcp.series import _catalog
 from jianying_ai_mcp.series_illustrations import Moment, _asset, _focus, _interval, _sample_swatches, illustrate
 from jianying_ai_mcp.series_recipes import Illustration, Intake, SeriesFacts
 from jianying_ai_mcp.speaker_scenes import animate, bind_scenes, cutout_layers
@@ -38,7 +39,7 @@ class ActionSelectionTests(TestCase):
                                      adds=f"工位{i}的手部操作细节"))
         self.cues = {"a": [{"text": word, "start_ms": 5000*i, "end_ms": 5000*i+3000}
                             for i, word in enumerate(self.words)]}
-        self.pages = [[(i*150, i*150+90) for i in range(len(self.words))]]
+        self.pages = [[(i*150, i*150+90, word) for i, word in enumerate(self.words)]]
         self.enterContext(patch("jianying_ai_mcp.series_illustrations._caption_edges", return_value=self.pages))
         self.row = dict(scene=1, source_id="a", first=1, last=6, role="evidence", topic=1, join="new_topic",
                         frames=[0, 900], source_frames=[0, 900],
@@ -47,10 +48,10 @@ class ActionSelectionTests(TestCase):
         self.audit = {"timeline": [self.row], "notes": [], "modules": {"picture": "camera", "motion": "speaker"},
                       "topics": [dict(topic=i+1, frames=[i*150, (i+1)*150]) for i in range(6)]}
 
-    def select(self, actions, **overrides):
+    def select(self, actions, *, recent=(), **overrides):
         job = Intake(**self.data, illustrations=actions, overrides=overrides)
         inputs = set()
-        illustrate(self.settings, job, self.spec, self.audit, self.cues, inputs)
+        illustrate(self.settings, job, self.spec, self.audit, self.cues, inputs, recent=recent)
         return inputs
 
     def test_distinct_crops_on_subtopics_within_one_take_and_bounded_coverage(self):
@@ -60,6 +61,54 @@ class ActionSelectionTests(TestCase):
         self.assertLessEqual(sum(s["frames"][1]-s["frames"][0] for s in picked), 450)
         self.assertEqual(self.row["frames"], [0, 900])
         self.assertTrue(all(b["speed"] == 1 for b in self.spec["broll"]))
+
+    def test_action_shelf_is_a_local_snapshot_and_cannot_introduce_a_per_episode_binding(self):
+        path = self.root / "actions.json"
+        source = Intake(**self.data, illustrations=self.actions[:1], illustration_catalog_path=str(path))
+        for value in (None, {}, dict(version=2, illustrations=self.actions[1:]),
+                      dict(version=1, illustrations=[dict(self.actions[1], source_id="a", cue=1)])):
+            if value is not None:
+                path.write_text(json.dumps(value))
+            plain, notes = _catalog(source)
+            self.assertEqual(plain, source)
+            self.assertTrue(notes)
+        path.write_text(json.dumps(dict(version=1, illustrations=self.actions[1:])))
+        complete, notes = _catalog(source)
+        self.assertEqual(len(source.illustrations), 1)
+        self.assertEqual(len(complete.illustrations), len(self.actions))
+        self.assertEqual(complete.illustrations[0], source.illustrations[0])
+        self.assertFalse(notes)
+
+    def test_history_only_breaks_ties_between_compatible_assets_and_directions(self):
+        from jianying_ai_mcp.series_illustrations import _asset_id
+        other = {**self.actions[0], "source": self.actions[-1]["source"]}
+        history = [{"first_detail": "push", "first_panel": "stacked",
+                    "scene_assets": [_asset_id(Illustration(**self.actions[0]))]}]
+        self.select([self.actions[0], other, self.actions[1]], recent=history)
+        self.assertEqual([(s["index"], s["style"]) for s in self.audit["illustrations"]],
+                         [(2, "pull"), (3, "cutout")])
+        self.assertEqual(self.audit["scene_history"]["first_detail"], "pull")
+        self.assertEqual(self.audit["scene_history"]["first_panel"], "cutout")
+        self.assertNotIn(history[0]["scene_assets"][0], self.audit["scene_history"]["scene_assets"])
+
+    def test_ambiguous_repeated_action_inside_one_topic_and_anchor_trimmed_out_are_skipped(self):
+        self.row["subtopics"] = self.row["subtopics"][1:]
+        self.audit["topics"][0]["frames"][1] = 300
+        self.cues["a"][1]["text"] = self.words[0]
+        self.pages[0][1] = (150, 240, self.words[0])
+        self.select(self.actions[:1])
+        self.assertFalse(self.spec["broll"])
+        self.pages[0][0:1] = [(0, 60, "先准备"), (60, 90, self.words[0])]
+        self.select([{**self.actions[0], "source_id": "a", "cue": 1, "end_ms": 2000}])
+        self.assertFalse(self.spec["broll"])
+
+    def test_still_provided_by_the_editor_works_without_source_time_or_a_fake_business_claim(self):
+        self.probe.return_value = {"media_info": {"type": "image", "display_width": 900, "display_height": 1600}}
+        self.select(self.actions[:1])
+        self.assertEqual(self.audit["illustrations"][0]["origin"], "provided")
+        self.assertEqual(self.spec["broll"][0]["duration"], 3)
+        with self.assertRaises(ValueError):
+            _asset(self.settings, Illustration(**self.actions[0], end_ms=1200), set())
 
     def test_camera_override_and_critical_operation_take_precedence(self):
         self.select(self.actions, picture="camera")
@@ -77,6 +126,7 @@ class ActionSelectionTests(TestCase):
 
     def test_pin_resolves_an_ambiguous_anchor_and_cannot_cross_another_topic(self):
         self.cues["a"][2]["text"] = self.words[0]
+        self.pages[0][2] = (300, 390, self.words[0])
         self.select([self.actions[0], {**self.actions[0], "source_id": "a", "cue": 3},
                      {**self.actions[1], "anchors": [self.words[1], self.words[0]]}])
         self.assertEqual([(a["index"], a["cue"]) for a in self.audit["illustrations"]], [(2, 3)])
@@ -124,8 +174,8 @@ class ActionSelectionTests(TestCase):
         self.assertIsNone(_focus([.1, .3, .9, .7], 16/9, 9/16, .04))
         self.assertGreater(_focus([.6, .3, .8, .7], 16/9, 9/16, .04)[0], .7)
         m = Moment(1, 0, 1, 0, 180)
-        self.assertEqual(_interval(m, [(0, 94), (94, 180)], 180, 120, False), (0, 94))
-        self.assertIsNone(_interval(m, [(0, 180)], 180, 120, False))
+        self.assertEqual(_interval(m, [(0, 94, "一"), (94, 180, "二")], 180, 120, False), (0, 94))
+        self.assertIsNone(_interval(m, [(0, 180, "一")], 180, 120, False))
 
     def test_parallel_to_detail_only_if_both_subjects_include_the_action(self):
         for anchor, duration, option, expected in [
@@ -137,8 +187,8 @@ class ActionSelectionTests(TestCase):
                 self.spec["speaker_edit"][0].pop("illustrations", None)
                 self.audit.pop("illustrations", None)
                 self.cues["a"][1]["end_ms"] = 10000
-                self.pages[0][1:2] = [(150, 240)]
-                pages = [*self.pages[0][:2], (240, 300), *self.pages[0][2:]]
+                self.pages[0][1:2] = [(150, 240, "工位")]
+                pages = [*self.pages[0][:2], (240, 300, self.words[1]), *self.pages[0][2:]]
                 with patch("jianying_ai_mcp.series_illustrations._caption_edges", return_value=[pages]):
                     self.select([self.actions[1], {**self.actions[2], "lead_anchor": anchor, "end_ms": duration}],
                                 scene_motion=option)
@@ -164,7 +214,7 @@ class ActionSelectionTests(TestCase):
         self.spec["speaker_edit"][0]["subtopics"] = self.row["subtopics"]
         self.audit["topics"][0]["frames"] = [0, 300]
         self.cues["a"][1].update(start_ms=3000, end_ms=6000)
-        self.pages[0][1] = (90, 180)
+        self.pages[0][1] = (90, 180, self.words[1])
         return [{**a, "adds": f"纸箱在工位{i}的操作", "motif": "纸箱", "point": [.49, .4],
                  "end_ms": 3600} for i, a in enumerate(self.actions[:2])]
 

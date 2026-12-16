@@ -99,6 +99,22 @@ class AssemblyTests(TestCase):
         self.assertEqual(rank_recipes("decision", clips, "库存", []), first)
         self.assertEqual(rank_recipes("case", clips, "库存", []), [])
 
+    def test_reviewed_actions_enable_other_speaking_recipes_and_respect_manual_or_real_proof(self):
+        action = dict(source=OTHER, origin="provided", rights="cleared", anchors=["日期"],
+                      adds="手指向包装的批号", subject_box=[.42, .15, .60, .75])
+        for f in [form("claim", "step", "result", content="tutorial"),
+                  form("result", "claim", "evidence", content="case"),
+                  form("myth", "claim", "evidence", content="correction")]:
+            self.assertEqual(self.build(f)[1]["modules"]["motion"], "still")
+            self.assertEqual(self.build(f, illustrations=[action])[1]["modules"]["motion"], "speaker")
+            for overrides in ({"motion": "still"}, {"captions": "plain"}, {"picture": "camera"}):
+                result = self.build(f, illustrations=[action], overrides=overrides)
+                self.assertEqual(result[1]["modules"]["motion"], "still")
+        _, audit = self.build(form("result", "claim", "evidence", content="case"),
+                              illustrations=[action], visuals=[self.visual])
+        self.assertEqual(audit["modules"]["picture"], "proof")
+        self.assertEqual(audit["modules"]["motion"], "still")
+
     def test_missing_promise_suggests_authorized_source_locations_without_substitution(self):
         other = self.root / "extra.srt"
         write_srt(other, ["库存变动后，", "先查批次。", "再复核。"])

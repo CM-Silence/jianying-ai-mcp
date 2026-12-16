@@ -377,8 +377,10 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         raise NeedsReview("对比卡缺少同口径原话、独立收尾或足够读时，或与操作冲突")
     if job.measures and not card:
         notes.append("对比卡未满足口径、读时或构图条件，保留原话")
+    reviewed = (not proof and override.picture != "camera"
+                and any(a.rights == "cleared" for a in job.illustrations))
     can_direct = (not card and not ops and override.captions != "plain" and
-                  pick["recipe"] in ("choice_first", "rule_first", "boundary_first", "test_first"))
+                  (reviewed or pick["recipe"] in ("choice_first", "rule_first", "boundary_first", "test_first")))
     motion = ("pair_reveal" if card else "speaker" if can_direct and override.motion != "still" else "still")
     if override.motion and override.motion != motion:
         raise NeedsReview("图卡与动效不兼容")

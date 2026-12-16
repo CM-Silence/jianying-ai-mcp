@@ -13,7 +13,7 @@ from .file_io import atomic_text_writer
 from .production_graphics import absolute_file, create_output_folder
 from .series_assembly import FPS, MissingEvidence, NeedsReview, build_spec, read_clips, retain_breath
 from .series_finish import clean_handles, finish, isolated_ordinal
-from .series_recipes import VERSION, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
+from .series_recipes import VERSION, IllustrationCatalog, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
 from .storyboard import _normalise
 from .video_script import execute_script, plan_script
 
@@ -25,6 +25,19 @@ def _save(path: Path, data: dict):
 
 def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _catalog(job: Intake) -> tuple[Intake, list[str]]:
+    """Snapshot the local catalogue into this job. A later revision never changes a replay."""
+    if not job.illustration_catalog_path or job.overrides.picture == "camera":
+        return job, []
+    try:
+        path = absolute_file(job.illustration_catalog_path, "栏目示意镜头清单")
+        catalog = IllustrationCatalog.model_validate(_read(path))
+        actions = [*job.illustrations, *catalog.illustrations]
+        return Intake.model_validate({**job.model_dump(), "illustrations": actions}), []
+    except (OSError, ValueError, RuntimeError):
+        return job, ["共用示意镜头清单不可用或合计超过 120 条，只检查本期进料"]
 
 
 def _resolve_batch(settings: Settings, job: Intake, folder: Path) -> Intake:
@@ -273,7 +286,8 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         job = Intake.model_validate(_read(absolute_file(intake_path, "本期进料")))
         _safe_name(job.episode)
         folder = create_output_folder(settings, "series")
-        resolved = _resolve_batch(settings, job, folder)
+        expanded, catalog_notes = _catalog(job)
+        resolved = _resolve_batch(settings, expanded, folder)
         clips = read_clips(settings, resolved, form)
         resolved, original_inputs, prep_notes = isolated_ordinal(settings, resolved, form, clips, folder)
         if original_inputs:
@@ -299,8 +313,10 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         pick, spec, audit = selected
         if original_inputs:
             spec["series_dependencies"] = original_inputs
-        audit["notes"].extend(prep_notes)
-        finish(settings, resolved, spec, audit, folder)
+        audit["notes"].extend([*prep_notes, *catalog_notes])
+        finish(settings, resolved, spec, audit, folder, recent=recent)
+        if scene_history := audit.pop("scene_history", None):
+            pick["signature"].update(scene_history)
         plan = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False)
         _save(folder / "plan.json", plan)
         if plan.get("success") is False or plan.get("next_tool") != "execute_video_script":
@@ -310,7 +326,7 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         reason = ("人工指定兼容配方" if manual else "先看开场主题、接话和实证素材，再比较近三期，最后按目录顺序")
         reason += "。" + pick["purpose"]
         if recent:
-            repeats = [k for k, v in pick["signature"].items() if recent[0].get(k) == v]
+            repeats = [k for k, v in pick["signature"].items() if recent[0].get(k) == v and k != "scene_assets"]
             if repeats:
                 reason += "。与上期相同的部分有 " + "、".join(repeats)
         path = Path(plan["script_path"])
@@ -319,7 +335,7 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                 "candidates": [p for p, _, _ in compatible],
                 "excluded": [{k: e[k] for k in ("recipe", "status", "reason")} for e in excluded],
                 "alternatives": [p["recipe"] for p, _, _ in compatible if p != pick][:2],
-                "form": form.model_dump(), "intake": job.model_dump(), **audit,
+                "form": form.model_dump(), "intake": expanded.model_dump(), **audit,
                 "checks": _checks(form.content_type, job, plan, audit["timeline"]),
                 "script_path": str(path), "script_table_path": plan["script_table_path"],
                 "script_hash": _digest(path), "inputs": {p: _digest(Path(p)) for p in sorted(_sources(spec))}}
@@ -356,7 +372,7 @@ def assemble_batch(settings: Settings, jobs: list[SeriesJob], *, dry_run: bool =
 def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
     try:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
-        if not isinstance(lock, dict) or lock.get("version") not in ("1.0", "1.1", "1.2", "1.3", "1.4", VERSION):
+        if not isinstance(lock, dict) or lock.get("version") not in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

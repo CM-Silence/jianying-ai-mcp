@@ -517,7 +517,7 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
             "options": options, "stress": sorted(set(stress)), "hits": sorted(set(hits)), "tags": tags}
 
 
-def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path) -> None:
+def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=()) -> None:
     """Called once for the winning order. All expensive work stays out of candidate ranking."""
     timeline = audit["timeline"]
     beats = spec["beats"]
@@ -598,7 +598,7 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                 inputs.add(str(receipt))
                 audit["modules"]["accent"] = job.accent.resource_key
         spec["speaker_edit"] = directions
-        illustrate(settings, job, spec, audit, cues_by_source, inputs)
+        illustrate(settings, job, spec, audit, cues_by_source, inputs, recent=recent)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
     if inputs:

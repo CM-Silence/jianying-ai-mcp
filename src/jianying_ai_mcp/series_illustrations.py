@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ from .caption_faces import video_range_frames
 from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_scene_keys
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
+from .scene_aperture import PRINT_RECT, REVEAL
 from .series_assembly import FPS
 from .series_recipes import Illustration
 from .storyboard import _normalise
@@ -68,7 +70,6 @@ def _match(action: Illustration, timeline, cues, directions) -> Moment | None:
                         or any(t["at"] < last and first < t["end"] for t in directions[i]["tags"])):
                     continue
                 found.append(Moment(topic, i, j, first, last))
-                break
     return found[0] if len(found) == 1 else None
 
 
@@ -117,19 +118,40 @@ def _focus(box, aspect, target, margin):
     return anchors
 
 
-def _treatments(action, aspect, recent, last_panel, *, paired=False):
+def _history_score(history, field, value):
+    return sum(3-i for i, record in enumerate(history[:3]) if record.get(field) == value)
+
+
+def _asset_id(action):
+    # History stores no local filenames. Replay separately verifies the file content.
+    return action.resource_key or sha256(str(Path(action.source)).casefold().encode()).hexdigest()[:24]
+
+
+def _recent_uses(action, history):
+    key = _asset_id(action)
+    return sum(3-i for i, record in enumerate(history[:3])
+               if isinstance(record.get("scene_assets"), list) and key in record["scene_assets"])
+
+
+def _treatments(action, aspect, recent, last_panel, *, paired=False, history=(), relay=False):
     """Select a crop before considering variety. Never force a wide action to fill a portrait canvas."""
     previous = recent[-1] if recent else None
     full = _focus(action.subject_box, aspect, 9/16, .045)
     if full and previous not in ("push", "pull") and not paired:
         detail = next((s for s in reversed(recent) if s in ("push", "pull")), None)
-        yield "pull" if detail == "push" else "push", {"kind": "full"}, full
+        if detail:
+            direction = "pull" if detail == "push" else "push"
+        else:
+            direction = min(("push", "pull"), key=lambda s: _history_score(history, "first_detail", s))
+        yield direction, {"kind": "full"}, full
     if previous in ("stacked", "cutout", "window"):
         return
     panels = ["stacked", "cutout", "window"]
     if last_panel:
         index = panels.index(last_panel) + 1
         panels = panels[index:] + panels[:index]
+    elif not relay:
+        panels.sort(key=lambda s: _history_score(history, "first_panel", s))
     if paired:
         panels = ["cutout", "stacked", "window"]
     for style in panels:
@@ -152,14 +174,20 @@ def _treatments(action, aspect, recent, last_panel, *, paired=False):
 def _caption_edges(spec):
     """Use the same word pages, holds and rate conversion as the script table."""
     from .video_script import _scenes
-    return [[(round((s["at"]+c["at"])*FPS), round((s["at"]+c["end"])*FPS))
+    return [[(round((s["at"]+c["at"])*FPS), round((s["at"]+c["end"])*FPS), _normalise(c["text"]))
              for c in s["caption_cues"]] for s in _scenes(spec, {})]
+
+
+def _on_page(pages, span, anchors):
+    """After a trim, do not show an action while its qualifying words are still several pages away."""
+    text = "".join(t for a, b, t in pages if a < span[1] and b > span[0])
+    return all(_normalise(anchor) and _normalise(anchor) in text for anchor in anchors)
 
 
 def _interval(moment, pages, boundary, available, detail):
     """Do not split one readable page between two caption baselines."""
     first, end = moment.first, moment.last
-    for a, b in pages:
+    for a, b, _ in pages:
         if a < first < b:
             first = a if first-a <= 2 else b
         if a < end < b and b-end <= 8:
@@ -167,7 +195,7 @@ def _interval(moment, pages, boundary, available, detail):
     last = min(end, first + min(available, 99 if detail else 158))
     if 0 < boundary-last < 18:
         last = boundary-18
-    for a, b in pages:
+    for a, b, _ in pages:
         if a < last < b:
             last = a
     if last-first >= (51 if detail else 66):
@@ -215,8 +243,9 @@ def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, 
         if (action.lead_anchor in cue["text"] and not re.search(r"不需要|不要|不能|没有|并非|取消|[？?]", cue["text"])
                 and any(m["first_cue"] == moment.cue and m["frame"] == first for m in plan["subtopics"])):
             start = prior[-1]["frames"][0]
-            for a, _ in pages:
-                if a-start >= 36 and 42 <= first-a <= 78 and last-a <= length:
+            for a, _, text in pages:
+                if (a-start >= 36 and 42 <= first-a <= 78 and last-a <= length and
+                        _normalise(action.lead_anchor) in text):
                     return {"move": "expand", "lead_frames": first-a}
     return {"move": "register"} if not previous else {}
 
@@ -256,7 +285,7 @@ def _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receip
         inputs.add(str(receipt))
 
 
-def illustrate(settings, job, spec, audit, cues, inputs):
+def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
     if not job.illustrations:
         return
     notes, modules = audit["notes"], audit["modules"]
@@ -278,10 +307,12 @@ def illustrate(settings, job, spec, audit, cues, inputs):
     remaining = total // 2
     pages = _caption_edges(spec) if candidates else []
     partners = _partners(candidates) if job.overrides.scene_motion == "auto" else {}
+    relays = {(m.take, m.topic-1) for m, _, a in candidates if a.lead_anchor and a.rights == "cleared"}
     paired = set()
     # Prefer an explicit binding, then the user's footage. Do not reuse an action across topics.
     for m, i, action in sorted(candidates, key=lambda v: (
-            v[0].topic, not v[2].source_id, v[2].origin != "provided", v[1] not in partners)):
+            v[0].topic, not v[2].source_id, v[2].origin != "provided", v[1] not in partners,
+            _recent_uses(v[2], recent))):
         if i in paired:
             continue
         if m.topic in topics or (m.first != end and m.first-end < FPS):
@@ -295,11 +326,12 @@ def illustrate(settings, job, spec, audit, cues, inputs):
         if used & keys:
             notes.append(f"场景 {i} 已使用同一素材，跳过")
             continue
-        for style, layout, focus in _treatments(action, aspect, styles, last_panel, paired=i in partners):
+        for style, layout, focus in _treatments(action, aspect, styles, last_panel, paired=i in partners,
+                                                 history=recent, relay=(m.take, m.topic) in relays):
             detail = layout["kind"] == "full"
             left, boundary = audit["topics"][m.topic-1]["frames"]
             span = _interval(m, pages[m.take], boundary, min(length, remaining), detail)
-            if not span:
+            if not span or not _on_page(pages[m.take], span, action.anchors):
                 continue
             first, last = span
             if first < max(left, end) or last > boundary or (first == end and first != left):
@@ -310,6 +342,12 @@ def illustrate(settings, job, spec, audit, cues, inputs):
             if job.overrides.scene_motion == "auto":
                 row.update(_movement(action, path, m, row, plan, pages[m.take], styles, cues,
                                      audit["timeline"][m.take], length))
+                if row.get("move") == "print":
+                    # Allow a crop only when the action fits the actual inset as well as its fallback.
+                    print_aspect = PRINT_RECT[2]/PRINT_RECT[3]
+                    if not _focus(action.subject_box, aspect, print_aspect, .035):
+                        row.pop("move")
+                        notes.append(f"场景 {i} 照片边缘会裁到动作，保留原分屏")
                 if (action.lead_anchor or action.swatches) and row.get("move") not in ("expand", "swatch"):
                     notes.append(f"场景 {i} 的前置语句、余量或色样不符，只用常规镜头")
             if i in partners and row.get("move") == "print":
@@ -320,11 +358,12 @@ def illustrate(settings, job, spec, audit, cues, inputs):
                     notes.append(f"场景 {index} 素材或权限不足，取消物件接续")
                 else:
                     crop = _focus(other.subject_box, ratio, 9/16, .04)
-                    interval = _interval(before, pages[m.take], boundary, available-18, True)
+                    interval = _interval(before, pages[m.take], boundary, available-REVEAL, True)
                     if (crop and interval and interval[1] == first and interval[0] >= max(left, end+FPS)
+                            and _on_page(pages[m.take], interval, other.anchors)
                             and not (used | keys) & ids and last-interval[0] <= remaining and other.end_ms):
                         point = _point(other, ratio, 9/16, crop)
-                        row.update(target=_point(action, aspect, 960/690, focus), entry=point)
+                        row.update(target=_point(action, aspect, print_aspect, focus), entry=point)
                         prelude = {"topic": m.topic, "frames": list(interval), "style": "match", "move": "ink",
                                    "focus": crop, "point": point, "motif": other.motif}
                         _register(spec, audit, inputs, plan, before, index, other, prelude, {"kind": "full"}, p, rec)
@@ -345,4 +384,11 @@ def illustrate(settings, job, spec, audit, cues, inputs):
             notes.append(f"场景 {i} 动作会被裁掉、构图重复或停留不足，保留主讲")
     if styles:
         modules["illustrations"] = styles
+        history = {"scene_assets": [_asset_id(job.illustrations[s["index"]-1]) for s in audit["illustrations"]]}
+        for style in styles:
+            if style in ("push", "pull"):
+                history.setdefault("first_detail", style)
+            elif style in ("stacked", "cutout", "window"):
+                history.setdefault("first_panel", style)
+        audit["scene_history"] = history
         notes.append("示意镜头跟随原话，只说明可见动作，不充当案例证据。请核对裁切和人物边缘")

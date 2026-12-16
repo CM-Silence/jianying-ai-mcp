@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.5"
+VERSION = "1.6"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -118,6 +118,19 @@ class Illustration(Record):
         return self
 
 
+class IllustrationCatalog(Record):
+    """A local shelf of reviewed actions. Episode-specific cue numbers belong in Intake."""
+
+    version: Literal[1]
+    illustrations: list[Illustration] = Field(max_length=120)
+
+    @model_validator(mode="after")
+    def reusable(self):
+        if any(action.source_id for action in self.illustrations):
+            raise ValueError("共用清单只填动作和原话短语，指定某条源字幕请写入本期进料")
+        return self
+
+
 class Measure(Record):
     source_id: str
     cue: int = Field(ge=1)
@@ -169,6 +182,7 @@ class Intake(Record):
     source_subtitles: list[Source] = Field(default_factory=list)
     visuals: list[Visual] = Field(default_factory=list)
     illustrations: list[Illustration] = Field(default_factory=list, max_length=120)
+    illustration_catalog_path: str | None = Field(default=None, min_length=1)
     measures: list[Measure] = Field(default_factory=list)
     music: Music | None = None
     accent: LibrarySound | None = None
