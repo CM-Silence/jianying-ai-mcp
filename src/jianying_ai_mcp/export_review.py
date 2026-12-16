@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .config import Settings
 from .media_info import parse_media_info
 from .video_observer import _parse_time
@@ -20,6 +22,7 @@ BLACK_FILTER = "blackdetect=d=0.2:pix_th=0.1:pic_th=0.98"
 GREEN_SIMILARITY = 0.20
 GREEN_PERCENT = 85
 GREEN_GRID = f"scale=32:32:flags=neighbor,format=rgba,colorkey=0x00ff00:{GREEN_SIMILARITY}:0,alphaextract,blackframe=amount=0:threshold=1"
+GRID = 24
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 GREEN_FRAME = re.compile(rf"\[Parsed_blackframe_\d+ @ [^\]]+\]\s+frame:\d+\s+pblack:(\d+)\s+pts:-?\d+\s+t:({NUMBER})")
 BLACK_PATTERN = re.compile(rf"black_start:({NUMBER})\s+black_end:({NUMBER})")
@@ -122,6 +125,35 @@ def _green_report(log: str, start: float, end: float, fps: float | None) -> tupl
                       "minimum_green_percent": GREEN_PERCENT}
 
 
+def _alternating_report(grid: Path, times: list[float], start: float, end: float) -> tuple[list[dict], dict]:
+    """Find sustained A/B/A/B position or colour changes. A single cut is never enough."""
+    size = GRID*GRID*3
+    if grid.stat().st_size != len(times)*size:
+        raise ExportReviewError("交替画面检测帧数与视频流时间戳不符")
+    segments = []
+    run = peak = 0
+    previous = older = None
+    with grid.open("rb") as fp:
+        for i in range(len(times)+1):
+            current = np.frombuffer(fp.read(size), dtype=np.uint8).astype(np.int16) if i < len(times) else None
+            if current is not None and older is not None:
+                adjacent = np.abs(current-previous).mean()
+                alternate = np.abs(current-older).mean()
+                if adjacent >= 16 and adjacent >= 3*alternate:
+                    run += 1
+                    peak = max(peak, adjacent)
+                    older, previous = previous, current
+                    continue
+            if run >= 4:
+                left = max(start, start+times[i-run-2])
+                right = min(end, start+times[i]) if i < len(times) else end
+                segments.append({"start_ms": round(left*1000), "end_ms": round(right*1000),
+                                 "frames": run+2, "peak_mean_difference": round(float(peak), 2)})
+            run = peak = 0
+            older, previous = previous, current
+    return segments, {"frames_checked": len(times), "minimum_run_frames": 6, "grid": [GRID, GRID]}
+
+
 def review_export(
     settings: Settings,
     media_path: str,
@@ -166,8 +198,15 @@ def review_export(
     root.mkdir(parents=True, exist_ok=True)
     review_dir = Path(tempfile.mkdtemp(prefix="review-", dir=root))
     try:
-        graph = f"[0:V:0]split[image][green];[green]{GREEN_GRID},nullsink;[image]{BLACK_FILTER}[review]"
-        log = _run_ffmpeg(command, ["-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[review]", "-f", "null", "-"], "检测画面")
+        graph = (f"[0:V:0]split=3[image][green][motion];[green]{GREEN_GRID},nullsink;"
+                 f"[image]{BLACK_FILTER},nullsink;[motion]scale={GRID}:{GRID}:flags=area,format=rgb24[review]")
+        with tempfile.TemporaryDirectory(dir=review_dir) as scratch:
+            grid = Path(scratch) / "motion.rgb"
+            log = _run_ffmpeg(command, ["-filter_complex_threads", "2", "-filter_complex", graph,
+                                        "-map", "[review]", "-fps_mode", "passthrough", "-threads", "1",
+                                        "-f", "rawvideo", str(grid)], "检测画面")
+            times = [float(t) for _, t in GREEN_FRAME.findall(log)]
+            alternating, motion_scan = _alternating_report(grid, times, from_s, to_s)
         green_segments, green_detection = _green_report(log, from_s, to_s, info.get("frame_rate"))
         if not green_detection["frames_checked"] and from_s < (info.get("video_duration") or duration) - 1 / (info.get("frame_rate") or 1):
             raise ExportReviewError("未能读取区间内的逐帧颜色检测结果")
@@ -175,7 +214,6 @@ def review_export(
         def absolute_ms(timestamp: str) -> int:
             return round((from_s + min(length, max(0.0, float(timestamp)))) * 1000)
 
-        times = [float(t) for _, t in GREEN_FRAME.findall(log)]
         frame_log = ""
         if times and max_frames:
             indices = {0, len(times)-1} if max_frames >= 2 else {0}
@@ -218,11 +256,16 @@ def review_export(
         "black_segments": black_segments,
         "green_segments": green_segments,
         "green_detection": green_detection,
+        "alternating_segments": alternating,
+        "alternating_detection": motion_scan,
+        **({"review_required": True, "warnings": ["检测到持续隔帧跳动，请勿播放或交付，检查位置关键帧后重新导出。"]}
+           if alternating else {}),
         "black_detection": {"minimum_duration_ms": 200, "pixel_threshold": 0.1, "frame_threshold": 0.98},
         "audio": audio,
         "review_dir": str(review_dir),
         "limitations": [
             "仅检查已导出文件的首个视频流和首个音频流。",
+            "alternating_segments 检查持续的隔帧重复。短闪光、局部小范围变化和其他频率可能漏检。",
             "抽帧供人工或视觉模型核对。黑场可能是有意的转场，时间按检测到的帧计算。",
             "green_segments 列出画面大面积接近纯绿的时段。可用工程预览辨认有意的绿底，deliver_video_edit 会自动核对。",
             "响度结果取决于选定区间。片段太短或没有有效响度时，综合响度为空。",

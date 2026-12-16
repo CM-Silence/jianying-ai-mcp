@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from jianying_ai_mcp.config import Settings
-from jianying_ai_mcp.export_review import ExportReviewError, review_export
+from jianying_ai_mcp.export_review import GRID, ExportReviewError, _alternating_report, review_export
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +30,8 @@ class ExportReviewTests(unittest.TestCase):
         result = review_export(self.settings, str(path), start="1s", end="3s", max_frames=4, target_loudness=-14)
 
         self.assertTrue(result["success"])
+        self.assertEqual(result["alternating_segments"], [])
+        self.assertEqual(result["alternating_detection"]["frames_checked"], result["green_detection"]["frames_checked"])
         self.assertEqual(result["range"], {"start_ms": 1000, "end_ms": 3000})
         self.assertEqual(result["black_segments"], [])
         frame_times = [frame["time_ms"] for frame in result["frames"]]
@@ -49,6 +51,20 @@ class ExportReviewTests(unittest.TestCase):
         self.assertAlmostEqual(audio["true_peak_dbtp"], -17.6, delta=1)
         self.assertAlmostEqual(audio["difference_from_target_lu"], audio["integrated_lufs"] + 14, places=1)
         self.assertEqual(path.stat().st_mtime_ns, modified)
+
+    def test_continuous_alternation_is_distinct_from_cuts_pans_and_one_bad_frame(self):
+        grid = self.settings.work_root / "motion.bin"
+        def analyse(colors):
+            grid.write_bytes(b"".join(bytes(color)*GRID**2 for color in colors))
+            return _alternating_report(grid, [i*.04 for i in range(len(colors))], 11, 11+.04*len(colors))
+        a, b = (126, 67, 39), (66, 95, 161)
+        self.assertEqual(analyse([a]*6+[b]*8+[a, b, a]+[b]*8)[0], [])
+        self.assertEqual(analyse([(v, 60, 90) for v in range(0, 255, 30)])[0], [])
+        changes, scan = analyse([a]*5+[a, b]*6)
+        self.assertEqual((changes[0]["start_ms"], changes[0]["end_ms"], scan["frames_checked"]),
+                         (11200, 11680, 17))
+        with self.assertRaises(ExportReviewError):
+            _alternating_report(grid, [0.0], 0.0, .5)
 
     def test_black_segments_include_end_after_thumbnail_cap_without_audio(self) -> None:
         path = self.settings.work_root / "silent black and blue.mp4"

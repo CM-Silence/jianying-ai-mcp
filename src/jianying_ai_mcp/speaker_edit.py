@@ -12,6 +12,7 @@ import numpy as np
 from pyJianYingDraft import FontType
 
 from .caption_faces import _sample, video_range_frames
+from .draft_ops import native_position_keys
 from .production_graphics import ProductionError
 from .production_styles import (
     SPEAKER_DISPLAY, SPEAKER_FONT, SPEAKER_HIGHLIGHT, SPEAKER_SECONDARY, jianying_font_file,
@@ -411,6 +412,9 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
     if (not inserts or scenes) and all(p.get("frame_clock") == "floor" for p in plans):
         pictures = [s for t in tracks if t["type"] == "video" and t["name"].startswith(("补充镜头", "白边人物", "分镜"))
                     for s in t["segments"]] if scenes else []
+        for item in pictures:
+            if item.get("keyframes"):
+                item["keyframes"] = native_position_keys(item)
         _align_targets([*main, *captions, *tags, *blends, *pictures])
         report["frame_clock"] = "floor"
     if blends:
@@ -472,7 +476,7 @@ def readback(content: dict, manifest: dict) -> dict:
             transform = row["clip"]["transform"]
             if any(abs(clip.get("clip", {}).get("transform_" + k, 0) - transform[k]) > 1e-5 for k in ("x","y")):
                 raise ValueError(f"{name} 位置回读不符，起点 {at} 微秒")
-            expected = sorted((props[k["property"]], k["time"], k["value"]) for k in clip.get("keyframes", []))
+            expected = sorted((props[k["property"]], k["time"], k["value"]) for k in native_position_keys(clip))
             keys = sorted((g["property_type"], k["time_offset"], k["values"][0])
                           for g in row.get("common_keyframes", []) if g["property_type"] in props.values()
                           for k in g["keyframe_list"])

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from jianying_ai_mcp.config import Settings
+from jianying_ai_mcp.draft_ops import native_position_keys
 from jianying_ai_mcp.picture_pacing import check_layout_spacing
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.series_illustrations import Moment, _asset, _focus, _interval, _sample_swatches, illustrate
@@ -160,6 +161,18 @@ class ActionSelectionTests(TestCase):
 
 
 class SceneDirectionTests(TestCase):
+    def test_nonzero_axis_is_pinned_at_every_matching_source_time_without_changing_authored_path(self):
+        for a, b in (("x", "y"), ("y", "x")):
+            frames = [dict(property="position_"+a, time=t, value=n/10) for n, t in enumerate([300000, 1200000])]
+            source = {"clip": {"transform_"+b: -.375}, "keyframes": frames}
+            result = native_position_keys(source)
+            self.assertEqual(len(frames), 2)
+            self.assertEqual(result[2:], [dict(k, property="position_"+b, value=-.375) for k in frames])
+            self.assertEqual(native_position_keys({**source, "keyframes": result}), result)
+            self.assertEqual(native_position_keys({"keyframes": frames}), frames)
+            self.assertEqual(native_position_keys({**source, "keyframes": [*frames, result[-1]]}),
+                             [*frames, result[-1]])
+
     def test_a_muted_camera_only_counts_when_its_synchronized_voice_is_on(self):
         shot = {"_caption_talk": True, "volume": 0, "frames": 600}
         inserts = [{"start_frame": a, "end_frame": a+80, "layout": {"kind": kind}}

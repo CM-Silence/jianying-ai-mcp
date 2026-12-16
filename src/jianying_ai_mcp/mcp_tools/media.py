@@ -172,10 +172,13 @@ async def review_export(
     target_loudness: float | None = None,
     focus_times: list[float] | None = None,
 ) -> dict[str, Any]:
-    """抽检成片首尾与中间帧。将 summary_review.cards 每页的 review_at_s 传入 focus_times，核对实际片尾。"""
+    """逐帧筛查黑绿场和隔帧跳动，另抽检首尾和中间帧。alternating_segments 非空时暂停播放和交付。
+
+    将 summary_review.cards 每页的 review_at_s 传入 focus_times，核对实际片尾。
+    """
     return await run_tool(
         ctx,
-        ["检查本地成片", "返回抽帧、黑场和响度"],
+        ["检查本地成片", "返回隔帧跳动、抽帧、黑绿场和响度"],
         lambda settings: inspect_export(
             settings, media_path, start=start, end=end, max_frames=max_frames, target_loudness=target_loudness, focus_times=focus_times,
         ),

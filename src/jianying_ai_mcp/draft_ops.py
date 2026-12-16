@@ -305,6 +305,24 @@ def _volume_keyframe(
     return offset, volume
 
 
+def native_position_keys(item: dict) -> list[dict]:
+    """Pin a nonzero, stationary axis when the other one moves.
+
+    Jianying 11.6 on Windows can flip the unkeyed position on
+    alternate frames. Preserve authored two-axis paths and the original clock.
+    """
+    keys = item.get("keyframes", [])
+    positions = {k.get("property") for k in keys if k.get("property") in ("position_x", "position_y")}
+    if len(positions) == 1:
+        moving, = positions
+        fixed = "y" if moving == "position_x" else "x"
+        value = (item.get("clip") or {}).get("transform_"+fixed, 0)
+        if value:
+            return [*keys, *({"property": "position_"+fixed, "time": k["time"], "value": value}
+                             for k in keys if k.get("property") == moving)]
+    return keys
+
+
 def _add_visual_features(
     segment: Any,
     item: dict[str, Any],
@@ -365,7 +383,7 @@ def _add_visual_features(
         )
 
     volume_times: set[int] = set()
-    for keyframe in item.get("keyframes", []):
+    for keyframe in native_position_keys(item):
         prop = _enum(draft.KeyframeProperty, keyframe["property"], "关键帧属性")
         if prop == draft.KeyframeProperty.volume:
             if text:

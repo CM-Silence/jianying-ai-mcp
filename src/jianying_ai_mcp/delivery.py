@@ -109,7 +109,8 @@ def _review(settings: Settings, path: str, recipe: EditRecipe, project: str | Ca
     while start < duration:
         end = min(start + MAX_REVIEW_SECONDS, duration)
         review = review_export(settings, path, start=start, end=end, max_frames=6)
-        ranges.append({key: review[key] for key in ("range", "frames", "black_segments", "green_segments", "green_detection", "audio")})
+        ranges.append({key: review[key] for key in ("range", "frames", "black_segments", "green_segments",
+                                                    "green_detection", "alternating_segments", "audio")})
         start = end
     suspects = [s for part in ranges for s in part["green_segments"]]
     evidence = []
@@ -123,6 +124,9 @@ def _review(settings: Settings, path: str, recipe: EditRecipe, project: str | Ca
     checks["green_scan_complete"] = scanned > 0 and scanned == info["video_frames"]
     checks["green_frames"] = not suspects or bool(evidence) and all(item["matches_preview"] for item in evidence)
     warnings = []
+    checks["no_alternating_frames"] = not any(part["alternating_segments"] for part in ranges)
+    if not checks["no_alternating_frames"]:
+        warnings.append("检测到持续隔帧跳动，暂停交付，检查双轴位置关键帧后重新导出。")
     if any(part["black_segments"] for part in ranges):
         warnings.append("检测到黑场，请根据报告时间码检查是否为预期转场。")
     if expected_sound and not any(part["audio"]["integrated_lufs"] is not None for part in ranges):
