@@ -66,6 +66,19 @@ class ExportReviewTests(unittest.TestCase):
         with self.assertRaises(ExportReviewError):
             _alternating_report(grid, [0.0], 0.0, .5)
 
+    def test_one_moving_panel_is_not_diluted_by_static_picture_or_counted_multiple_times(self):
+        grid = self.settings.work_root / "split.bin"
+        for lanes, expected in (([1], ["middle"]), ([0], ["top"]), ([2], ["bottom"]),
+                                ([0, 1, 2], ["full", "top", "middle", "bottom"])):
+            pixels = [bytes([85+(40 if i%2 and j in lanes else 0)])*GRID**2
+                      for i in range(8) for j in range(3)]
+            grid.write_bytes(b"".join(pixels))
+            segments, meta = _alternating_report(grid, [i/25 for i in range(8)], 5, 5.32)
+            self.assertEqual(len(segments), 1)
+            self.assertEqual(segments[0]["regions"], expected)
+            self.assertEqual((segments[0]["start_ms"], segments[0]["end_ms"]), (5000, 5320))
+            self.assertEqual(meta["frames_checked"], 8)
+
     def test_black_segments_include_end_after_thumbnail_cap_without_audio(self) -> None:
         path = self.settings.work_root / "silent black and blue.mp4"
         command = [str(self.settings.ffmpeg_exe), "-hide_banner", "-loglevel", "error"]

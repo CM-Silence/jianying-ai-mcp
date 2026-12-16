@@ -130,28 +130,51 @@ def _alternating_report(grid: Path, times: list[float], start: float, end: float
     size = GRID*GRID*3
     if grid.stat().st_size != len(times)*size:
         raise ExportReviewError("交替画面检测帧数与视频流时间戳不符")
-    segments = []
-    run = peak = 0
+    # The rest of the canvas can look stable while one split oscillates every other frame.
+    regions = ("full", "top", "middle", "bottom")
+    thresholds = (16, 24, 24, 24)
+    runs = [0]*len(regions)
+    peaks = [0.]*len(regions)
+    hits = []
     previous = older = None
     with grid.open("rb") as fp:
         for i in range(len(times)+1):
             current = np.frombuffer(fp.read(size), dtype=np.uint8).astype(np.int16) if i < len(times) else None
-            if current is not None and older is not None:
-                adjacent = np.abs(current-previous).mean()
-                alternate = np.abs(current-older).mean()
-                if adjacent >= 16 and adjacent >= 3*alternate:
-                    run += 1
-                    peak = max(peak, adjacent)
-                    older, previous = previous, current
-                    continue
-            if run >= 4:
-                left = max(start, start+times[i-run-2])
-                right = min(end, start+times[i]) if i < len(times) else end
-                segments.append({"start_ms": round(left*1000), "end_ms": round(right*1000),
-                                 "frames": run+2, "peak_mean_difference": round(float(peak), 2)})
-            run = peak = 0
+            if older is not None and current is not None:
+                one = np.abs(current-previous).reshape(3, -1).mean(axis=1)
+                two = np.abs(current-older).reshape(3, -1).mean(axis=1)
+                adjacent, alternate = (one.mean(), *one), (two.mean(), *two)
+            else:
+                adjacent = alternate = (0.,)*len(regions)
+            for j, name in enumerate(regions):
+                if adjacent[j] >= thresholds[j] and adjacent[j] >= 3*alternate[j]:
+                    runs[j] += 1
+                    peaks[j] = max(peaks[j], adjacent[j])
+                else:
+                    if runs[j] >= 4:
+                        hits.append((i-runs[j]-2, i, name, float(peaks[j])))
+                    runs[j], peaks[j] = 0, 0.
             older, previous = previous, current
-    return segments, {"frames_checked": len(times), "minimum_run_frames": 6, "grid": [GRID, GRID]}
+
+    # Overlapping reports describe one playback hazard. Keep the affected areas on that interval.
+    merged = []
+    for a, b, name, peak in sorted(hits):
+        if merged and a < merged[-1][1]:
+            row = merged[-1]
+            row[1] = max(b, row[1])
+            row[2].add(name)
+            row[3] = max(peak, row[3])
+        else:
+            merged.append([a, b, {name}, peak])
+    segments = []
+    for a, b, areas, peak in merged:
+        left = max(start, start+times[a])
+        right = min(end, start+times[b]) if b < len(times) else end
+        segments.append({"start_ms": round(left*1000), "end_ms": round(right*1000),
+                         "frames": b-a, "peak_mean_difference": round(peak, 2),
+                         "regions": [name for name in regions if name in areas]})
+    return segments, {"frames_checked": len(times), "minimum_run_frames": 6, "grid": [GRID, GRID],
+                      "minimum_mean_difference": dict(zip(regions, thresholds)), "ratio": 3}
 
 
 def review_export(
