@@ -106,6 +106,8 @@ class AssemblyTests(TestCase):
                   form("result", "claim", "evidence", content="case"),
                   form("myth", "claim", "evidence", content="correction")]:
             self.assertEqual(self.build(f)[1]["modules"]["motion"], "still")
+            self.assertEqual(self.build(f, illustrations=[dict(action, anchors=["没有提到的细节"])])
+                             [1]["modules"]["motion"], "still")
             self.assertEqual(self.build(f, illustrations=[action])[1]["modules"]["motion"], "speaker")
             for overrides in ({"motion": "still"}, {"captions": "plain"}, {"picture": "camera"}):
                 result = self.build(f, illustrations=[action], overrides=overrides)
@@ -489,6 +491,38 @@ class AssemblyTests(TestCase):
         self.assertEqual(original.read_text(encoding="utf8"), "编辑校对内容")
         inventory = json.loads(Path(result["lock_path"]).read_text(encoding="utf8"))["inputs"]
         self.assertTrue(any(path.endswith(".srt.json") for path in inventory))
+
+    def test_provided_still_catalogue_compiles_and_replays_without_reopening_a_changed_shelf(self):
+        from PIL import Image
+        cfg = self.real_settings()
+        image = self.root / "shipping.png"
+        Image.new("RGB", (600, 700), "#ACD6D1").save(image)
+        self.srt.write_text("1\n00:00:00,150 --> 00:00:01,260\n库存怎么查？\n\n"
+                            "2\n00:00:01,620 --> 00:00:03,900\n先核对库存记录。\n\n"
+                            "3\n00:00:04,250 --> 00:00:06,650\n入库单上有一行日期。\n\n", encoding="utf8")
+        item = dict(source=str(image), origin="provided", rights="cleared", anchors=["入库单", "日期"],
+                    adds="单据栏位示意", subject_box=[.39, .22, .55, .75])
+        shelf = self.root / "shelf.json"
+        shelf.write_text(json.dumps(dict(version=1, illustrations=[item])), encoding="utf8")
+        location = self.job_path(illustration_catalog_path=str(shelf))
+        result = assemble(cfg, location, form("question", "claim", "evidence"), dry_run=False)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["checks"]["scene_review"]["illustrated_topics"], 1)
+        lock = json.loads(Path(result["lock_path"]).read_text(encoding="utf8"))
+        self.assertIn(str(image), lock["inputs"])
+        self.assertEqual(len(lock["scene_state"]), 1)
+        self.assertTrue(lock["illustrations"][0]["reason"])
+        shelf.write_text("{}", encoding="utf8")
+        copy = replay(cfg, result["lock_path"], dry_run=False)
+        self.assertTrue(copy["success"], copy)
+        self.assertEqual(result["checks"]["scene_review"], copy["checks"]["scene_review"])
+        altered = self.root / "changed-lock.json"
+        lock["scene_state"][0]["style"] = "cutout"
+        altered.write_text(json.dumps(lock), encoding="utf8")
+        review = replay(cfg, str(altered))
+        self.assertFalse(review["success"])
+        self.assertEqual(review["status"], "scene_replay_review")
+        self.assertTrue(review["review_required"])
 
     def test_real_planner_readback_replay_and_no_overwrite(self):
         cfg = self.real_settings()

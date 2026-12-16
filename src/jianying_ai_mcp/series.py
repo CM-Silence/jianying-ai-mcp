@@ -14,6 +14,7 @@ from .production_graphics import absolute_file, create_output_folder
 from .series_assembly import FPS, MissingEvidence, NeedsReview, build_spec, read_clips, retain_breath
 from .series_finish import clean_handles, finish, isolated_ordinal
 from .series_recipes import VERSION, IllustrationCatalog, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
+from .series_scene_review import compact, report_scenes, scene_state
 from .storyboard import _normalise
 from .video_script import execute_script, plan_script
 
@@ -209,6 +210,23 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
     result = execute_script(settings, str(path), {}, None, dry_run, update_existing=False, export_mp4=False)
     ok = bool(result.get("success"))
     summary = {k: result.get(k) for k in ("status", "draft_path", "timeline_path")}
+    report = result.get("speaker_review")
+    if ok and (report or "scene_state" in lock) and lock.get("timeline") and lock["modules"]["picture"] == "camera":
+        report = report or {}
+        review = report_scenes(report, lock["timeline"][-1]["frames"][1])
+        lock["checks"]["scene_review"] = review
+        actual = scene_state(report)
+        if replay and "scene_state" in lock and actual != lock["scene_state"]:
+            ok = False
+            summary["status"] = "scene_replay_review"
+            result.update(success=False, status=summary["status"])
+            result["scene_replay_review"] = {"expected": lock["scene_state"], "actual": actual}
+            result["next_action"] = "本次编译的分镜与锁定记录不同，请检查抠像、构图或取色降级，不自动签收"
+        elif not replay and actual:
+            lock["scene_state"] = actual
+        _save(folder / "lock.json", lock)
+        if "illustrations" in report:
+            report = {**report, "illustrations": [compact(s) for s in report["illustrations"]]}
     if ok and not dry_run:
         issues = _caption_issues(doc, result)
         if lock["modules"]["picture"] == "operation" and any(
@@ -230,9 +248,9 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
             "script_table_path": lock["script_table_path"],
             "lock_path": str(folder / "lock.json"), "receipt_path": str(folder / "receipt.json"),
             "version": lock["version"], "recipe": lock["recipe"], "modules": lock["modules"],
-            **({"illustrations": lock["illustrations"]} if "illustrations" in lock else {}),
+            **({"illustrations": [compact(s) for s in lock["illustrations"]]} if "illustrations" in lock else {}),
             "reason": lock["reason"], "alternatives": lock["alternatives"], "notes": lock["notes"],
-            "checks": lock["checks"], "topics": lock.get("topics", []), "speaker_review": result.get("speaker_review"),
+            "checks": lock["checks"], "topics": lock.get("topics", []), "speaker_review": report,
             "caption_count": len(result.get("caption_readback", [])) if not dry_run else None,
             "layout_review": (result.get("caption_safety") or {}).get("review", []),
             "review_required": True, "next_action": result.get("next_action") or action}

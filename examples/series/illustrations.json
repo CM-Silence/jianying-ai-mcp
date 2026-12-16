@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "illustrations": [
+    {
+      "origin": "provided",
+      "source": "D:/show/photos/warehouse-record.png",
+      "rights": "unknown",
+      "anchors": [
+        "入库单",
+        "日期"
+      ],
+      "adds": "手写日期与打印日期分列在单据右侧",
+      "subject_box": [
+        0.62,
+        0.21,
+        0.82,
+        0.58
+      ]
+    },
+    {
+      "origin": "provided",
+      "source": "D:/show/media/shelf-scan.mp4",
+      "rights": "unknown",
+      "anchors": [
+        "货架",
+        "扫码"
+      ],
+      "adds": "扫码器对准标签后指示灯由暗转亮",
+      "subject_box": [
+        0.27,
+        0.26,
+        0.76,
+        0.7
+      ],
+      "start_ms": 1200,
+      "end_ms": 6900
+    }
+  ]
+}

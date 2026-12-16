@@ -97,12 +97,12 @@ def _asset(settings, action, cameras):
     elif action.resource_key or stock_origin(stock_roots(settings), path) or path.parent.parent.name == "stock_web":
         raise ValueError("库存素材不能标为用户实拍")
     info = parse_media_info(settings, str(path))["media_info"]
-    if info["type"] == "image" and not action.start_ms and not action.end_ms:
+    if action.origin == "provided" and info["type"] == "image" and not action.start_ms and not action.end_ms:
         length = 3 * FPS
     elif info["type"] == "video":
         duration = (info.get("video_duration") or info["duration"] or 0) * 1000
         end = action.end_ms or duration
-        if end > duration + .5:
+        if end > duration + .5 or action.start_ms >= end:
             raise ValueError("场景出点越界")
         length = int((end - action.start_ms) * FPS / 1000)
     else:
@@ -311,9 +311,19 @@ def _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receip
         source_start = row["product"]["source_start"]
     spec["broll"].append({"source": str(path), "source_start": source_start, "at": first/FPS,
                           "duration": (last-first)/FPS, "speed": 1, "layout": layout})
+    reason = {"ink": "同一子题中有两个连续动作，两镜能对齐同一种实物",
+              "print": "保留主讲和拍摄现场的主次，按轮廓避让",
+              "unfold": "横向动作需要全景，展开后有足够时间看清",
+              "expand": "前后子题都提到同一动作，用同一串源帧接到近景",
+              "register": "动作完整落在竖屏内，短暂提示取景范围",
+              "swatch": "核对实拍色块后显示对应颜色",
+              "folio": "横向动作适合放在下方短窗，保留上方主讲"
+              }.get(row.get("move"), "在不裁掉动作的构图中选择与上一处不同的画面")
+    if row.get("product"):
+        reason = "两个连续字幕页分别提到单品和使用场景，按同一帧实物对位"
     audit.setdefault("illustrations", []).append({
         **row, "index": i, "source_id": audit["timeline"][m.take]["source_id"], "cue": m.cue,
-        "origin": action.origin, "resource_key": action.resource_key, "adds": action.adds,
+        "origin": action.origin, "resource_key": action.resource_key, "adds": action.adds, "reason": reason,
     })
     if receipt:
         inputs.add(str(receipt))
@@ -360,15 +370,21 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
         if used & keys:
             notes.append(f"场景 {i} 已使用同一素材，跳过")
             continue
+        skipped = "没有能保留完整动作且不重复的构图"
         for style, layout, focus in _treatments(action, aspect, styles, last_panel, paired=i in partners,
                                                  history=recent, relay=(m.take, m.topic) in relays):
             detail = layout["kind"] == "full"
             left, boundary = audit["topics"][m.topic-1]["frames"]
             span = _interval(m, pages[m.take], boundary, min(length, remaining), detail)
-            if not span or not _on_page(pages[m.take], span, action.anchors):
+            if not span:
+                skipped = "整页字幕超出展示区间或停留时间不足"
+                continue
+            if not _on_page(pages[m.take], span, action.anchors):
+                skipped = "展示期间没有完整的对应原话"
                 continue
             first, last = span
             if first < max(left, end) or last > boundary or (first == end and first != left):
+                skipped = "与相邻画面或主题边界冲突"
                 continue
             frames = [first, last]
             row = {"topic": m.topic, "frames": frames, "style": style, "focus": focus}
@@ -421,7 +437,7 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                 last_panel = style
             break
         else:
-            notes.append(f"场景 {i} 动作会被裁掉、构图重复或停留不足，保留主讲")
+            notes.append(f"场景 {i} {skipped}，保留主讲")
     if styles:
         modules["illustrations"] = styles
         history = {"scene_assets": [_asset_id(job.illustrations[s["index"]-1]) for s in audit["illustrations"]]}

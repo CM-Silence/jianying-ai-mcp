@@ -16,7 +16,8 @@ from jianying_ai_mcp.picture_pacing import check_layout_spacing
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.series import _catalog
 from jianying_ai_mcp.series_illustrations import Moment, _asset, _focus, _interval, _sample_swatches, illustrate
-from jianying_ai_mcp.series_recipes import Illustration, Intake, SeriesFacts
+from jianying_ai_mcp.series_recipes import Illustration, IllustrationCatalog, Intake, SeriesFacts
+from jianying_ai_mcp.series_scene_review import compact, report_scenes, scene_state
 from jianying_ai_mcp.speaker_scenes import animate, bind_scenes, cutout_layers
 from tests.test_series import VIDEO
 
@@ -61,6 +62,12 @@ class ActionSelectionTests(TestCase):
         self.assertLessEqual(sum(s["frames"][1]-s["frames"][0] for s in picked), 450)
         self.assertEqual(self.row["frames"], [0, 900])
         self.assertTrue(all(b["speed"] == 1 for b in self.spec["broll"]))
+
+    def test_example_shelf_is_valid_and_does_not_confer_rights(self):
+        path = Path(__file__).resolve().parents[1] / "examples/series/illustrations.json"
+        shelf = IllustrationCatalog.model_validate_json(path.read_text(encoding="utf8"))
+        self.assertEqual({a.rights for a in shelf.illustrations}, {"unknown"})
+        self.assertEqual({a.end_ms is None for a in shelf.illustrations}, {True, False})
 
     def test_action_shelf_is_a_local_snapshot_and_cannot_introduce_a_per_episode_binding(self):
         path = self.root / "actions.json"
@@ -109,6 +116,14 @@ class ActionSelectionTests(TestCase):
         self.assertEqual(self.spec["broll"][0]["duration"], 3)
         with self.assertRaises(ValueError):
             _asset(self.settings, Illustration(**self.actions[0], end_ms=1200), set())
+
+    def test_a_still_cannot_split_a_long_page_and_the_editor_gets_the_reason(self):
+        self.probe.return_value = {"media_info": {"type": "image", "display_width": 900, "display_height": 1600}}
+        self.cues["a"][0]["end_ms"] = 3900
+        self.pages[0][0] = (0, 117, self.words[0])
+        self.select(self.actions[:1])
+        self.assertEqual(self.spec["broll"], [])
+        self.assertIn("整页字幕", self.audit["notes"][0])
 
     def test_camera_override_and_critical_operation_take_precedence(self):
         self.select(self.actions, picture="camera")
@@ -160,6 +175,10 @@ class ActionSelectionTests(TestCase):
             with self.assertRaises(ValueError):
                 _asset(self.settings, Illustration(**action), set())
         receipt.write_text(json.dumps(record))
+        with patch("jianying_ai_mcp.series_illustrations.parse_media_info",
+                   return_value={"media_info": {"type": "image", "display_width": 800, "display_height": 600}}):
+            with self.assertRaises(ValueError):
+                _asset(self.settings, Illustration(**action), set())
         self.assertEqual(self.select([action, self.actions[1]]), {str(receipt)})
 
     def test_form_has_no_effects_and_bad_metadata_is_rejected(self):
@@ -169,6 +188,34 @@ class ActionSelectionTests(TestCase):
                         dict(source_id="a"), dict(anchors=[""])):
             with self.assertRaises(ValidationError):
                 Illustration(**{**self.actions[0], **invalid})
+
+    def test_watch_points_describe_resolved_layers_without_exposing_masks_or_double_counting_tags(self):
+        scenes = [
+            dict(topic=1, frames=[30, 120], style="match", move="ink"),
+            dict(topic=1, frames=[120, 210], style="cutout", move="print",
+                 product={"at": 32, "outline": [[.1, .2]]}),
+            dict(topic=2, frames=[300, 420], style="stacked", move="unfold"),
+            dict(topic=3, frames=[420, 480], style="pull", move="expand", lead_frames=50),
+            dict(topic=4, frames=[525, 610], style="push", move="swatch", chip_starts=[20, 22, 24]),
+            dict(topic=5, frames=[700, 790], style="stacked", move="print", fallback="改用实拍"),
+        ]
+        report = {"illustrations": scenes, "marks": [{"frames": [15, 45]}, {"frames": [22, 37]},
+                                                        {"frames": [615, 666]}]}
+        review = report_scenes(report, 800)
+        self.assertEqual((review["illustrated_topics"], review["illustration_frames"]), (5, 535))
+        self.assertEqual(review["longest_camera_only"], {
+            "frames": [210, 300], "start_s": 7., "end_s": 10., "duration_s": 3.})
+        watch = review["watch"]
+        self.assertEqual(watch[0]["match_s"], 4.)
+        self.assertEqual(watch[1]["context_s"], 5.067)
+        self.assertEqual(watch[3]["enter_s"], 12.333)
+        self.assertEqual(watch[4]["color_s"], 18.167)
+        self.assertEqual(watch[5]["treatment"], "stacked")
+        self.assertIn("review", watch[5])
+        self.assertEqual(compact(scenes[1])["product"], {"at": 32})
+        self.assertIn("outline", scenes[1]["product"])
+        self.assertIn("fallback", scene_state(report)[-1])
+        self.assertEqual(report_scenes({}, 300)["longest_camera_only"]["duration_s"], 10.)
 
     def test_crop_keeps_the_whole_action_and_end_never_bisects_a_page(self):
         self.assertIsNone(_focus([.1, .3, .9, .7], 16/9, 9/16, .04))
@@ -332,6 +379,8 @@ class SceneDirectionTests(TestCase):
         row = {"start_frame": 90, "end_frame": 180, "layout": {"kind": "stacked"}}
         bind_scenes([plan], [row])
         self.assertEqual(row["speaker_scene"], scene)
+        with self.assertRaisesRegex(ProductionError, "去黑边"):
+            bind_scenes([plan], [{**row, "preprocessing": {"source_crop": [0, 90, 1920, 900]}}])
         for change in (dict(style="window"), dict(topic=1), dict(frames=[50, 180]), dict(focus=[1.1, .4])):
             with self.assertRaises(ProductionError):
                 bind_scenes([{**plan, "illustrations": [{**scene, **change}]}], [row])

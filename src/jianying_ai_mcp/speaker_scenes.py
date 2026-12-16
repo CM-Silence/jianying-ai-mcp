@@ -27,6 +27,10 @@ def bind_scenes(plans, placements):
     topics, previous = set(), None
     prior = prior_plan = None
     for (plan, scene), row in zip(scenes, placements):
+        # All time-specific points, masks and subject bounds were reviewed on the upright source.
+        # A late change of coordinate system would silently detach the artwork from the object.
+        if (row.get("preprocessing") or {}).get("source_crop"):
+            raise ProductionError("自动去黑边会改变已核对的分镜坐标，请复核素材，或改用原始主讲")
         a, b = row["start_frame"], row["end_frame"]
         first, last = plan["frames"]
         marks = [(first, plan["topic"]), *((m["frame"], m["topic"]) for m in plan.get("subtopics", []))]
@@ -67,7 +71,7 @@ def bind_scenes(plans, placements):
                 raise ProductionError("分镜接力需要相邻的子主题、同一段实拍和足够的连续源画面")
         if move == "swatch":
             colors = scene.get("colors")
-            if (not isinstance(colors, list) or not 3 <= len(colors) <= 5
+            if (b-a < 51 or not isinstance(colors, list) or not 3 <= len(colors) <= 5
                     or any(not isinstance(c, list) or len(c) != 3 or
                            any(type(v) is not int or not 0 <= v <= 255 for v in c) for c in colors)):
                 raise ProductionError("实物色票需要 3–5 个核对过的 RGB 取样")
