@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.6"
+VERSION = "1.7"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -77,6 +77,15 @@ class Visual(Record):
         return self
 
 
+class ProductFrame(Record):
+    """A reviewed, unoccluded outline at one frame in the approved source, never a generated product."""
+
+    at_ms: int = Field(ge=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    outline: list[list[float]] = Field(min_length=3, max_length=160)
+    context_anchor: str = Field(min_length=2, max_length=24)
+
+
 class Illustration(Record):
     """Editor-reviewed visible action. It can illustrate speech but cannot prove a fact."""
 
@@ -97,6 +106,7 @@ class Illustration(Record):
     swatches: list[list[float]] = Field(default_factory=list, max_length=5)
     motif: str | None = Field(default=None, min_length=2, max_length=24)
     point: list[float] | None = Field(default=None, min_length=2, max_length=2)
+    product: ProductFrame | None = None
 
     @model_validator(mode="after")
     def check_action(self):
@@ -115,6 +125,13 @@ class Illustration(Record):
         if (bool(self.motif) != bool(self.point) or self.motif and
                 (self.motif not in self.adds or not (x <= self.point[0] <= r and y <= self.point[1] <= b))):
             raise ValueError("物件接续需要两条可见细节中都写明 motif，并用 point 标出它在动作框内的位置")
+        if self.product:
+            obj = self.product
+            if (not self.point or not self.end_ms or not self.start_ms <= obj.at_ms < self.end_ms
+                    or len(self.anchors) < 2 or obj.context_anchor not in self.anchors
+                    or self.swatches or self.lead_anchor
+                    or any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in obj.outline)):
+                raise ValueError("产品轮廓必须在已核对的源区间和动作框内，并分别标出物件、场景两处原话")
         return self
 
 

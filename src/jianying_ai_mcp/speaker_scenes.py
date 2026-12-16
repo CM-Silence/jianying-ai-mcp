@@ -49,6 +49,16 @@ def bind_scenes(plans, placements):
                                           or b-a < 51 or row["speed"] != 1))
                 or not _valid_point(focus)):
             raise ProductionError("口播分镜的主题、时码或构图与补镜冲突，请重新装配")
+        if "product" in scene:
+            product = scene["product"]
+            if not isinstance(product, dict) or not paired:
+                raise ProductionError("单品展示需要连续且已核对的物件")
+            hold, outline = product.get("at"), product.get("outline")
+            if (type(hold) is not int or not 28 <= hold <= min(86, b-a-40)
+                    or not isinstance(outline, list) or not 3 <= len(outline) <= 160
+                    or not all(map(_valid_point, outline)) or row.get("speed") != 1
+                    or row.get("source_start") != product.get("source_start")):
+                raise ProductionError("单品展示的原画面、轮廓或停留时长不符")
         if move == "expand":
             lead = scene.get("lead_frames")
             if (previous != "stacked" or prior["frames"][1] != a or prior_plan is not plan

@@ -238,6 +238,28 @@ class ActionSelectionTests(TestCase):
             with self.assertRaises(ProductionError):
                 bind_scenes(broken, rows)
 
+    def test_product_phase_lands_on_the_page_showing_the_context_and_uses_the_verified_source_frame(self):
+        import hashlib
+        left, right = self.prepare_pair()
+        self.cues["a"][1]["text"] += "仓库全景"
+        self.pages[0][1:2] = [(90, 123, self.words[1]), (123, 180, "仓库全景")]
+        right.update(end_ms=6000, anchors=[self.words[1], "仓库全景"], product=dict(
+            sha256=hashlib.sha256(b"").hexdigest(), at_ms=2600, context_anchor="仓库全景",
+            outline=[[.40, .32], [.57, .32], [.56, .54], [.4, .54]]))
+        self.select([left, right])
+        shot = self.audit["illustrations"][1]
+        phase = shot["product"]
+        self.assertEqual(phase["at"], 33)
+        self.assertAlmostEqual(phase["source_start"]+phase["at"]/30, 2.6)
+        self.assertEqual(phase["source_start"], self.spec["broll"][1]["source_start"])
+        for edit in (dict(at_ms=7500), dict(context_anchor="办公室"),
+                     dict(outline=[[.2, .3], [.4, .4], [2, .18]])):
+            with self.assertRaises(ValidationError):
+                Illustration(**{**right, "product": {**right["product"], **edit}})
+        Path(right["source"]).write_bytes(b"replaced")
+        with self.assertRaisesRegex(ValueError, "源文件"):
+            _asset(self.settings, Illustration(**right), set())
+
     def test_no_fake_pairs_without_a_handle_permission_shared_object_or_contiguous_cues(self):
         pair = self.prepare_pair()
         for changes, kwargs in (({"end_ms": 3599}, {}), ({"rights": "denied"}, {}), ({}, {"scene_motion": "simple"}),

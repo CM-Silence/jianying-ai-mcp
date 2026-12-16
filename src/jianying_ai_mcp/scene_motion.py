@@ -10,6 +10,7 @@ from .caption_faces import _sample
 from .production_graphics import ProductionError
 from .scene_aperture import ink_wipe, paper_motion
 from .scene_fold import unfolding_layer
+from .scene_product import product_layers
 from .scene_swatches import flight, placement
 
 
@@ -113,7 +114,7 @@ def _photo(folder, clip, count, scene):
     back = _plate(folder, "proof", clip, center, _sheet((w, h), "#F3C960"))
     _pose(back, [(0, .79, -.09, -.19, 6., .85), (6, .97, -.02, -.07, 5., 1.),
                  (16, 1., 0, -.032, 3.7, 1.), (count-1, 1., .008, -.016, -2.5, 1.)])
-    return back, paper
+    return back, paper, poses
 
 
 def _film(folder, clip, count):
@@ -199,9 +200,12 @@ def motion_layers(settings, folder, rows, footage, actors):
             else:
                 scene["fallback"] = "后一镜未生成白边人物，取消物件接续，保留原切点"
         elif move == "print" and scene["style"] == "cutout":
-            lower, upper = _photo(folder, clip, count, scene)
+            lower, upper, poses = _photo(folder, clip, count, scene)
             back["衬纸"].append(lower)
             back["相纸"].append(upper)
+            if "product" in scene:
+                for name, layer in product_layers(folder, clip, scene, poses, _plate, _pose):
+                    front[name].append(layer)
         elif move == "folio":
             back["胶片"].append(_film(folder, clip, count))
     return [[("分镜"+name, segments) for name, segments in layers.items()] for layers in (back, front, over)]

@@ -10,6 +10,7 @@ import re
 import numpy as np
 
 from .caption_faces import video_range_frames
+from .edit_recipe import _digest
 from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_scene_keys
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
@@ -79,6 +80,8 @@ def _asset(settings, action, cameras):
     path = absolute_file(action.source, "场景素材")
     if path in cameras:
         raise ValueError("不能把主讲当补镜")
+    if action.product and _digest(path) != action.product.sha256:
+        raise ValueError("产品源文件与核对轮廓时不一致")
     record, receipt = {}, None
     if action.origin == "jianying":
         if (not action.resource_key or path.parent.name != "downloads" or path.parent.parent.name != "stock_web"
@@ -261,6 +264,30 @@ def _point(point, aspect, ratio, focus):
     return [round((p-(1-v)*f)/v, 5) for p, v, f in zip(point, visible, focus)]
 
 
+def _product(action, aspect, row, pages):
+    """First show the isolated product. Reveal its surroundings when explicitly mentioned."""
+    import cv2
+
+    obj = action.product
+    first, last = row["frames"]
+    marks = [a for a, b, text in pages if first <= a < b <= last and _normalise(obj.context_anchor) in text]
+    if len(marks) != 1 or not 28 <= marks[0]-first <= 86 or last-marks[0] < 40:
+        return None
+    if not _on_page(pages, (first, marks[0]), [a for a in action.anchors if a != obj.context_anchor]):
+        return None
+    at = marks[0]-first
+    start = obj.at_ms/1000 - at/FPS
+    if start < action.start_ms/1000 or start+(last-first)/FPS > action.end_ms/1000:
+        return None
+    aspect_out = PRINT_RECT[2]/PRINT_RECT[3]
+    outline = [_point(p, aspect, aspect_out, row["focus"]) for p in obj.outline]
+    contour = np.float32(outline)
+    if (not .015 <= cv2.contourArea(contour) <= .5 or np.min(contour) < .02 or np.max(contour) > .98
+            or cv2.pointPolygonTest(contour, tuple(row["target"]), False) <= 0):
+        return None
+    return {"at": at, "outline": outline, "source_start": round(start, 6)}
+
+
 def _partners(candidates):
     """Only two explicitly paired adjacent actions can share one topic treatment."""
     groups = {}
@@ -280,6 +307,8 @@ def _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receip
     first, last = row["frames"]
     plan.setdefault("illustrations", []).append(row)
     source_start = action.start_ms/1000 + row.get("lead_frames", 0)/FPS
+    if "product" in row:
+        source_start = row["product"]["source_start"]
     spec["broll"].append({"source": str(path), "source_start": source_start, "at": first/FPS,
                           "duration": (last-first)/FPS, "speed": 1, "layout": layout})
     audit.setdefault("illustrations", []).append({
@@ -376,6 +405,12 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                         styles.append("match")
                         used.update(ids)
                         remaining -= first-interval[0]
+            if action.product and job.overrides.scene_motion == "auto":
+                product = _product(action, aspect, row, pages[m.take]) if row.get("entry") else None
+                if product:
+                    row["product"] = product
+                else:
+                    notes.append(f"场景 {i} 没有对齐两种展示的原话、轮廓或源时间，取消单品展示")
             _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receipt)
             remaining -= last-first
             topics.add(m.topic)

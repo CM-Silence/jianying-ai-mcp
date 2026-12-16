@@ -9,6 +9,7 @@ import numpy as np
 
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.scene_fold import OPEN_FRAMES, _board, _creases, _fold, _hinges, unfolding_layer
+from jianying_ai_mcp.scene_product import _isolate, subject_planes
 from jianying_ai_mcp.scene_swatches import flight, placement
 from jianying_ai_mcp.speaker_scenes import animate, bind_scenes
 
@@ -54,6 +55,23 @@ class FoldTests(TestCase):
             with self.assertRaises(ProductionError):
                 bind_scenes([plan], [dict(start_frame=0, end_frame=frames, speed=speed,
                                           layout={"kind": "stacked", **opts})])
+
+
+class ObjectMatchTests(TestCase):
+    def test_matte_uses_source_pixels_and_returns_to_the_exact_photo_pose(self):
+        pixels = np.full((690, 960, 3), (11, 85, 231), np.uint8)
+        stamp, paper, obj, shape = subject_planes(pixels, [[.3, .5], [.6, .5], [.5, .8], [.4, .8]])
+        self.assertEqual(obj.getpixel((420, 417)), (231, 85, 11, 255))
+        self.assertEqual(obj.getpixel((0, 0))[-1], 0)
+        self.assertEqual(stamp.getpixel((420, 417)), (231, 85, 11))
+        self.assertNotEqual(stamp.tobytes(), paper.tobytes())
+        begin = (0, 1.82, 0., 0., 0., 1.)
+        point = (.43, .56)
+        entry = _isolate(begin, shape, (960, 690), 32, point)
+        self.assertAlmostEqual(entry[2]*540+entry[1]*(point[0]-.5)*960, begin[1]*(point[0]-.5)*960)
+        self.assertAlmostEqual(-entry[3]*960+entry[1]*(point[1]-.5)*690, begin[1]*(point[1]-.5)*690)
+        final = (31, 1.03, .2, -.13, 1.7, 1.)
+        self.assertEqual(_isolate(final, shape, (960, 690), 32, point), final)
 
 
 class SampleMotionTests(TestCase):
