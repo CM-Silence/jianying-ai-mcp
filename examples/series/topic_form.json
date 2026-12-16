@@ -1,0 +1,10 @@
+{
+  "content_type": "decision",
+  "facts": [
+    {"role": "question", "source_id": "a", "first": 1, "topic": 1},
+    {"role": "claim", "source_id": "a", "first": 2, "topic": 2},
+    {"role": "evidence", "source_id": "a", "first": 3, "last": 4, "topic": 3, "subtopics": [4]},
+    {"role": "evidence", "source_id": "b", "first": 1, "topic": 3},
+    {"role": "condition", "source_id": "b", "first": 2, "last": 3, "topic": 4}
+  ]
+}

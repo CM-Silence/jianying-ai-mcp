@@ -125,6 +125,17 @@ class SemanticEditingTests(TestCase):
         _, audit = self.compile()
         self.assertEqual([t["takes"] for t in audit["topics"]], [[1], [2], [3, 4], [5]])
 
+    def test_documented_topic_form_compiles_against_two_recordings(self):
+        sample = Path(__file__).resolve().parents[1] / "examples/series/topic_form.json"
+        form = SeriesFacts.model_validate_json(sample.read_text(encoding="utf-8"))
+        clips = read_clips(self.settings, self.job, form)
+        pick = rank_recipes(form.content_type, clips, self.job.subject, [])[0]
+        spec, audit = build_spec(self.settings, self.job, clips, pick, "车队")
+        self.assertEqual(pick["recipe"], "choice_first")
+        self.assertEqual([t["key"] for t in spec["topics"]], [1, 2, 3, 3, 4])
+        self.assertEqual([t["takes"] for t in spec["topics"]], [[1], [2], [3], [3, 4], [5]])
+        self.assertEqual(audit["timeline"][3]["join"], "continue")
+
     def test_semantic_table_and_draft_preserve_two_continuous_audio_runs(self):
         cfg = replace(Settings.from_env(), work_root=self.root, draft_root=self.root / "draft")
         if not cfg.ffmpeg_exe or not cfg.ffprobe_exe:

@@ -87,7 +87,9 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 ## 安装与第一次交付
 
-**同栏目批量口播**用 [装配指南和最小表单](docs/series_workflow.md)。按期序调用 `assemble_series_batch`，单期用 `assemble_series_episode`。工具根据原片证据选剪序、核对气口与字幕，另建可编辑草稿。开发期的[编辑依据](docs/series_research.md)和[对照记录](docs/series_validation.md)与日常操作分开。
+**同栏目批量口播**先读[装配指南](docs/series_workflow.md)，按[最小表单](examples/series/form.json)交原片编号和源字幕起止序号。按期序调用 `assemble_series_batch`，单期用 `assemble_series_episode`。要求出草稿时传 `dry_run=false`，工具会新建可编辑草稿。命令行指定了 `--config` 时，装配和导出沿用同一份配置。
+
+**按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
 以下脚本设计和开场对照用于自由剪辑。
 
