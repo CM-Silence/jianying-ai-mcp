@@ -19,7 +19,7 @@ from .desktop_runtime import (HEADLESS_ENGINE_VERSION, DesktopToolError, _captur
                               diagnose_desktop_draft, export_adapter, headless_export_status, probe_desktop, run_jianying_cli)
 from .draft_crypto import load_draft_json
 from .media_info import parse_media_info
-from .production_styles import STYLES
+from .production_styles import SPEAKER_DISPLAY, SPEAKER_FONT, STYLES, jianying_font_file
 
 
 DesktopExportResolution = Literal["720P", "1080P", "2K", "4K", "original"]
@@ -159,10 +159,8 @@ def _check_headless_frame_count(settings: Settings, output: Path, info: dict, du
 def _bind_headless_fonts(data: dict[str, Any]) -> bool:
     # The draft SDK writes a resource ID with a drive placeholder. The Windows
     # headless renderer needs a concrete file to render that face.
-    local = Path.home() / "AppData" / "Local"
-    cache_roots = [base / "JianyingPro" / "User Data" / "Cache" / "effect"
-                   for base in dict.fromkeys((Path(os.environ.get("LOCALAPPDATA") or local), local))]
-    fonts = {meta.resource_id: meta for meta in (FontType[style.font].value for style in STYLES.values())}
+    names = {style.font for style in STYLES.values()} | {SPEAKER_FONT, SPEAKER_DISPLAY}
+    fonts = {meta.resource_id: meta for meta in (FontType[name].value for name in names)}
     resolved: dict[str, Path | None] = {}
     changed = False
     for material in (data.get("materials") or {}).get("texts") or []:
@@ -182,12 +180,7 @@ def _bind_headless_fonts(data: dict[str, Any]) -> bool:
             if not isinstance(resource_id, str) or resource_id not in fonts:
                 continue
             if resource_id not in resolved:
-                meta = fonts[resource_id]
-                resolved[resource_id] = next((
-                    path for root in cache_roots for key in (meta.resource_id, meta.effect_id)
-                    for path in sorted((root / key / meta.md5).glob("*"))
-                    if path.suffix.lower() in {".ttf", ".otf", ".ttc"} and path.is_file()
-                ), None)
+                resolved[resource_id] = jianying_font_file(fonts[resource_id])
             if path := resolved[resource_id]:
                 font["path"] = path.resolve().as_posix()
                 updated = True

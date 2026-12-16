@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 
@@ -11,6 +13,21 @@ AnimationMotion = Literal["none", "slide_in", "photo_reveal", "count_up", "fade_
 EDITORIAL_COLOR = "#172C24"
 DEFAULT_CAPTION_FONT = "仓耳舒圆体W02"
 SELLER_HIGHLIGHT = (1.0, 245 / 255, 137 / 255)
+SPEAKER_FONT = "HarmonyOS_Sans_SC_Bold"
+SPEAKER_DISPLAY = "优设标题黑"
+SPEAKER_HIGHLIGHT = (1., 226 / 255, 100 / 255)
+SPEAKER_SECONDARY = (123 / 255, 255 / 255, 221 / 255)
+
+
+def jianying_font_file(meta) -> Path | None:
+    local = Path.home() / "AppData" / "Local"
+    for base in dict.fromkeys((Path(os.environ.get("LOCALAPPDATA") or local), local)):
+        for key in (meta.resource_id, meta.effect_id):
+            folder = base / "JianyingPro" / "User Data" / "Cache" / "effect" / key / meta.md5
+            for path in sorted(folder.glob("*")):
+                if path.suffix.lower() in {".ttf", ".otf", ".ttc"} and path.is_file():
+                    return path
+    return None
 
 
 def _background(color: str, alpha: float, radius: float) -> dict[str, Any]:

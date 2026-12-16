@@ -13,7 +13,7 @@ from .draft_ops import build_manifest
 from .editing_modules.captions.highlights import COLOR as HIGHLIGHT_COLOR
 from .episode_broll import stock_track_name
 from .picture_pacing import review_repeated_takes
-from .production_styles import SELLER_HIGHLIGHT
+from .production_styles import SELLER_HIGHLIGHT, SPEAKER_HIGHLIGHT, SPEAKER_SECONDARY
 from .storyboard import compile_episode, dialogue_preflight, repeated_take_issue
 
 
@@ -52,6 +52,7 @@ def publish_episode(settings: Settings, episode: dict, *, dry_run: bool, openfil
     safety = compiled.get("caption_safety") or {}
     beats = compiled["episode"]["beats"]
     adjustments = {
+        **({"speaker_review": compiled["speaker_review"]} if "speaker_review" in compiled else {}),
         "dialogue_cut_review": compiled.get("dialogue_cut_review"),
         "composition_review": compiled.get("composition_review"),
         "summary_review": compiled["summary_review"],
@@ -95,6 +96,9 @@ def publish_episode(settings: Settings, episode: dict, *, dry_run: bool, openfil
         readback = _read_placements(content, compiled) if planned else []
         captions = _caption_readback(content)
         summary = _read_summary(content, compiled["summary_review"])
+        if "speaker_review" in result:
+            from .speaker_edit import readback as read_speaker
+            result["speaker_review"]["readback"] = read_speaker(content, compiled["manifest"])
     except (OSError, ValueError, KeyError, StopIteration) as exc:
         return {**result, "success": False, "status": "readback_mismatch", "error": str(exc)}
     wrap_risks = [{"text": row["text"], "target_range_us": row["target_range_us"], **row["line_layout"]}
@@ -173,15 +177,20 @@ def _caption_readback(content: dict) -> list[dict]:
             body = json.loads(material["content"])
             styles = body["styles"]
             yellow_terms = []
+            accented = []
             for run in styles:
                 solid = run.get("fill", {}).get("content", {}).get("solid", {})
-                if tuple(solid.get("color") or ()) in (SELLER_HIGHLIGHT, HIGHLIGHT_COLOR) and solid.get("alpha", 1) > 0:
+                color = tuple(solid.get("color") or ())
+                if color in (SELLER_HIGHLIGHT, SPEAKER_HIGHLIGHT, HIGHLIGHT_COLOR, SPEAKER_SECONDARY) and solid.get("alpha", 1) > 0:
                     start, end = run.get("range", (0, len(body["text"])))
-                    yellow_terms.append(body["text"][start:end])
+                    accented.append(body["text"][start:end])
+                    if color != SPEAKER_SECONDARY:
+                        yellow_terms.append(body["text"][start:end])
             edge_modes = sorted({"both" if run.get("strokes") and run.get("shadows")
                                  else "outline" if run.get("strokes")
                                  else "shadow" if run.get("shadows") else "none" for run in styles})
             rows.append({"text": body["text"], "target_range_us": s["target_timerange"], "yellow_terms": yellow_terms,
+                         "accented_terms": accented,
                          **draft_line_layout(canvas, material, body),
                          "position": s["clip"]["transform"], "rotation": s["clip"].get("rotation", 0),
                          **({"transform_keyframes": {group["property_type"]: [

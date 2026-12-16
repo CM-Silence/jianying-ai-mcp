@@ -29,7 +29,7 @@ from .storyboard import (CAPTION_CLOCK_LABELS, MAX_BEATS, EndingError, caption_m
                          check_script_graphics, check_summary_cover, ending_review, estimate_seconds, graphic_timing, group_reviewed_cues,
                          dialogue_preflight, prepare_ending, read_episode_file, repeated_take_issue, resolve_episode_media, review_dialogue_cuts,
                          source_caption_cues, timed_dialogue_lines,
-                         spoken_caption_rows, text_cues, timed_caption_cues)
+                         pace_spoken_rows, speaker_frames, spoken_caption_rows, text_cues, timed_caption_cues)
 
 DEFAULT_STOCK_LAYOUT = {"kind": "stacked", "main": "bottom"}
 
@@ -67,14 +67,18 @@ def _caption_plan(beat, spec, spoken, frames, fps, source, source_start, transcr
     punctuation = spec.get("caption_punctuation", "spaced")
     sync = None
     if source and (beat.get("kind", "talk") == "talk" or beat.get("voice")):
+        original = round((beat["end"] - source_start) * fps) if "speaker_frames" in beat else frames
+        if speaker_frames(beat, original) != frames:
+            raise ValueError("口播目标帧数与装配记录不符")
         rows, sync = spoken_caption_rows(source_caption_cues(transcripts, source, opts.get("transcript_srt_path")),
                                          spoken, opts.get("cues"),
-                                         source_start=source_start, source_end=voice_end if voice_end is not None else source_start + frames / fps,
+                                         source_start=source_start, source_end=voice_end if voice_end is not None else source_start + original / fps,
                                          offset=0, fps=fps, max_chars=max_chars, punctuation=punctuation,
                                          highlights=None, duck=False, mode=mode,
                                          semantic=not authored_mode,
                                          reviewed_transcript=bool(opts.get("transcript_srt_path")),
                                          group_source_cues=not point_cards and group_reviewed_cues(opts, spec))
+        pace_spoken_rows(rows, 0, original, frames, beat.get("speaker_captions"))
         timing = CAPTION_CLOCK_LABELS[sync["method"]]
         if sync["method"] == "source_transcript" and mode == "words" and not any(r.get("word_reveals") for r in rows):
             mode = "single"
@@ -167,7 +171,7 @@ def _scenes(spec, transcripts, compiled_beats=None, *, portrait_review=None, com
             duration = compiled_beats[number - 1]["frames"] / fps
         else:
             duration = (graphic_timing(beat, number - 1, spec, fps)[0] / fps if kind == "graphic" else
-                        estimate_seconds({"beats": [beat]}))
+                        estimate_seconds({"beats": [beat], "fps": fps}))
         if kind not in ("talk", "media", "graphic") or not math.isfinite(duration) or duration <= 0:
             raise ValueError(f"第 {number} 镜需要明确类型与正时长")
         frames = max(1, round(duration * fps))
@@ -242,6 +246,7 @@ def _scenes(spec, transcripts, compiled_beats=None, *, portrait_review=None, com
                **({"point_editing": point_note} if point_note else {}),
                "source": source, "recipe": card.get("recipe"),
                "source_start": source_start, "source_end": source_end,
+               **({"playback_rate": round((source_end-source_start)*fps/frames, 5)} if "speaker_frames" in beat else {}),
                "graphic_data": card.get("data"), "query": stock["query"].strip() if stock else None,
                **({"stock_speed": stock_speed} if stock_speed is not None else {}),
                **({"point_overlay": [{"at": p["frame"] / fps, "title": p["title"], "detail": p["detail"]} for p in points],
@@ -281,18 +286,38 @@ def _scenes(spec, transcripts, compiled_beats=None, *, portrait_review=None, com
     yield from rows
 
 
-def _script_table(brief, name, scenes, joins=()):
+def _script_table(brief, name, scenes, joins=(), topics=()):
     def cell(value):
         return str(value).replace("|", "｜").replace("\n", " ")
-    lines = [f"# {name}", "", brief, "", "| 成片区间 | 原片与取段 | 口播与声音 | 画面、构图与执行 | 字幕 |",
-             "| --- | --- | --- | --- | --- |"]
-    for s in scenes:
+    lines = [f"# {name}", "", brief, ""]
+    unit = "本段" if topics else "本镜"
+    in_topic = {}
+    if topics:
+        roles = {"question": "问题", "claim": "判断", "evidence": "依据", "condition": "条件",
+                 "step": "步骤", "result": "结果", "myth": "误区", "operation": "操作", "cta": "行动"}
+        lines.extend(["## 内容分镜", "", "| 分镜 | 成片秒数 | 内容与首句 | 取段序号 |", "| --- | --- | --- | --- |"])
+        for topic in topics:
+            takes = topic["takes"]
+            for n in takes[1:]:
+                in_topic[n] = topic["topic"]
+            first = scenes[takes[0] - 1]
+            a, b = (frame / 30 for frame in topic["frames"])
+            function = " → ".join(roles[r] for r in topic["roles"])
+            lead = next((cell(c["text"]) for c in first["caption_cues"] if first["at"] + c["at"] >= a - .018), "")
+            lines.append(f'| {topic["topic"]} | {a:.2f}–{b:.2f} '
+                         f'| {function} · {lead} | {", ".join(map(str, takes))} |')
+        lines.extend(["", "## 原片取段", "", "同一分镜可以跨录次。分镜内部换素材时延续当前内容。", ""])
+    lines.extend(["| 成片区间 | 原片与取段 | 口播与声音 | 画面、构图与执行 | 字幕 |",
+                  "| --- | --- | --- | --- | --- |"])
+    for number, s in enumerate(scenes, 1):
         layout = {"full": "全屏", "scene_window": "独立场景画窗", ROUNDED_FACE_BOX: "下栏圆角人脸框"}.get(
             s["layout"], "上栏主讲" if s["main"] == "top" else "下栏主讲")
         visual = [s["picture"], layout, s["intent"], s["query"]]
+        if "playback_rate" in s:
+            visual.append(f'同期声与画面 {s["playback_rate"]:.3f} 倍速')
         for b in s.get("broll_intervals", []):
             treatment = "全屏切入素材" if b["layout"] == "full" else b["layout"]
-            visual.append(f'本镜 +{b["at"]:g}–{b["end"]:g}s {treatment} {Path(b["source"] or "").name}')
+            visual.append(f'{unit} +{b["at"]:g}–{b["end"]:g}s {treatment} {Path(b["source"] or "").name}')
         if s.get("scene_preset"):
             visual.append({"story_push": "整镜轻推近", "pivot_circle": "转折处圆形聚焦",
                            "message_window": "人物前景与证据画窗"}[s["scene_preset"]])
@@ -312,23 +337,39 @@ def _script_table(brief, name, scenes, joins=()):
                 elif isinstance(item, dict) and item.get("title"):
                     stamp = f'本镜 +{item["at"]:g}s ' if isinstance(item.get("at"), (int, float)) else ""
                     visual.append(stamp + str(item["title"]))
-        timed = "、".join(f'本镜 +{c["at"]:g}s ' + " ／ ".join(c["text"].splitlines()) for c in s["caption_cues"])
+        timed = "、".join(f'{unit} +{c["at"]:g}s ' + " ／ ".join(c["text"].splitlines()) for c in s["caption_cues"])
         source = f'{Path(s["source"]).name} {s["source_start"]:g}–{s["source_end"]:g}s' if s["source"] else "生成"
+        if topics:
+            source = f'{number} · {source}'
+            if number in in_topic:
+                visual.append(f'延续分镜 {in_topic[number]}，保持构图')
         captions = " · ".join(filter(None, (s["caption"], timed, s["caption_timing"])))
         audio = [s["audio"]]
         for cue in s["sound_cues"]:
             sound = cue.get("purpose") or cue.get("name") or (Path(cue["source"]).name if "source" in cue else "剪映音效")
-            audio.append(f'本镜 +{cue["at"]:g}s 音效 {sound}')
+            audio.append(f'{unit} +{cue["at"]:g}s 音效 {sound}')
         lines.append(f'| {s["at"]:.2f}–{s["at"]+s["duration"]:.2f}s | {cell(source)} | {cell(" · ".join(audio))} | '
                      f'{cell(" · ".join(filter(None, visual)))} | {cell(captions)} |')
     if joins:
-        lines.extend(["", "## 跨镜接话", "", "间距按原片词时码或字幕估算。", "",
-                      "| 分镜 | 前句收尾 | 后句开口 | 两句间距 | 剪辑复核 |", "| --- | --- | --- | --- | --- |"])
+        lines.extend(["", "## 取段接话" if topics else "## 跨镜接话", "", "间距按原片词时码或字幕估算。", "",
+                      f"| {'取段与成片切点' if topics else '分镜'} | 前句收尾 | 后句开口 | 两句间距 | 剪辑复核 |",
+                      "| --- | --- | --- | --- | --- |"])
         labels = {"continuous_source": "同一段原声", "ok": "已留气口",
                   "needs_pause": "需补原声气口", "review": "复听两句的承接"}
         for join in joins:
-            lines.append(f'| {join["previous_scene"]} → {join["scene"]} | {cell(join["ending"])} | '
-                         f'{cell(join["opening"])} | {join["gap_ms"] / 1000:.2f} 秒 | {labels[join["status"]]} |')
+            n = join["scene"]
+            where = f'{join["previous_scene"]} → {n}'
+            review = labels[join["status"]]
+            if topics:
+                where += f' · {scenes[n-1]["at"]:.2f}s'
+                if n in in_topic:
+                    review += f' · 分镜 {in_topic[n]} 内接话'
+                    if join["status"] != "continuous_source":
+                        review += "，连播检查视线、手势和尾音"
+                else:
+                    review += " · 切换内容"
+            lines.append(f'| {where} | {cell(join["ending"])} | '
+                         f'{cell(join["opening"])} | {join["gap_ms"] / 1000:.2f} 秒 | {review} |')
     return "\n".join(lines) + "\n"
 
 
@@ -525,7 +566,7 @@ def review_compiled_materials(settings, spec, compiled_beats, timeline_path, joi
     scenes = list(_scenes(spec, caption_transcripts(settings, spec.get("asr_context", "")), compiled_beats))
     sheet = Path(timeline_path).with_name("视频脚本.md")
     with atomic_text_writer(sheet) as out:
-        out.write(_script_table("按编译后的镜头时长列出视听安排。", spec["name"], scenes, joins))
+        out.write(_script_table("按编译后的镜头时长列出视听安排。", spec["name"], scenes, joins, spec.get("topics")))
     return _review_auxiliary_materials(settings, spec, scenes, []), str(sheet)
 
 
@@ -662,7 +703,7 @@ def _save_plan(settings, spec, brief, media_root, scenes, dialogue, reviews):
     with atomic_text_writer(path) as f:
         json.dump({**spec, "video_script": {"version": 1, "brief": brief, "media_root": media_dir, "scenes": scenes,
                                           "dialogue_cut_review": dialogue, **reviews}}, f, ensure_ascii=False, indent=2)
-    sheet.write_text(_script_table(brief, spec["name"], scenes, dialogue["joins"]), encoding="utf-8")
+    sheet.write_text(_script_table(brief, spec["name"], scenes, dialogue["joins"], spec.get("topics")), encoding="utf-8")
     return {"script_path": str(path), "script_table_path": str(sheet)}
 
 

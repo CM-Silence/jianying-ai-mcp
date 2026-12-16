@@ -373,6 +373,10 @@ def _review_dialogue_joins(beats, boundaries, fps):
         hold = left.get("hold_after_voice_ms", 0)
         tail = max(0, left["source_end_ms"] - left["last_spoken_ms"]) + hold
         lead = max(0, right["first_spoken_ms"] - right["source_start_ms"])
+        if left.get("playback_rate"):
+            tail = round(tail / left["playback_rate"])
+        if right.get("playback_rate"):
+            lead = round(lead / right["playback_rate"])
         same_take = Path(left["source"]).resolve() == Path(right["source"]).resolve()
         continuous = (same_take and hold < frame_ms / 2
                       and abs(left["source_end_ms"] - right["source_start_ms"]) <= frame_ms / 2)
@@ -498,6 +502,9 @@ def review_dialogue_cuts(beats, transcripts, fps, spec=None, *, include_source_c
                            "last_cue": {k: inside[-1][k] for k in ("text", "start_ms", "end_ms")} if inside else None})
         if include_source_cues:
             boundaries[-1]["source_cues"] = [{k: cue[k] for k in ("start_ms", "end_ms", "text")} for cue in inside]
+        if "speaker_frames" in beat:
+            original = round((voice["end"] - voice.get("start", 0)) * fps)
+            boundaries[-1]["playback_rate"] = original / speaker_frames(beat, original)
         if beat.get("kind") == "graphic" and beat.get("voice"):
             frames, _ = graphic_timing(beat, i, spec or {}, fps)
             boundaries[-1]["hold_after_voice_ms"] = max(0, round(frames * 1000 / fps) - (end - start))
@@ -1512,6 +1519,49 @@ def _circle_overlay(settings: Settings, raw: Any, frames: int, fps: int, width: 
             "offset_frame": first, "frames": last - first, "volume": 0}
 
 
+def speaker_frames(raw: dict, original: int) -> int:
+    """A small native speed change for an unadorned source-clock dialogue beat."""
+    if "speaker_frames" not in raw:
+        return original
+    frames = raw["speaker_frames"]
+    if (type(frames) is not int or frames <= 0 or not 1 <= original/frames <= 1.101
+            or raw.get("kind", "talk") != "talk" or "end" not in raw
+            or any(k in raw for k in ("layout","point_overlay","circle_mask","scene_preset","transition","stock"))
+            or raw.get("portrait_focus") is not False or (raw.get("caption") or {}).get("cues") is not None):
+        raise ProductionError("口播轻微提速需要完整的全屏原声、原片时码字幕和 1–1.10 倍范围")
+    return frames
+
+
+def pace_spoken_rows(rows, first, original, frames, continuity=None):
+    """Use one program clock for both the planning table and native captions."""
+
+    def convert(t):
+        return first + round((t-first) * frames / original)
+
+    if original != frames:
+        for row in rows:
+            for key in ("start_frame", "end_frame", "caption_group"):
+                if row.get(key) is not None:
+                    row[key] = convert(row[key])
+            if row.get("word_reveals"):
+                row["word_reveals"] = [(convert(at), n) for at, n in row["word_reveals"]]
+            if row["end_frame"] <= row["start_frame"]:
+                raise ProductionError("轻微提速后原话读时不足，请保留原速")
+    if continuity is not None:
+        if (not isinstance(continuity, dict) or type(continuity.get("hold")) is not int
+                or not 0 <= continuity["hold"] <= 8 or not isinstance(continuity.get("cuts"), list)
+                or any(type(cut) is not int or not 0 < cut < frames for cut in continuity["cuts"])):
+            raise ProductionError("短停顿续显需要有效的分镜时点和 0–8 帧余量")
+        for left, right in zip(rows, rows[1:]):
+            end, start = left["end_frame"], right["start_frame"]
+            # No early next line, no extra hold across a subtopic or a take.
+            if (0 < start - end <= continuity["hold"] and start < first + frames
+                    and not any(left["start_frame"] < first + cut <= start for cut in continuity["cuts"])
+                    and all(r.get("caption_group") is None and not r.get("word_reveals") for r in (left, right))):
+                left["end_frame"] = start
+    return rows
+
+
 def _footage_beat(
     settings: Settings, raw: dict[str, Any], index: int, kind: str, *, fps: int, width: int, height: int,
     style_preset: StylePreset | None, upright: bool,
@@ -1523,7 +1573,8 @@ def _footage_beat(
         raise ProductionError(f"{label} 口播需要视频素材；静态图片请用 kind=media")
     start, end = _source_range(raw, label, image=image)
     seconds = end - start
-    frames = max(1, round(seconds * fps))
+    source_frames = max(1, round(seconds * fps))
+    frames = speaker_frames(raw, source_frames)
     layout = raw.get("layout")
     split = isinstance(layout, dict) and layout.get("kind", "full") != "full"
     shot: dict[str, Any] = {"source": str(path), "frames": frames, "_caption_talk": kind == "talk"}
@@ -1554,7 +1605,7 @@ def _footage_beat(
             shot["_original_take"] = (str(path), round(start * fps))
             shot["_caption_proxy_fps"] = fps
             source_start = clip["offset"]
-        shot.update(source_start_frame=round(source_start * fps), source_frames=frames)
+        shot.update(source_start_frame=round(source_start * fps), source_frames=source_frames)
     volume = raw.get("volume", None if kind == "talk" else 0)
     if volume is not None:
         shot["volume"] = float(_number(volume, f"{label}.volume", maximum=2))
@@ -1631,8 +1682,33 @@ def _batch_takes(settings: Settings, beats: list, **options) -> dict[int, Beat]:
         return {i: beat for group in pool.map(prepare, ordered) for i, beat in group.items()}
 
 
+def _dialogue_tracks(settings: Settings, parts: list[dict], fps: int) -> list[dict]:
+    """Keep an uninterrupted piece of speech as a single editable sound clip."""
+    runs = []
+    for part in parts:
+        prev = runs[-1] if runs else None
+        if (prev and prev["source"] == part["source"] and prev["channel"] == part["channel"]
+                and prev["volume"] == part["volume"] and prev["first"] + prev["frames"] == part["first"]
+                and not prev.get("source_frames") and not part.get("source_frames")
+                and prev["start_frame"] + prev["frames"] == part["start_frame"]):
+            prev["frames"] += part["frames"]
+            prev["fade_out"] = part["fade_out"]
+        else:
+            runs.append(part.copy())
+    tracks = []
+    for run in runs:
+        source = Path(run["source"])
+        count = run.get("source_frames", run["frames"])
+        sound = extract_audio_range(settings, source, run["first"] / fps,
+                                    (run["first"] + count) / fps, channel=run["channel"])
+        tracks.append({"source": sound["path"], "start_frame": run["start_frame"], "frames": run["frames"],
+                       "volume": run["volume"], "source_frames": count, "dialogue_fade_in": run["fade_in"],
+                       "dialogue_fade_out": run["fade_out"]})
+    return tracks
+
+
 def _voice_range(
-    settings: Settings, raw: Any, label: str,
+    settings: Settings, raw: Any, label: str, *, channel: str | None = None,
 ) -> dict[str, Any]:
     """A summary card speaks the original take instead of showing it.
 
@@ -1643,7 +1719,7 @@ def _voice_range(
         raise ProductionError(f"{label}.voice 需要 source、start、end，可选 text 和 volume")
     source = _local_file(raw.get("source"), f"{label}.voice.source")
     start, end = _source_range(raw, f"{label}.voice", image=False)
-    clip = extract_audio_range(settings, source, start, end)
+    clip = extract_audio_range(settings, source, start, end, channel=channel)
     return {
         "source": str(source), "start": start, "end": end, "seconds": end - start,
         "text": raw.get("text"), "volume": raw.get("volume", 1.0), "audio": clip["path"],
@@ -1847,7 +1923,11 @@ def estimate_seconds(spec: dict[str, Any]) -> float:
     for index, raw in enumerate(spec.get("beats") or []):
         if not isinstance(raw, dict):
             continue
-        if raw.get("kind", "talk") == "graphic":
+        if "speaker_frames" in raw:
+            fps = spec.get("fps", 30)
+            original = round((raw.get("end", 0) - raw.get("start", 0)) * fps)
+            total += speaker_frames(raw, original) / fps
+        elif raw.get("kind", "talk") == "graphic":
             recipe = raw.get("recipe")
             if isinstance(recipe, str) and recipe in RECIPES:
                 fps = spec.get("fps", 30)
@@ -1932,6 +2012,7 @@ def compile_episode(
     captions: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
     narration: list[dict[str, Any]] = []
+    dialogue_parts = []
     anchors: dict[tuple[str, float, float], Any] = {}
     caption_zones: dict[int, str] = {}
     caption_sync: list[dict[str, Any]] = []
@@ -1951,8 +2032,13 @@ def compile_episode(
             raise ProductionError("circle_mask 用在口播或素材分镜")
         if kind == "graphic" and portrait_options(raw.get("portrait_focus")):
             raise ProductionError(f"beats[{index}].portrait_focus 用于人物实拍视频")
-        voice = _voice_range(settings, raw["voice"], f"beats[{index}]") if (
+        channel = raw.get("dialogue_channel")
+        voice = _voice_range(settings, raw["voice"], f"beats[{index}]", channel=channel) if (
             kind == "graphic" and raw.get("voice") not in (None, False)) else None
+        if raw.get("dialogue_stem") is True and kind != "talk":
+            raise ProductionError("独立的同期声轨只适用于口播")
+        if channel is not None and kind != "talk" and voice is None:
+            raise ProductionError("dialogue_channel 只适用于口播或带原声的图卡")
         if kind == "graphic":
             frames, graphic_seconds = graphic_timing(raw, index, spec, fps)
             check_summary_cover(raw, spec, index + 1, total_frames / fps, (total_frames + frames) / fps)
@@ -2001,6 +2087,17 @@ def compile_episode(
                 "source": voice["audio"], "start_frame": round(beat.at * fps),
                 "volume": float(voice["volume"]),
             })
+        elif channel is not None or raw.get("dialogue_stem") is True:
+            # Keep the camera sound recoverable in the editor. Only the selected
+            # microphone plays, at the same source in-point as the picture.
+            first = round(float(raw.get("start", 0)) * fps)
+            dialogue_parts.append({"source": raw["source"], "first": first, "channel": channel,
+                                   "start_frame": total_frames - beat.frames, "frames": beat.frames,
+                                   **({"source_frames": beat.shot["source_frames"]} if "speaker_frames" in raw else {}),
+                                   "fade_in": raw.get("dialogue_fade_in") is True,
+                                   "fade_out": raw.get("dialogue_fade_out") is True,
+                                   "volume": beat.shot.get("volume", 1.0)})
+            beat.shot["volume"] = 0
         authored = (raw.get("caption") or {}).get("cues")
         if authored is not None and not raw.get("captions", True):
             raise ProductionError("caption.cues 与 captions=false 不能同时使用")
@@ -2008,7 +2105,8 @@ def compile_episode(
         if (voice is not None or kind == "talk") and raw.get("captions", True):
             source = voice["source"] if voice else str(raw["source"])
             start = voice["start"] if voice else round(float(raw.get("start", 0)) * fps) / fps
-            end = voice["end"] if voice else start + beat.seconds
+            source_frames = beat.shot["source_frames"] if "speaker_frames" in raw else beat.frames
+            end = voice["end"] if voice else start + source_frames / fps
             group_cues, sync = spoken_caption_rows(
                 source_caption_cues(transcripts, source, (raw.get("caption") or {}).get("transcript_srt_path")),
                 voice["text"] if voice else raw.get("text"), authored,
@@ -2018,7 +2116,9 @@ def compile_episode(
                 reviewed_transcript=bool((raw.get("caption") or {}).get("transcript_srt_path")),
                 group_source_cues=group_reviewed_cues(raw.get("caption") or {}, spec),
             )
-            caption_sync.append({"beat": index + 1, "at": beat.at, "duration": end - start, "source": source,
+            pace_spoken_rows(group_cues, total_frames-beat.frames, source_frames, beat.frames,
+                             raw.get("speaker_captions"))
+            caption_sync.append({"beat": index + 1, "at": beat.at, "duration": beat.seconds if "speaker_frames" in raw else end - start, "source": source,
                                  "source_start": start, "source_end": end, **sync})
         elif authored is not None:
             group_cues = timed_caption_cues(authored, total_frames - beat.frames, beat.frames, fps, caption_mode,
@@ -2102,6 +2202,9 @@ def compile_episode(
             )
             beat.shot["source"] = rendered["mp4_path"]
 
+    if dialogue_parts:
+        narration.extend(_dialogue_tracks(settings, dialogue_parts, fps))
+        narration.sort(key=lambda item: item["start_frame"])
     shots = [beat.shot for beat in beats]
     duration = total_frames / fps
     _transitions(beats, raw_beats, transitions_policy, profile, fps)
@@ -2194,6 +2297,7 @@ def compile_episode(
         caption_decoration=spec.get("caption_decoration"),
         portable_caption_animation=spec.get("portable_caption_animation"),
         caption_theme=caption_theme,
+        speaker_edit=spec.get("speaker_edit"),
     )
     for index in (result.get("caption_safety") or {}).get("omitted_point_beats", []):
         point_design = beats[index - 1].point_design

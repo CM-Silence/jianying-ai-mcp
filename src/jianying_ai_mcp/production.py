@@ -305,6 +305,9 @@ def _audio_tracks(
             raise ProductionError(f"{prefix} 超出画面结束时间，请检查 start_frame 或 frames")
         last = min(last, total)
         segment = _segment(clock, item, material, first, last, prefix, default_volume=1, natural_duration=natural)
+        if label == "旁白" and (item.get("dialogue_fade_in") or item.get("dialogue_fade_out")):
+            length = min(6000, segment["duration"] // 4)
+            segment["fade"] = {edge: length if item.get(f"dialogue_fade_{edge}") else 0 for edge in ("in", "out")}
         if item.get("text") is not None and captions is not None:
             cue = _caption(clock, {"start_frame": first, "end_frame": item.get("subtitle_end_frame", last), "text": item["text"]}, total, prefix)
             captions.append(cue)
@@ -402,6 +405,11 @@ def _audio_filter(segment: dict[str, Any], *, offset: bool, fade: bool = False) 
         fade_in = max(1, min(duration // 4, _samples(150_000)))
         fade_out = max(1, min(duration // 4, _samples(300_000)))
         filters.extend([f"afade=t=in:ss=0:ns={fade_in}", f"afade=t=out:ss={duration - fade_out}:ns={fade_out}"])
+    elif segment.get("fade"):
+        for edge in ("in", "out"):
+            n = _samples(segment["fade"].get(edge, 0))
+            if n:
+                filters.append(f"afade=t={edge}:ss={0 if edge == 'in' else duration - n}:ns={n}")
     if offset:
         filters.append(f"volume={segment['volume']:.8f}")
         delay = _samples(segment["start"])
@@ -690,10 +698,13 @@ def compile_video_timeline(
     split_return_transition: bool = True,
     enforce_layout_spacing: bool = False,
     portrait_skip_reason: str | None = None,
+    speaker_edit: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Compile one frame-indexed timeline into a directly buildable editable draft manifest."""
     name = _safe_name(name, "草稿名称")
     validate_canvas(width, height)
+    if speaker_edit is not None and (openfilm_project or preview_frames):
+        raise ProductionError("口播运镜和题签需要在剪映原生草稿中预览，请关闭 OpenFilm 或静帧预览")
     if openfilm_project and (width % 2 or height % 2):
         raise ProductionError("OpenFilm MP4 画幅的宽和高必须是偶数")
     if type(fps) is not int or not 1 <= fps <= 120:
@@ -970,6 +981,7 @@ def compile_video_timeline(
         tracks.extend(_lanes("video", "回全屏转场", return_clips))
         tracks.extend(_lanes("text", "图文", text))
         caption_safety = None
+        speaker_review = None
         if caption_items:
             # Independently timed lines also inherit the default font and explicit overrides.
             line_overrides = {key: decoration[key] for key in ("font", "border", "shadow")
@@ -978,7 +990,14 @@ def compile_video_timeline(
             caption_items = [with_caption_contrast({"font": decoration["font"], **item, **line_overrides})
                              for item in deepcopy(caption_items)]
             original_captions = deepcopy(caption_items) if points else None
-            caption_safety = protect_captions(caption_items, tracks, width, height)
+            if speaker_edit is not None:
+                from .speaker_edit import direct
+                samples = {}
+                tags, speaker_review = direct(speaker_edit, tracks, caption_items, samples, width, height, fps)
+                tracks.extend(_lanes("text", "口播题签", tags))
+                caption_safety = protect_captions(caption_items, tracks, width, height, cache=samples)
+            else:
+                caption_safety = protect_captions(caption_items, tracks, width, height)
             if original_captions is not None:
                 blocked = [issue for issue in caption_safety["review"] if issue["code"] == "no_safe_space"]
                 removed = set()
@@ -1008,9 +1027,10 @@ def compile_video_timeline(
             for issue in caption_safety["review"]:
                 warnings.append(f'{issue["start_us"]/1e6:.2f}–{issue["end_us"]/1e6:.2f}s：{issue["reason"]}')
             tracks.extend(_lanes("text", "字幕", caption_items))
-        for clip, _ in visual_data:
+        for clip in next(t["segments"] for t in tracks if t["name"] == "主画面"):
             clip.pop("_caption_talk", None)
             clip.pop("_caption_proxy_fps", None)
+            clip.pop("_speaker_path", None)
         tracks.extend(_lanes("audio", "旁白", voice))
         tracks.extend(_lanes("audio", "音效", sounds))
         manifest = {"draft": {"name": name, "width": width, "height": height, "fps": fps}, "tracks": tracks}
@@ -1081,6 +1101,7 @@ def compile_video_timeline(
         timeline_path.write_text(json.dumps({
             "fps": fps, "total_frames": current, "duration_us": duration, "shots": shot_ranges,
             "caption_safety": caption_safety,
+            **({"speaker_review": speaker_review} if speaker_review is not None else {}),
             "portrait_review": portrait_review,
             **({"portrait_temporal_review": temporal_reviews} if temporal_reviews else {}),
             **({"portrait_beats": [i + 1 for i in portraits]} if portraits else {}),
@@ -1106,6 +1127,7 @@ def compile_video_timeline(
         "openfilm_project_path": str(project) if project else None,
         "total_frames": current, "duration_us": duration, "shot_count": len(shots), "caption_count": len(cues),
         "caption_safety": caption_safety,
+        **({"speaker_review": speaker_review} if speaker_review is not None else {}),
         "portrait_review": portrait_review,
         **({"composition_review": composition_review} if composition_review is not None else {}),
         **({"portrait_temporal_review": temporal_reviews} if temporal_reviews else {}),

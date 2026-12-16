@@ -34,7 +34,60 @@ def _detect(frame):
             for x, y, dx, dy in _thread.detector.detectMultiScale(gray, 1.1, 5, minSize=(18, 18))]
 
 
-def _sample(clip):
+def _confirm_lower_box(frame, box):
+    """A second cascade at a larger scale, only for ambiguous lower-body hits."""
+    if not hasattr(_thread, "confirmation"):
+        _thread.confirmation = [
+            cv2.CascadeClassifier(str(Path(cv2.data.haarcascades) / f"haarcascade_{name}.xml"))
+            for name in ("frontalface_alt2", "eye_tree_eyeglasses")
+        ]
+    face, eye = _thread.confirmation
+    if face.empty() or eye.empty():
+        return True
+    h, w = frame.shape[:2]
+    l, t, r, b = box
+    dx, dy = .45 * (r - l), .45 * (b - t)
+    crop = frame[max(0, round((t - dy) * h)):round((b + dy) * h),
+                 max(0, round((l - dx) * w)):round((r + dx) * w)]
+    if not crop.size or (r - l) * w < 24:
+        return True
+    zoom = 150 / ((r - l) * w)
+    roi = cv2.resize(crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_AREA)
+    gray = cv2.equalizeHist(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY))
+    return (len(face.detectMultiScale(gray, 1.1, 4, minSize=(80, 80))) > 0
+            or len(eye.detectMultiScale(gray, 1.1, 4, minSize=(20, 20))) > 0)
+
+
+def _speaker_boxes(frame, boxes):
+    # Only question a lower detection if a plausible presenter is also present.
+    # Side-by-side speakers and solitary faces stay under the original protection.
+    if len(boxes) < 2 or not any((t+b)/2 < .48 and b-t >= .10 for _, t, _, b in boxes):
+        return boxes
+    return [box for box in boxes if (box[1] + box[3]) / 2 < .54 or _confirm_lower_box(frame, box)]
+
+
+def _check_isolated_box(clip, samples):
+    # A single raised hand can pass both detectors. Look on both sides of an
+    # isolated hit, retaining the box in ambiguous or unreadable footage.
+    if len(samples) < 5:
+        return samples
+    out = list(samples)
+    for i, (at, size, boxes) in enumerate(samples[1:-1], 1):
+        if len(boxes) != 2 or len(samples[i-1][2]) != 1 or len(samples[i+1][2]) != 1:
+            continue
+        main, low = sorted(boxes, key=lambda box: box[1] + box[3])
+        if (main[1]+main[3]) / 2 >= .48 or (low[1]+low[3]) / 2 < .54:
+            continue
+        step = 120_000 / clip["source_duration"]
+        if not 0 < at - step < at + step < 1:
+            continue
+        nearby = [_detect(img) for _, img in video_range_frames(clip, (at-step, at+step))]
+        if len(nearby) == 2 and all(len(row) == 1 and (row[0][1]+row[0][3])/2 < .48 for row in nearby):
+            out[i] = at, size, [main]
+    return out
+
+
+def _sample(clip, *, speaker=False):
     """Source-normalized boxes, indexed by the fraction of the visible clip elapsed."""
     if clip.get("stock_shot_id"):
         return []
@@ -45,8 +98,16 @@ def _sample(clip):
             return []
         return [(0.5, frame.shape[:2], _detect(frame))]
     count = max(3, min(90, ceil(clip["source_duration"] / 750_000)))
-    return [(pos, frame.shape[:2], _detect(frame))
-            for pos, frame in video_range_frames(clip, ((i + .5) / count for i in range(count)))]
+    fractions = [(i + .5) / count for i in range(count)]
+    if speaker:
+        # Include the actual first and last visible frames when matching a splice.
+        fractions[0] = 0.
+        fractions[-1] = max(0., 1 - 1_000_000 / (30 * clip["source_duration"]))
+    samples = []
+    for pos, frame in video_range_frames(clip, fractions):
+        found = _detect(frame)
+        samples.append((pos, frame.shape[:2], _speaker_boxes(frame, found) if speaker else found))
+    return _check_isolated_box(clip, samples) if speaker else samples
 
 
 def video_range_frames(clip, fractions):
@@ -91,8 +152,17 @@ def _screen_faces(clip, start, end, width, height, cache, *, padding=(.13, .20),
     if not nearby:
         nearby = [min(samples, key=lambda s: max(first - s[0], s[0] - last, 0))]
     boxes = []
-    for _, (h, w), faces in nearby:
+    for pos, (h, w), faces in nearby:
         transform = clip.get("clip", {})
+        if clip.get("_speaker_path"):
+            # Use the moving camera's source clock, not its initial pose.
+            transform = transform.copy()
+            for key, prop in (("uniform_scale", "scale_x"), ("position_x", "transform_x"),
+                              ("position_y", "transform_y")):
+                points = [k for k in clip["keyframes"] if k["property"] == key]
+                transform[prop] = float(np.interp(clip["source_start"] + pos * clip["source_duration"],
+                                                  [k["time"] for k in points], [k["value"] for k in points]))
+            transform["scale_y"] = transform["scale_x"]
         if clip.get("panel_rect"):
             x, y, dw, dh = clip["panel_rect"]
         else:
@@ -109,7 +179,7 @@ def _screen_faces(clip, start, end, width, height, cache, *, padding=(.13, .20),
 
 def _text_box(item, width, height):
     style, pos = item["style"], item["clip"]
-    em = style["size"] * min(width, height) / 144
+    em = style["size"] * item.get("_speaker_em", min(width, height) / 144)
     limit = width * style.get("max_line_width", .9)
     lines = [max(em, em * sum(1 if east_asian_width(c) in "WFA" else .72 for c in line))
              for line in item["text"].split("\n")]
@@ -126,6 +196,10 @@ def _text_box(item, width, height):
         w, h = (w + h * travel) * scale, (h + w * travel) * scale
     else:
         w, h = w * abs(cos(angle)) + h * abs(sin(angle)), w * abs(sin(angle)) + h * abs(cos(angle))
+        if "_speaker_em" in item:
+            scale = max([1.] + [k["value"] for k in item.get("keyframes", []) if k["property"] == "uniform_scale"])
+            w *= scale
+            h *= scale
     cx, cy = (1 + pos.get("transform_x", 0)) * width / 2, (1 - pos["transform_y"]) * height / 2
     rise = .72 * em if item.get("portable_caption_transform") and (item.get("portable_animation") or {}).get("kind") == "rise" else 0
     return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2 + rise
@@ -184,7 +258,7 @@ def _caption_scenes(tracks):
     return scenes
 
 
-def protect_captions(items, tracks, width, height):
+def protect_captions(items, tracks, width, height, *, cache=None):
     """Find a stable baseline for each composition and a shared offset for each animation."""
     scenes = _caption_scenes(tracks)
     foreground_ids = {id(s) for t in tracks if t["name"] == "白边人物" for s in t["segments"]}
@@ -215,6 +289,7 @@ def protect_captions(items, tracks, width, height):
         animation = item.pop("_caption_animation_group", None)
         animation_end = item.pop("_caption_animation_end", end)
         region = item.pop("_caption_region", None)
+        topic = item.pop("_speaker_topic", None)
         item.pop("_caption_card_band", None)
         dialogue_top = item.pop("_caption_dialogue_top", None)
         reset[id(item)] = (item.pop("_caption_cue_end", end),
@@ -229,7 +304,7 @@ def protect_captions(items, tracks, width, height):
         if animation is None:
             talk = 0 <= first_scene < len(scenes) and bool(scenes[first_scene][2] and
                    scenes[first_scene][2].get("_caption_talk") and not scenes[first_scene][2].get("panel_rect"))
-            origin = (("talk", region) if talk else
+            origin = (("talk", region, topic) if talk else
                       (item["clip"].get("transform_x", 0), item["clip"]["transform_y"], region))
             first_scene = run_ids[first_scene] if talk else first_scene
             if talk and 0 <= last_scene < len(run_ids):
@@ -248,7 +323,8 @@ def protect_captions(items, tracks, width, height):
             dialogue_tops[key] = dialogue_top
         exclusions[key].update((l * width, t * height, r * width, b * height) for l, t, r, b in boxes)
     report = {"groups": len(groups), "moved_groups": 0, "sampled_groups": 0, "groups_with_faces": 0, "review": []}
-    cache = {}
+    if cache is None:
+        cache = {}
     dropped = set()
     for key, group in groups.items():
         start = min(s["start"] for s in group)
@@ -381,4 +457,6 @@ def protect_captions(items, tracks, width, height):
             report["moved_groups"] += 1
     if dropped:
         items[:] = [item for item in items if id(item) not in dropped]
+    for item in items:
+        item.pop("_speaker_em", None)
     return report

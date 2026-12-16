@@ -217,13 +217,16 @@ def portable_shot_source(
     return proxy["path"], round(proxy["offset"] * fps)
 
 
-def extract_audio_range(settings: Settings, source: Path, start: float, end: float) -> dict[str, Any]:
+def extract_audio_range(settings: Settings, source: Path, start: float, end: float, *,
+                        channel: str | None = None) -> dict[str, Any]:
     """Cut the audio of ``start``–``end`` into a standalone WAV for a voice-over card."""
     if end <= start:
         raise ValueError("extract_audio_range 需要 end 大于 start")
+    if channel not in (None, "left", "right"):
+        raise ValueError("原声通道只支持 left 或 right")
     stat = source.stat()
     key = hashlib.sha256(json.dumps([
-        1, str(source), stat.st_size, stat.st_mtime_ns, round(start, 3), round(end, 3),
+        2, str(source), stat.st_size, stat.st_mtime_ns, round(start, 6), round(end, 6), channel,
     ]).encode()).hexdigest()[:24]
     folder = settings.work_root / "prepared_media" / "voice"
     folder.mkdir(parents=True, exist_ok=True)
@@ -233,10 +236,12 @@ def extract_audio_range(settings: Settings, source: Path, start: float, end: flo
         first, last = start, end
         with TemporaryDirectory(dir=folder, prefix="working-") as tmp:
             target = Path(tmp) / output.name
+            active = "c1" if channel == "right" else "c0"
+            pan = ["-af", f"pan=stereo|c0={active}|c1={active}"] if channel else []
             run_ffmpeg(settings, [
                 "-protocol_whitelist", "file", "-ss", f"{first:.6f}", "-t", f"{last - first:.6f}",
                 "-i", str(source), "-map", "0:a:0", "-vn", "-sn", "-dn",
-                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(target),
+                *pan, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(target),
             ])
             os.replace(target, output)
     return {"path": str(output), "offset": 0.0, "seconds": end - start}

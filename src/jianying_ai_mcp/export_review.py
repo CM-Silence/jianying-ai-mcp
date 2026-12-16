@@ -26,6 +26,7 @@ BLACK_PATTERN = re.compile(rf"black_start:({NUMBER})\s+black_end:({NUMBER})")
 FRAME_PATTERN = re.compile(rf"^\[Parsed_showinfo_\d+ @ [^\r\n]+?\]\s+n:\s*\d+\s+pts:\s*-?\d+\s+pts_time:({NUMBER})", re.M)
 LOUDNESS_PATTERN = re.compile(rf"^\s*I:\s*({NUMBER})\s+LUFS", re.M)
 PEAK_PATTERN = re.compile(rf"^\s*Peak:\s*({NUMBER})\s+dB(?:FS|TP)", re.M)
+CHANNEL_PATTERN = re.compile(rf"(Peak|RMS) level dB:\s*({NUMBER}|-inf)", re.I)
 
 
 class ExportReviewError(ValueError):
@@ -45,11 +46,31 @@ def _run_ffmpeg(command: list[str], output: list[str], label: str) -> str:
     return result.stderr
 
 
+def _channel_levels(log: str) -> dict[str, Any]:
+    """Only flag an effectively empty microphone input. A stereo mix may be asymmetric."""
+    levels = {"peak": [], "rms": []}
+    for kind, value in CHANNEL_PATTERN.findall(log):
+        level = float(value)
+        levels[kind.lower()].append(round(level, 2) if math.isfinite(level) else None)
+    active = None
+    if len(levels["rms"]) == len(levels["peak"]) == 2:
+        left, right = [-math.inf if v is None else v for v in levels["rms"]]
+        quiet = 0 if left < right else 1
+        peak = levels["peak"][quiet]
+        if (min(left, right) < -65 and max(left, right) > -45 and abs(left - right) > 30
+                and (peak is None or peak < -55)):
+            active = "right" if quiet == 0 else "left"
+    return {"channel_rms_dbfs": levels["rms"], "channel_peak_dbfs": levels["peak"],
+            "single_active_channel": active}
+
+
 def _audio_review(command: list[str], has_audio: bool, target: float | None) -> dict[str, Any]:
     integrated = peak = None
+    log = ""
     if has_audio:
         log = _run_ffmpeg(command, [
-            "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-",
+            "-map", "0:a:0", "-af", "astats=measure_perchannel=RMS_level+Peak_level:measure_overall=none,"
+            "ebur128=peak=true:framelog=verbose", "-f", "null", "-",
         ], "检测响度")
         loudness_match = LOUDNESS_PATTERN.search(log)
         peak_match = PEAK_PATTERN.search(log)
@@ -60,11 +81,22 @@ def _audio_review(command: list[str], has_audio: bool, target: float | None) -> 
             peak = float(peak_match[1])
     return {
         "has_audio": has_audio,
+        **_channel_levels(log),
         "integrated_lufs": integrated,
         "true_peak_dbtp": peak,
         "target_loudness_lufs": target,
         "difference_from_target_lu": round(integrated - target, 1) if integrated is not None and target is not None else None,
     }
+
+
+def dialogue_levels(settings: Settings, source: str, start: float, end: float) -> dict:
+    """Measure the exact selected dialogue range before mixing music or effects."""
+    if not settings.ffmpeg_exe or end <= start:
+        raise ExportReviewError("检查原声需要 FFmpeg 和正时长的选段")
+    return _audio_review([
+        str(settings.ffmpeg_exe), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info",
+        "-protocol_whitelist", "file", "-ss", f"{start:.9f}", "-t", f"{end-start:.9f}", "-i", source,
+    ], True, None)
 
 
 def _green_report(log: str, start: float, end: float, fps: float | None) -> tuple[list[dict], dict]:
