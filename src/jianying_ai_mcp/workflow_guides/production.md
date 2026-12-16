@@ -5,7 +5,9 @@
 <!-- section: plan -->
 ## 1. 交付与素材规划
 
-**同栏目口播**先按期序用 `assemble_series_batch`，单期用 `assemble_series_episode`。Agent 只从进料里选完整事实与源字幕编号。同一小问题跨录次沿用同一 `topic`，取段内转入子题用 `subtopics` 标明首条源字幕号。缺关键证据、演示或使用许可交复核。不要选特效、搜库、写 HTML 或每期制作两版开场。默认试编译，`dry_run=false` 新建草稿。保留 `lock_path`，按 `checks.listen` 复听同题接话，沿用原有审片与正式导出。下文的选型和编排适用于自由剪辑。
+**同栏目口播**先按期序用 `assemble_series_batch`，单期用 `assemble_series_episode`。Agent 只从进料里选完整事实与源字幕编号。同一小问题跨录次沿用同一 `topic`，取段内转入子题用 `subtopics` 标明首条源字幕号。缺关键证据、演示或使用许可交复核。不要选特效、搜库、写 HTML 或每期制作两版开场。默认试编译，`dry_run=false` 新建草稿。保留 `lock_path`，按 `checks.listen` 复听同题接话，沿用原有审片与正式导出。
+
+编辑用 `illustrations` 或 `illustration_catalog_path` 登记可用画面。生产表单无需额外字段。按 `checks.scene_review.watch` 复看动作与字幕，`longest_camera_only` 提供回看区间，没有合适素材就保留主讲。下文的选型和编排适用于自由剪辑。
 
 - 口播先跑 `plan_video_script(rough_cut_only=true)` 粗剪气口和无用内容，复听重说、空等、句尾和问答。按定剪选段美颜，再给对白配 BGM，最后才把补画面、动效和字幕排到定剪时码。按镜头目的决定哪些停顿保留。
 - 根据目标、受众、画幅、语言和已有素材安排内容。交付可包括可编辑草稿、MP4 和 SRT。实拍、录屏、照片、图卡、对白、音效和配乐都可放进时间线。
@@ -130,6 +132,6 @@
 - 根据工具的成功状态和草稿回读继续剪辑。`get_jianying_capabilities` 查本机配置。`build_draft` 用 `dry_run=false` 发布。`export_openfilm_draft` 用 `publish=true` 发布到剪映目录。`diagnose_jianying_draft` 可检查草稿结构和素材引用。
 - 遇到导出后端兼容问题时，用 `probe_jianying_desktop` 检查 `headless_export.ready` 和 `desktop_export_ready`。
 - `look_openfilm` 用于抽帧预览。独立动效和入轨素材可用 OpenFilm 渲染。
-- `review_export` 可对实际 MP4 检查媒体信息、画面和响度。`verify_audio_dialogue` 可复核关键原话。如需调整对白、配乐或音效，改时间线音量后由剪映重新导出。按实际检查说明结果与待确认项。
+- `review_export` 可对实际 MP4 检查媒体信息、画面和响度。若 `alternating_segments` 非空，暂停播放与交付，按分区时码排查反复跳动，修正后重新导出检查。`verify_audio_dialogue` 可复核关键原话。如需调整对白、配乐或音效，改时间线音量后由剪映重新导出。按实际检查说明结果与待确认项。
 - 需要复刻上一版时，将第一次的 `review_path` 作为 `reference_review_path` 传给 `deliver_video_edit`。对照结果分别记录在 `same_decoded_video`、`same_decoded_audio` 和 `same_srt`。
 - 考察叙事时，播一遍核对首镜是否交代主题、每个切点是否保留完整意思、要点出现时是否有对应画面。按时间码复听专名、数字和结论，再检查字幕有无遮挡。修改选段或文案后，存一份新配方作为下一版。

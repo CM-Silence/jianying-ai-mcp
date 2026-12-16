@@ -9,7 +9,7 @@ metadata:
 
 # 卖家口播的库存分镜剪辑
 
-同栏目按配方装配时走 `assemble_series_episode` 或 `assemble_series_batch`，只接受进料中已核实、绑定具体源句且有新增信息的镜头。缺少补镜就留主讲，缺关键演示就交复核。以下库存工作只用于明确需要自由选镜的任务。
+同栏目按配方装配时走 `assemble_series_episode` 或 `assemble_series_batch`。证据和关键操作须绑定源句。编辑登记到 `illustrations` 或 `illustration_catalog_path` 的示意动作由工具匹配原话，不能替代举证。按 `checks.scene_review.watch` 复看。缺少补镜就留主讲，缺关键演示就交复核。以下库存工作只用于明确需要自由选镜的任务。
 
 输入为本期主讲、对应台词和目标剪辑草稿。交付一份可继续编辑的时间线，以及实际采用的素材、轨道、源选段和成片起止时间。
 

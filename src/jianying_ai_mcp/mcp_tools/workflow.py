@@ -209,6 +209,8 @@ async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Cont
     topic 是正在回答的具体问题编号。同一小问题跨录次填同一正整数，只取互补原话，不重复整段。
     同一取段内出现新的子主题时，subtopics 填各新子主题首句的源字幕原编号，如 first=5,last=10,subtopics=[8]。
     换文件不另设分镜。先看 topics 的内容顺序，再按 checks.listen 和 speaker_review.splices 复听同题拼接。
+    编辑在进料中登记可选 illustrations 或 illustration_catalog_path。示意画面不作证据，生产表单不填素材、权限或动效。
+    有 checks.scene_review 时按 watch 复看展开、物件接续与遮挡。longest_camera_only 只供复看，不据此硬填画面。
     保留主体和条件，原话由工具读取。需要一个 claim，decision 还要 evidence，tutorial 需 step、result，
     case 需 evidence、result，correction 需 myth、evidence，demo 需 operation、result 和已授权操作画面。
     缺项留缺。recheck 只定位可能命中的句子，必须复核原话再补表。checks.listen 列出切点与两侧源时码。
@@ -219,7 +221,9 @@ async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Cont
 
 
 async def replay_series_episode(lock_path: str, ctx: Context, dry_run: bool = True) -> dict[str, Any]:
-    """根据栏目 lock_path 校验素材与脚本并复刻，忽略后来的栏目历史。dry_run=false 创建独立草稿。"""
+    """按 lock_path 校验素材与脚本并复刻，忽略后来的历史与共用清单。dry_run=false 创建独立草稿。
+    若返回 scene_replay_review，查看 receipt_path 的分镜差异，复核降级后再签收。
+    """
     return await run_tool(ctx, ["复核脚本和素材指纹", "复刻时间线"],
                           lambda s: replay(s, lock_path, dry_run=dry_run), threaded=True)
 
@@ -229,6 +233,7 @@ async def assemble_series_batch(jobs: list[SeriesJob], ctx: Context, dry_run: bo
 
     每段按具体小问题标 topic，同题跨素材沿用同一号。段内转入子题时在 subtopics 填首句的源 SRT 编号。
     逐期查看 topics 和 checks.listen，同题接话复看手势、视线和收音，不因素材切换另开分镜。
+    可选画面由工具匹配编辑已登记的素材。按 checks.scene_review.watch 检查物件、动作与字幕，生产表单不选效果。
     默认试编译，批内模拟历史。dry_run=false 按顺序新建可编辑草稿，记录各期机器装配秒数。不会发布。
     """
     return await run_tool(ctx, ["按期序核对素材", "逐期装配并保留复核项"],

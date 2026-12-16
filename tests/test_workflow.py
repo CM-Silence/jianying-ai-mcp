@@ -21,7 +21,7 @@ class WorkflowTests(unittest.TestCase):
             load_video_workflow(section="prompts")["workflow"],
         ):
             with self.subTest(guide=text[:25]):
-                for field in ("topic", "subtopics", "checks.listen"):
+                for field in ("topic", "subtopics", "checks.listen", "checks.scene_review"):
                     self.assertIn(field, text)
 
     def test_prompts_are_available_as_an_optional_bundled_section(self) -> None:
@@ -67,6 +67,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("deliver_video_edit", brief["workflow"])
         review = load_video_workflow(section="review")["workflow"]
         self.assertIn("review_export", review)
+        self.assertIn("alternating_segments", review)
         self.assertNotIn("## 4.", review)
 
 

@@ -14,6 +14,7 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 - 一条原声从第 4 句讲到第 9 句，第 7 句转讲淡季，填 `first=4,last=9,topic=2,subtopics=[7]`。用源 SRT 的原编号。并列条件、半句话、一个清单中的连续举例都可以保留在一起。
 - 两次录制接着解释同一个条件，交两条互补的 `evidence`，两条写同一 `topic`。同主题接话顺序不变。一个 `claim` 必须在同一取段内讲完，包含必要限定。不要重复选入重录版的同一句话。
 - 看 `topics` 确认每段在解决什么，再按 `checks.listen` 的双侧时码连播。`same_topic_splice` 要复看姿态、视线、手势和气口。`check_word_edge` 要确认有没有切在字上。`speaker_review.splices` 只说明构图检测结果。
+- 编辑可登记 `illustrations` 或 `illustration_catalog_path`。生产 Agent 不代填来源、权限或效果。按 `checks.scene_review.watch` 复看原话、动作和遮挡，`longest_camera_only` 只作提示。导出检查若有 `alternating_segments`，先暂停播放与交付，定位分区和时间再修复。
 - 先看 `recheck` 给出的源时码再决定是否补选。命中关键词不足以证明句意完整。栏目负责人可在进料中指定 `overrides.pace=original` 保持原速或 `overrides.splice=cut` 保留直切。生产表单不填这些字段。命令行装配和导出共用同一份 `--config`。
 
 每期只装配一个版本，不现场设计开场、排版、动画、混音，不写 HTML、不搜库。两种开场对照只在研发期做。默认试编译，要求草稿时用 `dry_run=false`。报告 `lock_path`、草稿路径、审片时点和未决项。复刻用 `replay_series_episode`。收到复核结果保留原因和原稿，不绕过检查。编辑签收和正式导出仍按原流程。以下设计步骤只供自由剪辑或编辑接手。

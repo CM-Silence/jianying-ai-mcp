@@ -23,7 +23,8 @@ _ROUTES = {
 
 _BRIEF = (
     "同栏目口播优先 assemble_series_batch 或 assemble_series_episode，只填可核对事实与源字幕编号，缺证据交复核。"
-    "按小问题分镜，跨录次接着讲用相同 topic，取段内换子题用 subtopics 标首条源字幕号。按 checks.listen 复听。以下为自由剪辑。"
+    "跨录次同题用相同 topic，段内换题用 subtopics 标首句源字幕号。按 checks.listen 复听，按 checks.scene_review 复看。"
+    "示意素材和权限由编辑登记。生产表单不选动效。以下为自由剪辑。"
     "口播先用 plan_video_script(rough_cut_only=true) 粗剪气口，去掉废话、重录和多余等待，保留换句呼吸。"
     "按定剪选段先美颜，再配 BGM，最后加素材并对齐字幕。列举可选逐项字幕，三四项持续对照可用分点卡。"
     "栏目指定双页收尾时设 require_summary=true，制作入轨的片尾 HTML。用 spec.ending 填结论卡，voice=last_talk 可沿用末镜原声。发布后看 summary_review。分屏回全屏加短转场。"
