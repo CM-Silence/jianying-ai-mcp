@@ -18,6 +18,7 @@ from .native_stock import stock_panel
 from .overlay_media import alpha_decoder, overlay_compositing
 from .production_graphics import ProductionError, absolute_file, write_contact_sheet
 from .production_layouts import draw_layout_background, fit_scene_split, overlap_panel, prepare_layout_panel
+from .scene_aperture import PRINT_RECT, REVEAL
 from .scene_timing import fit_source_duration, read_scene_speed
 from .speaker_scenes import animate, cutout_layers
 from .stock_scene import stock_scene_crop
@@ -261,6 +262,12 @@ def broll_tracks(
             photo = info["type"] == "image"
         if layout is None:
             lead = 0
+            tail = round(REVEAL*1e6/fps) if scene and scene.get("move") == "ink" else 0
+            if tail:
+                end = (info.get("video_duration") or info["duration"] or 0)*1e6
+                if photo or clip["source_start"]+clip["source_duration"]+tail > end+1:
+                    raise ProductionError("物件接续的前镜没有足够的源画面余量")
+                clip["source_duration"] += tail
             if scene and scene.get("move") == "expand":
                 lead = first - round((row["start_frame"]-scene["lead_frames"]) * 1_000_000 / fps)
                 if photo or clip["source_start"] < lead:
@@ -278,6 +285,8 @@ def broll_tracks(
             if scene:
                 if lead:
                     clip.update(source_start=lead, source_duration=clip["source_duration"]-lead)
+                if tail:
+                    clip["source_duration"] -= tail
                 animate(clip, scene["style"], fps)
             footage.append(clip)
             continue
@@ -295,7 +304,7 @@ def broll_tracks(
         if "native_size" not in row:
             rect, edge = overlap_panel(layout, layout.secondary_rect)
             if cutout and scene.get("move") == "print":
-                rect, edge = (60, 94, 960, 690), None
+                rect, edge = PRINT_RECT, None
             footage.append(prepare_layout_panel(
                 settings, folder, clip, photo, rect, layout.top_focus, name=f"{stamp}-insert",
                 width=width, height=height, fps=fps, fit=layout.top_fit, background=layout.background,
@@ -338,13 +347,13 @@ def broll_tracks(
                 settings, folder, speaker, is_photo, rect, layout.bottom_focus, name=f"{stamp}-main-{cut}",
                 width=width, height=height, fps=fps, edge=edge,
             ))
-    back, front = [], []
+    back, front, over = [], [], []
     if any((r.get("speaker_scene") or {}).get("move") for r in rows):
         from .scene_motion import motion_layers
-        back, front = motion_layers(folder, rows, footage, speakers)
+        back, front, over = motion_layers(settings, folder, rows, footage, speakers)
     return [{"type": "video", "name": name, "segments": segments} for name, segments in (
         ("补充镜头底板", mattes), *back, ("补充镜头", footage), ("补充镜头人物", speakers),
-        *front, ("白边人物", cutouts), ("素材动效", accents),
+        *front, ("白边人物", cutouts), *over, ("素材动效", accents),
     ) if segments]
 
 

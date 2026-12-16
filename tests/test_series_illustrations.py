@@ -159,8 +159,79 @@ class ActionSelectionTests(TestCase):
         with self.assertRaises(ValidationError):
             Illustration(**self.actions[0], swatches=[[.1, .1]]*3, end_ms=3000)
 
+    def prepare_pair(self):
+        self.row["subtopics"] = self.row["subtopics"][1:]
+        self.spec["speaker_edit"][0]["subtopics"] = self.row["subtopics"]
+        self.audit["topics"][0]["frames"] = [0, 300]
+        self.cues["a"][1].update(start_ms=3000, end_ms=6000)
+        self.pages[0][1] = (90, 180)
+        return [{**a, "adds": f"纸箱在工位{i}的操作", "motif": "纸箱", "point": [.49, .4],
+                 "end_ms": 3600} for i, a in enumerate(self.actions[:2])]
+
+    def test_one_motif_is_one_topic_and_one_continuous_motion_with_a_real_handle(self):
+        pair = self.prepare_pair()
+        self.select(pair)
+        left, right = self.audit["illustrations"]
+        self.assertEqual((left["style"], right["style"]), ("match", "cutout"))
+        self.assertEqual(left["point"], right["entry"])
+        self.assertEqual((left["topic"], right["topic"]), (1, 1))
+        self.assertEqual([left["frames"], right["frames"]], [[0, 90], [90, 180]])
+        rows = [dict(start_frame=a, end_frame=b, layout=item["layout"], speed=1)
+                for item, (a, b) in zip(self.spec["broll"], [[0, 90], [90, 180]])]
+        plans = self.spec["speaker_edit"]
+        bind_scenes(plans, rows)
+        with self.assertRaises(ProductionError):
+            bind_scenes([{**plans[0], "illustrations": plans[0]["illustrations"][:1]}], rows[:1])
+        for change in (dict(entry=[.2, .3]), dict(target=[1.1, .4]), dict(move=None), dict(topic=2)):
+            broken = deepcopy(plans)
+            broken[0]["illustrations"][1].update(change)
+            with self.assertRaises(ProductionError):
+                bind_scenes(broken, rows)
+
+    def test_no_fake_pairs_without_a_handle_permission_shared_object_or_contiguous_cues(self):
+        pair = self.prepare_pair()
+        for changes, kwargs in (({"end_ms": 3599}, {}), ({"rights": "denied"}, {}), ({}, {"scene_motion": "simple"}),
+                                ({"motif": "工位"}, {}), ({"source": pair[1]["source"]}, {})):
+            self.spec["broll"].clear()
+            self.spec["speaker_edit"][0].pop("illustrations", None)
+            self.audit.pop("illustrations", None)
+            self.select([{**pair[0], **changes}, pair[1]], **kwargs)
+            self.assertEqual(len(self.spec["broll"]), 1)
+            self.assertNotEqual(self.audit["illustrations"][0].get("move"), "ink")
+        for change in (dict(motif=None), dict(point=None), dict(point=[.2, .37]), dict(motif="包裹")):
+            with self.assertRaises(ValidationError):
+                Illustration(**{**pair[0], **change})
+
 
 class SceneDirectionTests(TestCase):
+    def test_iris_starts_at_the_labeled_pixel_and_exposes_the_live_shot_below(self):
+        import numpy as np
+        from jianying_ai_mcp.scene_aperture import REVEAL, TRACE, _frame, paper_motion
+        scene = dict(entry=[.4, .45], target=[.42, .64])
+        x, y = 432, 864
+        source = np.full((1920, 1080, 3), (15, 130, 204), np.uint8)
+        trace = _frame(scene, -TRACE)
+        self.assertEqual(trace[y, x, 3], 0)
+        self.assertGreater(trace[:, :, 3].max(), 0)
+        self.assertGreater(_frame(scene, -1)[:, :, 3].sum(), trace[:, :, 3].sum())
+        revealed = _frame(scene, 0, source)
+        self.assertEqual(revealed[y, x, 3], 0)
+        self.assertEqual(revealed[0, 0].tolist(), [15, 130, 204, 255])
+        self.assertFalse(_frame(scene, REVEAL-1, source)[:, :, 3].any())
+        start, *_, last = list(paper_motion(scene))
+        self.assertAlmostEqual(540 + start[2]*540 + 960*(.42-.5)*start[1], x)
+        self.assertAlmostEqual(439 - start[3]*960 + 690*(.64-.5)*start[1], y)
+        self.assertEqual(last[:2], (REVEAL, 1.))
+
+    def test_missing_portrait_cancels_the_wipe_even_with_an_approved_handle(self):
+        from jianying_ai_mcp.scene_motion import motion_layers
+        rows = [dict(start_frame=i*80, end_frame=i*80+80, speaker_scene=dict(style=style, move=move))
+                for i, (style, move) in enumerate([("match", "ink"), ("stacked", "print")])]
+        with patch("jianying_ai_mcp.scene_motion.ink_wipe") as wipe:
+            self.assertEqual(motion_layers(None, None, rows, [{}, {}], []), [[], [], []])
+            wipe.assert_not_called()
+        self.assertIn("fallback", rows[0]["speaker_scene"])
+
     def test_nonzero_axis_is_pinned_at_every_matching_source_time_without_changing_authored_path(self):
         for a, b in (("x", "y"), ("y", "x")):
             frames = [dict(property="position_"+a, time=t, value=n/10) for n, t in enumerate([300000, 1200000])]

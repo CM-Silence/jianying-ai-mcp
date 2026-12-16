@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.4"
+VERSION = "1.5"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -95,6 +95,8 @@ class Illustration(Record):
     # Optional extra facts from the editor's reusable action catalogue.
     lead_anchor: str | None = Field(default=None, min_length=2, max_length=24)
     swatches: list[list[float]] = Field(default_factory=list, max_length=5)
+    motif: str | None = Field(default=None, min_length=2, max_length=24)
+    point: list[float] | None = Field(default=None, min_length=2, max_length=2)
 
     @model_validator(mode="after")
     def check_action(self):
@@ -110,6 +112,9 @@ class Illustration(Record):
         if self.swatches and (len(self.swatches) < 3 or self.end_ms is None or
                               any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in self.swatches)):
             raise ValueError("swatches 需要在指定区间中点标记 3–5 个位于动作框内的实物色块坐标")
+        if (bool(self.motif) != bool(self.point) or self.motif and
+                (self.motif not in self.adds or not (x <= self.point[0] <= r and y <= self.point[1] <= b))):
+            raise ValueError("物件接续需要两条可见细节中都写明 motif，并用 point 标出它在动作框内的位置")
         return self
 
 

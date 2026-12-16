@@ -3,11 +3,18 @@ from __future__ import annotations
 
 from .portrait_focus import NoPortraitDetected, portrait_layers, portrait_options
 from .production_graphics import ProductionError
+from .scene_aperture import TRACE, REVEAL
 
 
-LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window"}
+LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window",
+           "match": "full"}
 MOVES = {"push": {"register", "expand", "swatch"}, "pull": {"register", "expand", "swatch"},
-         "stacked": set(), "cutout": {"print"}, "window": {"folio"}}
+         "stacked": set(), "cutout": {"print"}, "window": {"folio"}, "match": {"ink"}}
+
+
+def _valid_point(point):
+    return (isinstance(point, list) and len(point) == 2
+            and all(type(v) in (float, int) and 0 <= v <= 1 for v in point))
 
 
 def bind_scenes(plans, placements):
@@ -18,6 +25,7 @@ def bind_scenes(plans, placements):
     if len(scenes) != len(placements):
         raise ProductionError("口播分镜与补镜数量不符，请重新装配")
     topics, previous = set(), None
+    prior = prior_plan = None
     for (plan, scene), row in zip(scenes, placements):
         a, b = row["start_frame"], row["end_frame"]
         first, last = plan["frames"]
@@ -26,13 +34,18 @@ def bind_scenes(plans, placements):
         style = scene.get("style")
         focus = scene.get("focus")
         move = scene.get("move")
+        paired = (previous == "match" and move == "print" and prior_plan is plan and prior["frames"][1] == a
+                  and prior.get("point") == scene.get("entry") and _valid_point(scene.get("target"))
+                  and topic == prior["topic"])
         if (scene.get("frames") != [a, b] or not first <= a < b <= last or b-a < 30
-                or any(a < start < b for start, _ in marks) or topic != scene.get("topic") or topic in topics
+                or any(a < start < b for start, _ in marks) or topic != scene.get("topic")
+                or ((topic in topics or previous == "match" or "entry" in scene) and not paired)
                 or plan.get("frame_clock") != "floor" or style not in LAYOUTS or style == previous
                 or LAYOUTS[style] != row["layout"].get("kind") or "native_size" in row
                 or (move is not None and move not in MOVES[style])
-                or not isinstance(focus, list) or len(focus) != 2
-                or any(type(v) not in (float, int) or not 0 <= v <= 1 for v in focus)):
+                or (style == "match" and (move != "ink" or not _valid_point(scene.get("point"))
+                                          or b-a < 51 or row["speed"] != 1))
+                or not _valid_point(focus)):
             raise ProductionError("口播分镜的主题、时码或构图与补镜冲突，请重新装配")
         if move == "expand":
             lead = scene.get("lead_frames")
@@ -50,6 +63,8 @@ def bind_scenes(plans, placements):
         previous = style
         prior, prior_plan = scene, plan
         row["speaker_scene"] = dict(scene)
+    if previous == "match":
+        raise ProductionError("物件接续缺少后一段画面")
 
 
 def cutout_layers(settings, speaker, scene, width, height, fps):
@@ -62,6 +77,11 @@ def cutout_layers(settings, speaker, scene, width, height, fps):
         return None
     scene["temporal"] = foreground.pop("_temporal_review")
     animate(foreground, "foreground", fps)
+    if "entry" in scene:
+        frames = round(foreground["duration"]*fps/1e6)
+        foreground["keyframes"].extend(
+            {"property": "alpha", "time": round(foreground["source_duration"]*t/frames), "value": value}
+            for t, value in ((0, 0), (8, 0), (REVEAL-1, 1)))
     return plate, foreground
 
 
@@ -70,7 +90,9 @@ def animate(clip, style, fps):
     count = round(clip["duration"] * fps / 1e6)
     base = clip["clip"]
     scale, y = base["scale_x"], base["transform_y"]
-    if style in ("push", "pull"):
+    if style == "match":
+        values = [(0, 1.06), (count//2, 1.018), (count-TRACE, 1.), (count-1, 1.)]
+    elif style in ("push", "pull"):
         values = [(0, 1.), (round(count*.38), 1.032), (count-1, 1.054)]
         if style == "pull":
             values = [(f, 2.054-z) for f, z in values]

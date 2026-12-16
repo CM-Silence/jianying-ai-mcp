@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from .caption_faces import _sample
 from .production_graphics import ProductionError
+from .scene_aperture import ink_wipe, paper_motion
 
 
 def _pose(clip, points):
@@ -82,12 +83,14 @@ def _swatches(folder, clip, count, colors):
         yield chip
 
 
-def _photo(folder, clip, count):
+def _photo(folder, clip, count, scene):
     """Stagger the backing paper and print. Both remain below the live speaker's silhouette."""
     x, y, w, h = clip["panel_rect"]
     center = x+w/2, y+h/2
     poses = [(0, .83, .15, -.13, -7.2, .86), (5, .961, .039, -.036, -3.2, 1.),
              (13, 1., 0, 0, -1.45, 1.), (count-1, 1.02, -.01, -.012, 1.1, 1.)]
+    if "entry" in scene:
+        poses = [*paper_motion(scene), poses[-1]]
     _pose(clip, poses)
     paper = _plate(folder, "print", clip, center, _sheet((w+34, h+34), "#FFFCF2"))
     _pose(paper, poses)
@@ -153,10 +156,10 @@ def _relay(folder, clip, actor, scene):
     return panel, divider
 
 
-def motion_layers(folder, rows, footage, actors):
+def motion_layers(settings, folder, rows, footage, actors):
     """Place printed elements behind moving media, marks above it and the cutout on top."""
-    back, front = defaultdict(list), defaultdict(list)
-    for row, clip in zip(rows, footage, strict=True):
+    back, front, over = defaultdict(list), defaultdict(list), defaultdict(list)
+    for i, (row, clip) in enumerate(zip(rows, footage, strict=True)):
         scene = row["speaker_scene"]
         move = scene.get("move")
         count = row["end_frame"]-row["start_frame"]
@@ -171,10 +174,16 @@ def motion_layers(folder, rows, footage, actors):
             if layers:
                 front["接力"].append(layers[0])
                 front["接缝"].append(layers[1])
+        elif move == "ink":
+            following = rows[i+1]["speaker_scene"]
+            if following["style"] == "cutout":
+                over["笔触"].append(ink_wipe(settings, folder, clip, scene, following))
+            else:
+                scene["fallback"] = "后一镜未生成白边人物，取消物件接续，保留原切点"
         elif move == "print" and scene["style"] == "cutout":
-            lower, upper = _photo(folder, clip, count)
+            lower, upper = _photo(folder, clip, count, scene)
             back["衬纸"].append(lower)
             back["相纸"].append(upper)
         elif move == "folio":
             back["胶片"].append(_film(folder, clip, count))
-    return [[("分镜"+name, segments) for name, segments in layers.items()] for layers in (back, front)]
+    return [[("分镜"+name, segments) for name, segments in layers.items()] for layers in (back, front, over)]

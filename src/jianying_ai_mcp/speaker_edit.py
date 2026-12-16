@@ -403,7 +403,7 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
             if clip["start"] <= item["start"] < clip["start"] + clip["duration"]:
                 scene = next((s for s in scenes if _clock(s["frames"][0]) <= item["start"] <
                               _clock(s["frames"][1])), None)
-                baseline = {"stacked": .745, "cutout": .754, "push": .772, "pull": .772}.get(
+                baseline = {"stacked": .745, "cutout": .754, "push": .772, "pull": .772, "match": .754}.get(
                     scene["style"], y) if scene else y
                 if not _style(item, plan, body, display or body, baseline):
                     report["review"].append({"at": item["start"] / 1e6, "reason": "长句保留原排版，需检查读时与断行"})

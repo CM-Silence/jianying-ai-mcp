@@ -356,7 +356,7 @@ def assemble_batch(settings: Settings, jobs: list[SeriesJob], *, dry_run: bool =
 def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
     try:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
-        if not isinstance(lock, dict) or lock.get("version") not in ("1.0", "1.1", "1.2", "1.3", VERSION):
+        if not isinstance(lock, dict) or lock.get("version") not in ("1.0", "1.1", "1.2", "1.3", "1.4", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

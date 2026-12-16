@@ -117,11 +117,11 @@ def _focus(box, aspect, target, margin):
     return anchors
 
 
-def _treatments(action, aspect, recent, last_panel):
+def _treatments(action, aspect, recent, last_panel, *, paired=False):
     """Select a crop before considering variety. Never force a wide action to fill a portrait canvas."""
     previous = recent[-1] if recent else None
     full = _focus(action.subject_box, aspect, 9/16, .045)
-    if full and previous not in ("push", "pull"):
+    if full and previous not in ("push", "pull") and not paired:
         detail = next((s for s in reversed(recent) if s in ("push", "pull")), None)
         yield "pull" if detail == "push" else "push", {"kind": "full"}, full
     if previous in ("stacked", "cutout", "window"):
@@ -130,6 +130,8 @@ def _treatments(action, aspect, recent, last_panel):
     if last_panel:
         index = panels.index(last_panel) + 1
         panels = panels[index:] + panels[:index]
+    if paired:
+        panels = ["cutout", "stacked", "window"]
     for style in panels:
         if style == last_panel:
             continue
@@ -219,6 +221,41 @@ def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, 
     return {"move": "register"} if not previous else {}
 
 
+def _point(action, aspect, ratio, focus):
+    """Project an observed object through the same cover crop as the native picture."""
+    visible = (min(1., ratio/aspect), min(1., aspect/ratio))
+    return [round((p-(1-v)*f)/v, 5) for p, v, f in zip(action.point, visible, focus)]
+
+
+def _partners(candidates):
+    """Only two explicitly paired adjacent actions can share one topic treatment."""
+    groups = {}
+    for m, i, action in candidates:
+        if action.motif:
+            groups.setdefault((m.topic, m.take, action.motif), []).append((m, i, action))
+    pairs = {}
+    for group in groups.values():
+        if len(group) == 2:
+            left, right = sorted(group, key=lambda x: x[0].cue)
+            if left[0].cue+1 == right[0].cue and left[2].adds != right[2].adds:
+                pairs[right[1]] = left
+    return pairs
+
+
+def _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receipt):
+    first, last = row["frames"]
+    plan.setdefault("illustrations", []).append(row)
+    source_start = action.start_ms/1000 + row.get("lead_frames", 0)/FPS
+    spec["broll"].append({"source": str(path), "source_start": source_start, "at": first/FPS,
+                          "duration": (last-first)/FPS, "speed": 1, "layout": layout})
+    audit.setdefault("illustrations", []).append({
+        **row, "index": i, "source_id": audit["timeline"][m.take]["source_id"], "cue": m.cue,
+        "origin": action.origin, "resource_key": action.resource_key, "adds": action.adds,
+    })
+    if receipt:
+        inputs.add(str(receipt))
+
+
 def illustrate(settings, job, spec, audit, cues, inputs):
     if not job.illustrations:
         return
@@ -240,8 +277,13 @@ def illustrate(settings, job, spec, audit, cues, inputs):
     total = audit["timeline"][-1]["frames"][1]
     remaining = total // 2
     pages = _caption_edges(spec) if candidates else []
+    partners = _partners(candidates) if job.overrides.scene_motion == "auto" else {}
+    paired = set()
     # Prefer an explicit binding, then the user's footage. Do not reuse an action across topics.
-    for m, i, action in sorted(candidates, key=lambda v: (v[0].topic, not v[2].source_id, v[2].origin != "provided")):
+    for m, i, action in sorted(candidates, key=lambda v: (
+            v[0].topic, not v[2].source_id, v[2].origin != "provided", v[1] not in partners)):
+        if i in paired:
+            continue
         if m.topic in topics or (m.first != end and m.first-end < FPS):
             notes.append(f"场景 {i} 同题已有画面或回到主讲时间过短，跳过")
             continue
@@ -253,7 +295,7 @@ def illustrate(settings, job, spec, audit, cues, inputs):
         if used & keys:
             notes.append(f"场景 {i} 已使用同一素材，跳过")
             continue
-        for style, layout, focus in _treatments(action, aspect, styles, last_panel):
+        for style, layout, focus in _treatments(action, aspect, styles, last_panel, paired=i in partners):
             detail = layout["kind"] == "full"
             left, boundary = audit["topics"][m.topic-1]["frames"]
             span = _interval(m, pages[m.take], boundary, min(length, remaining), detail)
@@ -270,16 +312,27 @@ def illustrate(settings, job, spec, audit, cues, inputs):
                                      audit["timeline"][m.take], length))
                 if (action.lead_anchor or action.swatches) and row.get("move") not in ("expand", "swatch"):
                     notes.append(f"场景 {i} 的前置语句、余量或色样不符，只用常规镜头")
-            plan.setdefault("illustrations", []).append(row)
-            source_start = action.start_ms/1000 + row.get("lead_frames", 0)/FPS
-            spec["broll"].append({"source": str(path), "source_start": source_start, "at": first/FPS,
-                                  "duration": (last-first)/FPS, "speed": 1, "layout": layout})
-            audit.setdefault("illustrations", []).append({
-                **row, "index": i, "source_id": audit["timeline"][m.take]["source_id"], "cue": m.cue,
-                "origin": action.origin, "resource_key": action.resource_key, "adds": action.adds,
-            })
-            if receipt:
-                inputs.add(str(receipt))
+            if i in partners and row.get("move") == "print":
+                before, index, other = partners[i]
+                try:
+                    p, rec, ids, available, ratio = _asset(settings, other, cameras)
+                except (OSError, ValueError, RuntimeError, KeyError, TypeError, ZeroDivisionError):
+                    notes.append(f"场景 {index} 素材或权限不足，取消物件接续")
+                else:
+                    crop = _focus(other.subject_box, ratio, 9/16, .04)
+                    interval = _interval(before, pages[m.take], boundary, available-18, True)
+                    if (crop and interval and interval[1] == first and interval[0] >= max(left, end+FPS)
+                            and not (used | keys) & ids and last-interval[0] <= remaining and other.end_ms):
+                        point = _point(other, ratio, 9/16, crop)
+                        row.update(target=_point(action, aspect, 960/690, focus), entry=point)
+                        prelude = {"topic": m.topic, "frames": list(interval), "style": "match", "move": "ink",
+                                   "focus": crop, "point": point, "motif": other.motif}
+                        _register(spec, audit, inputs, plan, before, index, other, prelude, {"kind": "full"}, p, rec)
+                        paired.add(index)
+                        styles.append("match")
+                        used.update(ids)
+                        remaining -= first-interval[0]
+            _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receipt)
             remaining -= last-first
             topics.add(m.topic)
             used.update(keys)
