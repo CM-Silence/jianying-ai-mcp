@@ -1,13 +1,16 @@
 """Offline moving portrait matte and a separate defocused camera plate for Jianying."""
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
 import json
 from math import ceil
-import subprocess
-from contextlib import contextmanager
-from functools import lru_cache
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 import cv2
@@ -53,7 +56,7 @@ def _session():
         model = root / "node_modules/openfilm/models/vision/portrait.onnx"
         if model.is_file():
             options = ort.SessionOptions()
-            options.intra_op_num_threads = 4
+            options.intra_op_num_threads = 8 if (os.cpu_count() or 1) >= 16 else 4
             return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
     raise ProductionError("人像分镜缺少 OpenFilm 随附的 MODNet 模型 portrait.onnx，请安装项目锁定的 OpenFilm 运行时。")
 
@@ -96,19 +99,39 @@ def _aligned_neighbor(current, neighbor):
     return cv2.remap(other_alpha, flow, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
-def _stable_frames(reader, session, w, h, frames):
+def _predictions(reader, session, w, h, frames):
+    """Read in order, with bounded lookahead. Only the independent matte estimates may run together."""
     size = (max(8, round(288 * w / max(w, h))), max(8, round(288 * h / max(w, h))))
+
     def read():
         data = reader.read(w * h * 3)
         if len(data) != w * h * 3:
             raise ProductionError("人像分镜未读到完整的源帧，请核对口播源区间")
-        frame = np.frombuffer(data, np.uint8).reshape(h, w, 3)
+        return np.frombuffer(data, np.uint8).reshape(h, w, 3)
+
+    def infer(frame):
         small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
         return frame, cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), _subject_alpha(_matte(session, frame))
 
-    previous, current = None, read()
+    if frames < 9 or (os.cpu_count() or 1) < 16:
+        for _ in range(frames):
+            yield infer(read())
+        return
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="portrait") as pool:
+        for _ in range(frames):
+            pending.append(pool.submit(infer, read()))
+            if len(pending) == 3:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
+def _stable_frames(reader, session, w, h, frames):
+    predictions = _predictions(reader, session, w, h, frames)
+    previous, current = None, next(predictions, None)
     for index in range(frames):
-        following = read() if index + 1 < frames else None
+        following = next(predictions, None)
         alpha = current[2]
         change = 0.
         if previous is not None:

@@ -92,6 +92,46 @@ class PortraitFocusTests(unittest.TestCase):
         self.assertTrue(all(np.array_equal(matte, healthy) for _, matte, _ in stable))
         self.assertTrue(all(change == 0 for _, _, change in stable))
 
+    def test_parallel_prediction_is_bounded_and_never_reorders_source_frames(self):
+        from io import BytesIO
+        from threading import Event
+        from jianying_ai_mcp.portrait_focus import _predictions
+
+        first_pair = Event()
+        source = b"".join(bytes([i]) * (48*48*3) for i in range(12))
+
+        def predict(session, frame):
+            i = int(frame[0, 0, 0])
+            if i == 0:
+                self.assertTrue(first_pair.wait(5))
+            if i == 1:
+                first_pair.set()
+            return np.full((48, 48), 192+i, np.uint8)
+
+        with patch("jianying_ai_mcp.portrait_focus.os.cpu_count", return_value=16), \
+                patch("jianying_ai_mcp.portrait_focus._matte", side_effect=predict):
+            reader = BytesIO(source)
+            ordered = _predictions(reader, None, 48, 48, 12)
+            first = next(ordered)
+            self.assertLessEqual(reader.tell(), 3*48*48*3)
+            layers = [first, *ordered]
+            self.assertEqual([int(a[0, 0, 0]) for a, _, _ in layers], list(range(12)))
+            self.assertEqual([int(mask[0, 0]) for _, _, mask in layers], list(range(192, 204)))
+            with self.assertRaisesRegex(ProductionError, "完整"):
+                list(_predictions(BytesIO(source[:-1]), None, 48, 48, 12))
+
+    def test_small_cpu_or_short_spans_do_not_launch_a_worker_pool(self):
+        from io import BytesIO
+        from jianying_ai_mcp.portrait_focus import _predictions
+
+        for cpus, n in ((None, 15), (8, 24), (20, 5)):
+            with patch("jianying_ai_mcp.portrait_focus.os.cpu_count", return_value=cpus), \
+                    patch("jianying_ai_mcp.portrait_focus.ThreadPoolExecutor") as pool, \
+                    patch("jianying_ai_mcp.portrait_focus._matte", return_value=np.ones((32, 32), np.uint8)):
+                frames = list(_predictions(BytesIO(bytes(n*32*32*3)), None, 32, 32, n))
+                pool.assert_not_called()
+                self.assertEqual(len(frames), n)
+
     def test_stroke_preserves_transparency_and_opaque_person_pixels(self):
         alpha = np.zeros((96, 64), np.uint8)
         alpha[24:80, 12:40] = 255
