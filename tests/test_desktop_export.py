@@ -80,6 +80,16 @@ class DesktopExportTests(unittest.TestCase):
         args = self.cli.call_args.args[1]
         self.assertEqual(args[args.index("--framerate") + 1], "29.97")
 
+    def test_wrong_workspace_reveals_the_active_root_without_searching_other_drafts(self):
+        other = self.root / "other"
+        other.mkdir()
+        with self.assertRaises(DesktopToolError) as error:
+            export_desktop_mp4(replace(self.settings, draft_root=other), self.draft_name)
+        self.assertIn(str(other), str(error.exception))
+        self.assertIn("--config", str(error.exception))
+        self.assertIn("draft_path", str(error.exception))
+        self.cli.assert_not_called()
+
     def test_configured_headless_engine_uses_snapshot_and_checks_result(self):
         self.media["video_frames"] = 90
         settings = replace(self.settings, headless_export_home=self.root / "headless")

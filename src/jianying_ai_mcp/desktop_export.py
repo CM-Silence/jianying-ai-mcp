@@ -59,7 +59,10 @@ def _local_draft(settings: Settings, name: str) -> Path:
         raise DesktopToolError(f"剪映草稿目录不存在：{root}")
     path = next((entry for entry in root.iterdir() if entry.name == name), None)
     if path is None or not path.is_dir() or path.is_symlink() or path.resolve() != path:
-        raise DesktopToolError(f"在剪映草稿目录中找不到名称完全匹配的本地草稿：{name}")
+        raise DesktopToolError(
+            f"在剪映草稿目录中找不到名称完全匹配的本地草稿「{name}」。当前目录为 {root}。"
+            "请与创建时返回的 draft_path 核对，命令行导出需沿用同一份 --config。"
+        )
     return path
 
 
