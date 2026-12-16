@@ -9,7 +9,7 @@ from .scene_aperture import TRACE, REVEAL
 LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window",
            "match": "full"}
 MOVES = {"push": {"register", "expand", "swatch"}, "pull": {"register", "expand", "swatch"},
-         "stacked": set(), "cutout": {"print"}, "window": {"folio"}, "match": {"ink"}}
+         "stacked": {"unfold"}, "cutout": {"print"}, "window": {"folio"}, "match": {"ink"}}
 
 
 def _valid_point(point):
@@ -43,6 +43,8 @@ def bind_scenes(plans, placements):
                 or plan.get("frame_clock") != "floor" or style not in LAYOUTS or style == previous
                 or LAYOUTS[style] != row["layout"].get("kind") or "native_size" in row
                 or (move is not None and move not in MOVES[style])
+                or (move == "unfold" and (b-a < 96 or row.get("speed") != 1
+                                          or row["layout"].get("feather") or row["layout"].get("main", "bottom") != "bottom"))
                 or (style == "match" and (move != "ink" or not _valid_point(scene.get("point"))
                                           or b-a < 51 or row["speed"] != 1))
                 or not _valid_point(focus)):
@@ -59,6 +61,11 @@ def bind_scenes(plans, placements):
                     or any(not isinstance(c, list) or len(c) != 3 or
                            any(type(v) is not int or not 0 <= v <= 255 for v in c) for c in colors)):
                 raise ProductionError("实物色票需要 3–5 个核对过的 RGB 取样")
+            if "samples" in scene or "sample_frame" in scene:
+                points, at = scene.get("samples"), scene.get("sample_frame")
+                if (not isinstance(points, list) or len(points) != len(colors) or not all(map(_valid_point, points))
+                        or type(at) is not int or not 10 <= at <= b-a-30):
+                    raise ProductionError("取色位置必须落在本镜范围内，并留够时间展示")
         topics.add(topic)
         previous = style
         prior, prior_plan = scene, plan

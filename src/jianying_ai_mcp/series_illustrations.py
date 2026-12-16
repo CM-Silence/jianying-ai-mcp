@@ -222,7 +222,7 @@ def _sample_swatches(path, action):
     return pixels if np.ptp(pixels, axis=0).max() >= 24 else []
 
 
-def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, length):
+def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, length, aspect):
     """Use a second angle only where the same physical action is relevant to both subjects."""
     first, last = row["frames"]
     style = row["style"]
@@ -231,10 +231,15 @@ def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, 
     if style == "window":
         return {"move": "folio"}
     if style == "stacked":
-        return {}
+        # Leave room to read the panorama before a handoff. Do not start a second accordion in one edit.
+        return {"move": "unfold"} if last-first >= 96 and "stacked" not in previous else {}
     if action.swatches:
+        at = round((action.end_ms-action.start_ms)*FPS/2000)
+        if not 10 <= at <= last-first-30:
+            return {}
         colors = _sample_swatches(path, action)
-        return {"move": "swatch", "colors": colors} if colors else {}
+        samples = [_point(p, aspect, 9/16, row["focus"]) for p in action.swatches]
+        return {"move": "swatch", "colors": colors, "sample_frame": at, "samples": samples} if colors else {}
     prior = plan.get("illustrations", [])
     if (action.lead_anchor and prior and previous and prior[-1]["style"] == "stacked"
             and prior[-1]["frames"][1] == first and prior[-1]["topic"]+1 == moment.topic
@@ -250,10 +255,10 @@ def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, 
     return {"move": "register"} if not previous else {}
 
 
-def _point(action, aspect, ratio, focus):
+def _point(point, aspect, ratio, focus):
     """Project an observed object through the same cover crop as the native picture."""
     visible = (min(1., ratio/aspect), min(1., aspect/ratio))
-    return [round((p-(1-v)*f)/v, 5) for p, v, f in zip(action.point, visible, focus)]
+    return [round((p-(1-v)*f)/v, 5) for p, v, f in zip(point, visible, focus)]
 
 
 def _partners(candidates):
@@ -341,7 +346,7 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
             plan = spec["speaker_edit"][m.take]
             if job.overrides.scene_motion == "auto":
                 row.update(_movement(action, path, m, row, plan, pages[m.take], styles, cues,
-                                     audit["timeline"][m.take], length))
+                                     audit["timeline"][m.take], length, aspect))
                 if row.get("move") == "print":
                     # Allow a crop only when the action fits the actual inset as well as its fallback.
                     print_aspect = PRINT_RECT[2]/PRINT_RECT[3]
@@ -362,8 +367,8 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                     if (crop and interval and interval[1] == first and interval[0] >= max(left, end+FPS)
                             and _on_page(pages[m.take], interval, other.anchors)
                             and not (used | keys) & ids and last-interval[0] <= remaining and other.end_ms):
-                        point = _point(other, ratio, 9/16, crop)
-                        row.update(target=_point(action, aspect, print_aspect, focus), entry=point)
+                        point = _point(other.point, ratio, 9/16, crop)
+                        row.update(target=_point(action.point, aspect, print_aspect, focus), entry=point)
                         prelude = {"topic": m.topic, "frames": list(interval), "style": "match", "move": "ink",
                                    "focus": crop, "point": point, "motif": other.motif}
                         _register(spec, audit, inputs, plan, before, index, other, prelude, {"kind": "full"}, p, rec)

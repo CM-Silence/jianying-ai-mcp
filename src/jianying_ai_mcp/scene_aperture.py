@@ -2,15 +2,11 @@
 from __future__ import annotations
 
 import math
-import subprocess
-from tempfile import TemporaryFile
 
 import cv2
 import numpy as np
 
-from .portrait_focus import _pipe
-from .production_graphics import ProductionError
-from .production_layouts import ALPHA_MOV
+from .scene_frames import encode_layer, proxy_frames
 
 
 TRACE, REVEAL = 16, 18
@@ -82,29 +78,9 @@ def ink_wipe(settings, folder, clip, scene, following):
     """Read just the approved handle of the already-cropped silent proxy at the true cut."""
     a, b = scene["frames"]
     path = folder / f"scene-{b}-ink.mov"
-    cmd = [str(settings.ffmpeg_exe), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-           "-f", "rawvideo", "-pixel_format", "bgra", "-video_size", f"{WIDTH}x{HEIGHT}",
-           "-framerate", "30", "-i", "pipe:0", "-an", *ALPHA_MOV, str(path)]
-    cap = cv2.VideoCapture(str(clip["source"]))
-    try:
-        if not cap.set(cv2.CAP_PROP_POS_FRAMES, b-a):
-            raise ProductionError("未找到物件接续的连续源画面")
-        with TemporaryFile(dir=folder) as log, _pipe(cmd, log, stdin=subprocess.PIPE) as encoder:
-            for frame in range(-TRACE, REVEAL):
-                source = None
-                if frame >= 0:
-                    ok, source = cap.read()
-                    if not ok or source.shape[:2] != (HEIGHT, WIDTH):
-                        raise ProductionError("物件接续需要完整的竖屏源画面余量")
-                encoder.stdin.write(_frame(following, frame, source).tobytes())
-            encoder.stdin.close()
-            if encoder.wait():
-                log.seek(0)
-                raise ProductionError("物件接续透明层编码失败 " + log.read().decode(errors="replace")[-500:])
-    except BrokenPipeError as exc:
-        raise ProductionError("物件接续透明层编码中断") from exc
-    finally:
-        cap.release()
+    with proxy_frames(clip, b-a) as read:
+        frames = (_frame(following, frame, read() if frame >= 0 else None) for frame in range(-TRACE, REVEAL))
+        encode_layer(settings, path, (WIDTH, HEIGHT), frames, alpha=True)
     start = round((b-TRACE)*1e6/30)
     duration = round((b+REVEAL)*1e6/30)-start
     return {"source": str(path), "start": start, "duration": duration, "volume": 0,

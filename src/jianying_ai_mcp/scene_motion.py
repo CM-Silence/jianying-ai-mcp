@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from .caption_faces import _sample
 from .production_graphics import ProductionError
 from .scene_aperture import ink_wipe, paper_motion
+from .scene_fold import unfolding_layer
+from .scene_swatches import flight, placement
 
 
 def _pose(clip, points):
@@ -68,13 +70,27 @@ def _register(folder, clip, count):
     return frame
 
 
-def _swatches(folder, clip, count, colors):
+def _swatches(folder, clip, count, scene):
     """Flat samples travel in reading order, away from the moving sample book."""
+    colors = scene["colors"]
+    layout = None
+    if "samples" in scene:
+        layout = placement(clip, scene, count)
+        if not layout:
+            scene["fallback"] = "裁切后取色偏差或两侧无空间，保留色卡实拍"
+            return
     for i, color in enumerate(colors):
         sheet = _sheet((126, 146), "#FFFCF4", 6)
         draw = ImageDraw.Draw(sheet)
         draw.rounded_rectangle((51, 51, 162, 160), radius=3, fill=tuple(color))
         draw.ellipse((98, 170, 110, 182), fill="#514F4C")
+        if layout:
+            center, poses = flight(layout[0], layout[1][i], i, count, len(colors))
+            chip = _plate(folder, f"sample-{i}", clip, center, sheet)
+            _pose(chip, poses)
+            yield chip
+            continue
+        # Keep the earlier margin entrance for scripts locked without sample coordinates.
         chip = _plate(folder, f"sample-{i}", clip, (150, 254+i*151), sheet)
         t = int(count*.3)+i*3
         _pose(chip, [(0, .72, -.11, .03, -10., 0), (t, .72, -.11, .03, -10., 0),
@@ -165,8 +181,10 @@ def motion_layers(settings, folder, rows, footage, actors):
         count = row["end_frame"]-row["start_frame"]
         if move == "register":
             front["取景"].append(_register(folder, clip, count))
+        elif move == "unfold":
+            front["折页"].append(unfolding_layer(settings, folder, clip, scene))
         elif move == "swatch":
-            for i, chip in enumerate(_swatches(folder, clip, count, scene["colors"]), 1):
+            for i, chip in enumerate(_swatches(folder, clip, count, scene), 1):
                 front[f"色票 {i}"].append(chip)
         elif move == "expand":
             actor = next((s for s in actors if s["start"]+s["duration"] == clip["start"]), None)
