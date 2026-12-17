@@ -48,6 +48,7 @@ from .config import Settings
 from .caption_wrap import fit_caption_rows, fitted_caption_entities
 from .editing_modules.layouts import read_interview_layout
 from .editing_modules.layouts.rounded_face_box import ID as ROUNDED_FACE_BOX
+from .editing_modules.layouts.scene_window import window_bounds
 from .editorial_review import episode_review
 from .media_info import parse_media_info
 from .media_prepare import editing_clip, extract_audio_range, loop_scene_video, needs_upright_copy
@@ -1209,6 +1210,9 @@ def _caption_options(raw: dict[str, Any], spec: dict[str, Any], profile: Product
         raise ProductionError("caption.avoid 应为成片画面归一化的矩形数组，每项为 [左,上,右,下]")
     if avoid and not follow_speaker:
         raise ProductionError("caption.avoid 请搭配自动落位，或去掉手动固定位置")
+    if follow_speaker and raw.get("scene_preset") == "message_window":
+        window = raw["stock"]["layout"] if isinstance(raw.get("stock"), dict) else raw["layout"]
+        avoid = [*avoid, window_bounds(window, "message_window")]
     return {"mode": mode, "authored_mode": authored_mode,
             "size": float(size), "zone": zone, "y": y, "keywords": keywords,
             "follow_speaker": follow_speaker, "avoid": avoid, "presentation": presentation}
@@ -1584,8 +1588,6 @@ def _footage_beat(
         shot["keyframes"] = [{"property": axis, "time": at, "value": scale}
                              for at, scale in ((0, 1.04), (round((frames - 1) / fps * 1_000_000), 1.20))
                              for axis in ("scale_x", "scale_y")]
-    shot["_auto_portrait"] = kind == "talk" and not (
-        raw.get("point_overlay") or raw.get("circle_mask") or raw.get("role") == "summary")
     if raw.get("portrait_focus") is False:
         shot["portrait_focus"] = False
     portrait = portrait_options(raw.get("portrait_focus"))
@@ -1801,8 +1803,11 @@ def _reference_scene(beat):
     if preset not in ("story_push", "pivot_circle", "message_window") or beat.get("kind", "talk") != "talk":
         raise ProductionError("主讲拍的 scene_preset 可选 story_push、pivot_circle、message_window")
     if preset == "message_window":
-        window = {"kind": "scene_window", "rect": [.16, .10, .72, .32]}
-        opts = {"portrait_focus": {"x": .30, "height": .64}, **beat}
+        # An inset is not permission to replace the presenter with a moving silhouette.
+        # Keep it below the face and reserve this area in automatic caption placement.
+        cutout = portrait_options(beat.get("portrait_focus"))
+        window = {"kind": "scene_window", "rect": [.16, .10, .72, .32] if cutout else [.14, .59, .72, .23]}
+        opts = {"portrait_focus": False, **beat}
         if isinstance(stock := beat.get("stock"), dict):
             layout = stock.get("layout") or {}
             if not isinstance(layout, dict) or layout.get("kind", "scene_window") != "scene_window":

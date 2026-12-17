@@ -28,9 +28,9 @@ from .jianying_stock import register_stock_scene, stock_origin, stock_roots, web
 from .media_info import parse_media_info
 from .media_prepare import run_ffmpeg
 from .overlay_media import alpha_decoder
-from .picture_pacing import PORTRAIT_SCENE_LAYOUTS, PortraitPacing, PortraitShot, check_layout_spacing, check_picture_pacing
+from .picture_pacing import PORTRAIT_SCENE_LAYOUTS, PortraitPacing, PortraitShot, check_picture_pacing
 from .editing_modules.layouts.rounded_face_box import ID as ROUNDED_FACE_BOX
-from .portrait_focus import NoPortraitDetected, portrait_layers, portrait_options
+from .portrait_focus import portrait_layers, portrait_options
 from .production_graphics import (
     ProductionError,
     absolute_file,
@@ -877,9 +877,7 @@ def compile_video_timeline(
                          and not panel[2].is_photo and not shot.get("_graphic_panel")
                          and panel[2].path.suffix.lower() != ".gif")
             span = shot_ranges[index]
-            portrait_shots.append(PortraitShot(index + 1, span["start_frame"], span["end_frame"], has_scene,
-                                                request, shot.get("_auto_portrait", False) and not material.is_photo
-                                                and not (panel and panel[0].kind == ROUNDED_FACE_BOX)))
+            portrait_shots.append(PortraitShot(index + 1, span["start_frame"], span["end_frame"], has_scene, request))
         portrait_pacing = PortraitPacing(fps, placements, resolved=True)
         selected, skipped_portraits, portrait_review = portrait_pacing.select(portrait_shots, portrait_skip_reason)
         scene_inserts = [row for row in placements if "inset_rect" not in row]
@@ -887,25 +885,13 @@ def compile_video_timeline(
                                                    for shot, (_, material) in zip(shots, visual_data)],
                                                   scene_inserts, fps, style_preset, min_scene_seconds,
                                                   enforce_layout_spacing=enforce_layout_spacing, portrait_beats=selected)
-        automatic = portrait_review["status"] == "automatic"
         temporal_reviews = []
         for number, request in selected.items():
             index = number - 1
-            try:
-                background, portraits[index] = portrait_layers(settings, visual_data[index][0], width, height, fps,
-                                                               portrait_options(request))
-            except NoPortraitDetected as exc:
-                if not automatic:
-                    raise
-                skipped_portraits.append({"beat": number, "reason": str(exc)})
-                portrait_review = {"status": "no_subject", "reason": str(exc)}
-                continue
+            background, portraits[index] = portrait_layers(settings, visual_data[index][0], width, height, fps,
+                                                           portrait_options(request))
             temporal_reviews.append({"beat": number, **portraits[index].pop("_temporal_review")})
             visual_data[index] = background, materials.open(background, "虚化实拍背景")
-        if enforce_layout_spacing and len(portraits) != len(selected):
-            composition_review = check_layout_spacing(shots, scene_inserts, fps, {i + 1 for i in portraits})
-        if automatic and portraits:
-            portrait_review = {"status": "automatic", "beats": [i + 1 for i in portraits]}
         for i, shot in enumerate(shots):
             if shot.get("beauty"):
                 portraits.get(i, visual_data[i][0])["beauty"] = shot["beauty"]

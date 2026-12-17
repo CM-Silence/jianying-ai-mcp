@@ -213,8 +213,7 @@ def _scenes(spec, transcripts, compiled_beats=None, *, portrait_review=None, com
         scene_source = (panel.get("media") or {}).get("source")
         has_scene = composition.get("kind") in PORTRAIT_SCENE_LAYOUTS and (
             bool(stock) or Path(str(scene_source or "")).suffix.lower() in VIDEO_EXTENSIONS)
-        shots.append(PortraitShot(number, cursor, cursor + frames, has_scene, beat.get("portrait_focus"),
-                                  kind == "talk" and not (points or beat.get("circle_mask") or beat.get("role") == "summary")))
+        shots.append(PortraitShot(number, cursor, cursor + frames, has_scene, beat.get("portrait_focus")))
         accents = list(_accents(beat, spec, number, frames, fps))
         point_note = None
         if kind == "talk":

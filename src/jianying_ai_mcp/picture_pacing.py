@@ -110,7 +110,6 @@ class PortraitShot:
     last: int
     has_scene: bool
     request: bool | dict | None
-    eligible: bool
 
 
 class PortraitPacing:
@@ -170,18 +169,11 @@ class PortraitPacing:
             review = {"status": "explicit", "beats": list(selected)}
         elif skip_reason:
             review = {"status": "editorial_skip", "reason": skip_reason.strip()}
+        elif skipped:
+            review = {"status": "no_suitable_scene", "reason": "指定的白边人物缺少完整配套画面，保留原构图"}
         else:
-            candidates = self.automatic_candidates(shots)
-            if candidates:
-                selected = {s.number: True for s in candidates}
-                review = {"status": "automatic", "beats": list(selected)}
-            else:
-                review = {"status": "no_suitable_scene", "reason": "缺少可配清晰场景视频的主讲拍",
-                          "guidance": "需要解说实例时，先从实拍或库存安排场景视频。若画面本身已讲清楚，填写 portrait_skip_reason。"}
+            review = {"status": "original", "reason": "未明确指定人物抠像，保留完整实拍"}
         return selected, skipped, review
-
-    def automatic_candidates(self, shots):
-        return [s for s in shots if s.eligible and s.request is None and not self.scene_issue(s.first, s.last, s.has_scene)]
 
 
 def review_repeated_takes(beats: list[dict], fps: int) -> list[dict]:

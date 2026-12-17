@@ -184,7 +184,7 @@ class PortraitFocusTests(unittest.TestCase):
         self.assertTrue(rows[4]["portrait_focus"])
         self.assertNotIn("portrait_skip_reason", rows[4])
 
-    def test_script_chooses_eligible_scenes_with_two_other_shots_between(self):
+    def test_optional_stock_and_splits_never_trigger_an_implicit_cutout(self):
         camera = {"kind": "talk", "source": "camera.mp4", "end": 12, "captions": False}
         scene = {**camera, "end": 6, "stock": {"query": "设计师现场打样"}}
         push = {**camera, "scene_preset": "story_push"}
@@ -193,14 +193,16 @@ class PortraitFocusTests(unittest.TestCase):
             review = {}
             rows = list(_scenes(script, {}, portrait_review=review))
             return [r["scene"] for r in rows if r.get("portrait_focus")], review["status"]
-        self.assertEqual(check(spec), ([2, 5], "automatic"))
+        self.assertEqual(check(spec), ([], "original"))
+        requested = {**scene, "portrait_focus": True}
+        self.assertEqual(check({**spec, "beats": [camera, requested, camera, push, requested]}), ([2, 5], "explicit"))
         with self.assertRaisesRegex(ProductionError, "至少要隔两个"):
             check({**spec, "beats": [camera, scene, scene, camera]})
         self.assertEqual(check({**spec, "beats": [camera, {**scene, "portrait_focus": False}, camera, push, scene]}),
-                         ([5], "automatic"))
-        self.assertEqual(check({**spec, "beats": [camera, scene]}), ([2], "automatic"))
+                         ([], "original"))
+        self.assertEqual(check({**spec, "beats": [camera, scene]}), ([], "original"))
         self.assertEqual(check({**spec, "portrait_skip_reason": "观众需要看清整个操作界面"}), ([], "editorial_skip"))
-        self.assertEqual(check({**spec, "beats": [camera] * 3}), ([], "no_suitable_scene"))
+        self.assertEqual(check({**spec, "beats": [camera] * 3}), ([], "original"))
 
     def test_default_upper_body_framing_uses_speakers_face_and_visible_waist(self):
         alpha = np.zeros((1000, 600), np.uint8)

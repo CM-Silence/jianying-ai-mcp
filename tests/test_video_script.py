@@ -608,13 +608,26 @@ class ScriptWorkflowTests(unittest.TestCase):
         self.assertEqual(result["beauty_review"]["status"], "attached")
 
     def test_reference_window_and_circle_presets(self):
-        from jianying_ai_mcp.storyboard import prepare_ending, compile_episode
+        from jianying_ai_mcp.storyboard import _caption_options, prepare_ending, compile_episode
         local = {"with": {"media": {"source": self.camera}}}
         for beat in ({"layout": local}, {"stock": {"query": "客户确认设计稿的聊天界面"}}):
-            expanded, = prepare_ending({"beats": [{**self.beat, "scene_preset": "message_window", **beat}]})["beats"]
+            raw = {**self.beat, "scene_preset": "message_window", **beat}
+            expanded, = prepare_ending({"beats": [raw]})["beats"]
             window = (expanded.get("stock") or expanded)["layout"]
             self.assertEqual(window["kind"], "scene_window")
-            self.assertEqual(expanded["portrait_focus"]["x"], .30)
+            self.assertFalse(expanded["portrait_focus"])
+            self.assertGreater(window["rect"][1], .55)
+            original = [[0, .1, .3, .18]]
+            auto = _caption_options(dict(expanded, caption={"avoid": original}), {}, None)
+            self.assertEqual(auto["avoid"], [original[0], [.14, .59, .14+.72, .59+.23]])
+            self.assertEqual(len(original), 1)
+            self.assertFalse(_caption_options(dict(expanded, caption={"zone": "top"}), {}, None)["avoid"])
+            explicit, = prepare_ending({"beats": [dict(raw, portrait_focus={"x": .30})]})["beats"]
+            self.assertEqual(explicit["portrait_focus"]["x"], .30)
+            self.assertEqual((explicit.get("stock") or explicit)["layout"]["rect"][1], .10)
+            window["rect"] = [.4, .6]
+            with self.assertRaisesRegex(ProductionError, "message_window.rect"):
+                _caption_options(expanded, {}, None)
         result = compile_episode(self.settings, {"name": "转折", "width": 360, "height": 640, "beats": [
             {**self.beat, "scene_preset": "pivot_circle", "beauty": False}]}, include_manifest=True)
         clips = [s for t in result["manifest"]["tracks"] if t["type"] == "video" for s in t["segments"]]
