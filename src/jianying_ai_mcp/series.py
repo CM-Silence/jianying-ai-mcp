@@ -266,6 +266,21 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
     result = execute_script(settings, str(path), {}, None, dry_run, update_existing=False, export_mp4=False)
     ok = bool(result.get("success"))
     summary = {k: result.get(k) for k in ("status", "draft_path", "timeline_path")}
+    if not ok and result.get("status") == "caption_phrasing_required":
+        # A renderer deals in absolute frames. A production caller can
+        # only check the current recording and the original source cues.
+        locations = {r["scene"]: r for r in lock.get("timeline", [])}
+        recheck = []
+        for issue in result.get("caption_wrap_review", []):
+            row = locations.get(issue.get("scene"))
+            if row:
+                recheck.append({k: row[k] for k in ("scene", "role", "source_id", "first", "last")})
+                recheck[-1]["text"] = issue.get("text", "")
+        summary["caption_recheck"] = recheck
+        if lock.get("intake", {}).get("batch_rights") == "local_edit":
+            result.update(next_tool="assemble_series_episode", caption_recheck=recheck,
+                          next_action="按 caption_recheck 核对本批原句范围，优先使用完整候选或同义完整录次。"
+                                      "保留判断和两边条件，无法安全换段就交编辑复核。不要改 SRT、草稿清单或绕开装配。")
     report = result.get("speaker_review")
     if ok and (report or "scene_state" in lock) and lock.get("timeline") and lock["modules"]["picture"] == "camera":
         report = report or {}
@@ -486,7 +501,7 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
                 "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10",
-                "1.10.1", "1.11", VERSION):
+                "1.10.1", "1.11", "1.11.1", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

@@ -114,6 +114,19 @@ class DecisionTest(TestCase):
         self.assertEqual([t["frames"] for t in spec["topics"]], [[0, 60], [60, 171], [171, 240]])
         self.assertEqual(timeline[0]["source_frames"], [30, 270])
 
+    def test_unpunctuated_question_and_split_consequence_keep_their_actual_clocks(self):
+        clips = recording("s2", "我们是店里定方案", "印刷厂做图", "这样沟通很清楚")
+        other = recording("s5", "那什么时候适合自制呢", "如果是临时活动", "就可以自制海报",
+                          "也能原地修改", "这样就能当天用")
+        rows = recording("s1", "海报是要印刷还是自制") + clips + self.proof + other
+        witness = recording("s3", "我们是店里定方案", "印刷厂做图", "这样沟通很清楚，")
+        result = decision_candidate(rows+witness, "印刷")
+        self.assertEqual(result["facts"][1]["source_id"], "s2")
+        self.assertEqual(result["facts"][-1]["last"], 5)
+        self.assertIsNone(decision_candidate(rows[:-1]+witness, "印刷"))
+        rows[3][2]["text"] += "，"
+        self.assertIsNone(decision_candidate(rows+witness, "印刷"))
+
     def test_when_short_first_page_is_unreadable_try_the_next_word_boundary(self):
         cue = {"text": "旺季的时候可以同时多安排几个工位", "start_ms": 0, "end_ms": 3300}
         words = [{"text": t, "start_ms": a, "end_ms": b} for t, a, b in
@@ -122,6 +135,16 @@ class DecisionTest(TestCase):
         self.assertEqual([p["text"] for p in pages], ["旺季的时候可以同时", "多安排几个工位"])
         self.assertEqual(pages[1]["start_ms"], 1630)
         self.assertEqual(_pages(cue, words, ["同时多安排"]), [cue])
+
+    def test_initial_filler_is_kept_with_its_phrase_and_question_uses_the_aligned_word(self):
+        for a, b in (("嗯,平常开车的人", "都有过这个想法"), ("我们先想一想", "什么样的方案适用"),
+                     ("还有一个", "比较常见的用途需要注意")):
+            cue = dict(text=a+b, start_ms=0, end_ms=4000)
+            words = [dict(text=a, start_ms=0, end_ms=1390), dict(text=b, start_ms=1520, end_ms=4000)]
+            result = _pages(cue, words, [])
+            self.assertEqual([p["text"] for p in result], [a, b])
+            self.assertEqual(result[1]["start_ms"], 1520)
+            self.assertEqual(_pages(cue, [], []), [cue])
 
     def test_soft_review_does_not_confuse_the_start_of_a_caveat_with_an_answer(self):
         roles = ["question", "claim", "condition"]

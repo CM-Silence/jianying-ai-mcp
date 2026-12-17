@@ -12,7 +12,7 @@ def cue_terms(role: str, lines: list[str]) -> list[str]:
     if role == "question" and len(lines) <= 2:
         question = re.fullmatch(
             r"([\u4e00-\u9fff]{2,4}?)(?:应该|到底|该|是|要|选|得){1,3}"
-            r"([\u4e00-\u9fff]{2,4})[，,]?还是(?:应该|该|要|选)?([\u4e00-\u9fff]{2,4})[呢吗]?[?？]",
+            r"([\u4e00-\u9fff]{2,4})[，,]?还是(?:应该|该|要|选)?([\u4e00-\u9fff]{2,4}?)[呢吗]?[?？]?",
             "".join(lines),
         )
         if question and len(set(question.groups())) == 3 and not re.search(
@@ -81,9 +81,19 @@ def _proof(lines, start, option):
     yield a, b, last, left, right
 
 
+def _complete_result(text: str) -> bool:
+    """ASR often omits all punctuation. Only admit an explicit, closed result clause then."""
+    if text.endswith(("。", "！", "!", ".")):
+        return True
+    return (bool(re.fullmatch(
+        r"(?:这样|那样|这么|因此|所以)[\u4e00-\u9fff]{0,10}(?:会更|更|很|就能|就可以)[\u4e00-\u9fff]{1,5}",
+        text))
+        and not re.search(r"不|没|未|但|除非|否则|如果|只有|可能|[的而和或与就更才很会能也要]$", text))
+
+
 def _limit(lines, i, option):
     """Keep a follow-up question, its prerequisites and the resulting action together."""
-    if (not re.fullmatch(r"(?:那|那么)?(?:什么时候|何时|什么情况).+[?？]", lines[i])
+    if (not re.fullmatch(r"(?:那|那么)?(?:什么时候|何时|什么情况)[\u4e00-\u9fff]+(?:[?？]|呢)", lines[i])
             or option not in lines[i] or not re.match("如果|当|只要|假如|一旦", lines[i+1])):
         return
     for j in range(i+1, min(len(lines), i+7)):
@@ -91,9 +101,16 @@ def _limit(lines, i, option):
             return
         if option in lines[j] and re.search(r"(?:那?就|可以|适合|建议|应该)", lines[j]):
             end = j
-            if j+1 < len(lines) and re.match(r"(?:那样|这样|因此|所以)", lines[j+1]):
+            # An audible second predicate may sit on its own cue. Keep both
+            # halves only when a complete result follows immediately.
+            if (j+2 < len(lines) and not lines[j].endswith(("。", "！", "!", "."))
+                    and re.fullmatch(r"(?:也|还|又|并且|而且)[\u4e00-\u9fff]{2,15}[，,]?", lines[j+1])
+                    and not re.search("不|未|没|但|如果|除非|否则", lines[j+1])
+                    and re.match(r"那样|这样|因此|所以", lines[j+2]) and _complete_result(lines[j+2])):
+                end += 2
+            elif j+1 < len(lines) and re.match(r"(?:那样|这样|因此|所以)", lines[j+1]):
                 end += 1
-            if not lines[end].endswith(("。", "！", "!", ".")):
+            if not _complete_result(lines[end]):
                 return
             if end+1 < len(lines) and re.match(r"但|除非|不过|前提|否则", lines[end+1]):
                 return
@@ -123,6 +140,7 @@ def decision_candidate(rows, subject: str):
         return
     # Independent repetitions reduce the risk of presenting a misheard one-liner as the rule.
     claims, examples, limits = defaultdict(dict), [], []
+    witnesses = defaultdict(set)
     counts = defaultdict(set)
     for group, lines in pools:
         sid = group[0][0]
@@ -134,8 +152,13 @@ def decision_candidate(rows, subject: str):
                 tail = lines[i+2]
                 if (pair and focus in "".join(pair) and re.match("这样|这么|因此|所以", tail)
                         and not re.search(r"不|没|未|但|除非|否则|如果|[?？]", tail)
-                        and tail.endswith(("。", "！", "!", "."))
+                        and _complete_result(tail.rstrip("，,"))
                         and (i+3 == len(lines) or not re.match("但|除非|不过|前提|否则", lines[i+3]))):
+                    # A comma-ended repetition supports matching words in
+                    # another take but cannot close the cut itself.
+                    witnesses[tuple(pair)].add(sid)
+                    if not _complete_result(tail):
+                        continue
                     # Keep the complete take with room for the native cut. An
                     # adjacent ASR segment can end on the first syllable.
                     lead = group[i][2]["start_ms"] - (group[i-1][2]["end_ms"] if i else 0)
@@ -149,12 +172,13 @@ def decision_candidate(rows, subject: str):
                 for action, end in _limit(lines, i, other):
                     limits.append((end > action, _make("condition", group[i:end+1], 1, action-i)
                                    if action > i+1 else _make("condition", group[i:end+1], 1)))
-    repeated = [group for group in claims.values() if len(group) >= 2]
+    repeated = [group for pair, group in claims.items() if len(witnesses[pair]) >= 2]
     if len(repeated) != 1 or not examples or not limits:
         return
     claim = max(repeated[0].values(), key=lambda entry: entry[0])[1]
     # Use supporting contexts elsewhere in this batch only. Never rewrite the selected speech.
-    supported = {t for t in counts if any(t in line and t+"的时候" not in line for _, lines in pools for line in lines)}
+    contexts = [line for _, lines in pools for line in lines if "的时候" not in line]
+    supported = {t for t in counts if any(t in line for line in contexts)}
     def score(item):
         left, right, last, _ = item
         return (int(left in supported)+int(right in supported), last.endswith(("。", "！", "!", ".")),

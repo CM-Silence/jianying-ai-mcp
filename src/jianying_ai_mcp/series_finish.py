@@ -111,6 +111,10 @@ def _pages(cue: dict, words: list[dict], terms: list[str]) -> list[dict]:
         # A long, punctuated pair may be represented by a single SRT cue.
         # Keep punctuation, and require the same word-clock proof as a newline.
         parts = re.split(r"(?<=[，。！？；,!?;])(?=.)", text)
+        if len(parts) == 2 and _normalise(parts[0]) in {"嗯", "呃", "那", "好", "啊"}:
+            # A hesitation must not occupy a page or suppress the real
+            # break further into the sentence. Its audio and text stay.
+            parts = [text]
         if len(parts) == 1:
             # Do not leave a long condition and its consequence on one page.
             # _line_onsets below still requires the actual start of the next word.
@@ -124,6 +128,7 @@ def _pages(cue: dict, words: list[dict], terms: list[str]) -> list[dict]:
             # character limit. Restrict new cuts to audible clause boundaries.
             candidates = []
             for m in re.finditer(r"还是|也(?:要|想|懂|会|能|可以|需要)|都(?:有|很|要|是|在)|"
+                                 r"什么(?:样|时候|情况|条件|原因)|(?:很|非常|比较)(?=[\u4e00-\u9fff]{2,4}的)|"
                                  r"更(?:懂|擅长|容易|方便|适合|了解)|(?:你|您|他|我们)(?:能不能|是否|要不要)|"
                                  r"几个|多位|多名|每个|一两[张个份件]|已经|可以同时|多安排|比如|这样|"
                                  r"然后|但是|而且|所以|就(?:要|可以|能)|再(?:去|做|看|选)|否则", text):

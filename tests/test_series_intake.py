@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from jianying_ai_mcp.asset_batch import _allow_library, analyze_media_batch
+from jianying_ai_mcp.asset_batch import _allow_library, _episode_context, _read_transcript, analyze_media_batch
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.series import _checks, _resolve_batch, assemble
 from jianying_ai_mcp.series_assembly import NeedsReview, read_clips
@@ -98,10 +98,35 @@ class ColdStart(TestCase):
                                              source_scope=scope, max_preview_frames=0)
             episode = result["episode"]
             self.assertEqual(episode["source_scope"], scope or "provided_only")
+            self.assertEqual(episode["local_asr_context"], "本期主题为《是否要买车》。")
             intake = Intake.model_validate_json(Path(episode["intake_path"]).read_bytes())
             self.assertEqual(intake.include_jianying, scope == "workflow")
             self.assertEqual(json.loads(Path(result["catalog_path"]).read_bytes())["local_edit"],
                              {"title": "是否要买车", "include_jianying": scope == "workflow"})
+
+    def test_editorial_instructions_are_not_a_whisper_prompt(self):
+        title = "选择代步方式"
+        plain = _episode_context(title, "")
+        self.assertEqual(plain, _episode_context(title, "请提取有吸引力的证据，注意不要推断。"))
+        self.assertEqual(_episode_context(title, "行业名词「通勤」「MPV」「通勤」"), plain+" 「通勤」 「MPV」")
+        self.assertEqual(_episode_context("First trip", "how to cut"), "First trip")
+        self.assertLessEqual(len(_episode_context("片"*120, "".join(f"「术语{i}」" for i in range(25)))), 200)
+
+    def test_old_reports_with_damaged_text_or_infeasible_tail_stay_numbered_for_review(self):
+        src = self.catalog["sources"][0]
+        report = Path(src["analysis_report_path"])
+        payload = json.loads(report.read_bytes())
+        payload["transcript"][0].update(text="通勤买车还\ufffd租车", quality="accepted")
+        payload["transcript"][1].update(end_ms=2150, text="几个字挤在一个音节", quality="accepted")
+        report.write_text(json.dumps(payload), encoding="utf8")
+        before = report.read_bytes()
+        self.assertEqual([c.get("quality") for c in _read_transcript(src)], ["review", "review", None])
+        result = prepare_episode(self.folder, self.catalog)
+        self.assertIsNone(result["intake_path"])
+        sheet = Path(result["cue_sheet_path"]).read_text(encoding="utf8")
+        self.assertIn("3 00:00:04.100", sheet)
+        self.assertIn("[复听] 通勤买车", sheet)
+        self.assertEqual(report.read_bytes(), before)
 
     def test_reviewed_reading_needs_another_take_and_preserves_word_clocks(self):
         job = _resolve_batch(self.settings, self.job, self.out)
@@ -151,6 +176,20 @@ class ColdStart(TestCase):
         self.assertEqual(job.title, "是否要买车")
         clips[0].cues[0]["text"] = "通勤不应该买车还是租车？"
         self.assertNotIn("question", spoken_terms(clips))
+
+    def test_unresolved_native_caption_points_back_to_the_fact_instead_of_srt_editing(self):
+        issue = dict(status="caption_phrasing_required", success=False, next_tool="plan_video_script",
+                     next_action="手改 SRT", caption_wrap_review=[{"scene": 2, "text": "旺季租车更灵活"}])
+        with (patch("jianying_ai_mcp.series_assembly.parse_media_info", return_value={"media_info": INFO}),
+              patch("jianying_ai_mcp.series.execute_script", return_value=issue)):
+            result = assemble(self.settings, self.result["intake_path"], self.form)
+        self.assertFalse(result["success"])
+        self.assertEqual(result["caption_recheck"], [
+            {"scene": 2, "role": "claim", "source_id": "a", "first": 2, "last": 2, "text": "旺季租车更灵活"}
+        ])
+        receipt = json.loads(Path(result["receipt_path"]).read_bytes())
+        self.assertEqual(receipt["next_tool"], "assemble_series_episode")
+        self.assertIn("无法安全换段", result["next_action"])
 
     def test_review_only_the_confirmed_overlapping_edge(self):
         timeline = [{"role": "claim", "scene": 1, "frames": [0, 90], "source_id": "a",

@@ -350,7 +350,14 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         key = clips[i].topic
         if key is not None:
             if i < seen.get(key, -1):
-                raise NeedsReview("配方不能逆转同一 topic 内已核对的接话顺序")
+                prev, current = clips[seen[key]], clips[i]
+                raise NeedsReview(
+                    f"配方不能逆转同一 topic 内已核对的接话顺序。topic={key} 的 "
+                    f"{current.role}（{current.source.source_id} 第 {current.first} 条）和 "
+                    f"{prev.role}（{prev.source.source_id} 第 {prev.first} 条）顺序有冲突。"
+                    "先核对分组。若在回答两个小问题，各给独立 topic。若属同题，保留原话接续关系，"
+                    "把后续的条件问句与完整回答合为同一条 condition，勿删减判断依据。"
+                )
             seen[key] = i
     ordered, topics = _topics([clips[i] for i in pick["order"]])
     override, notes = job.overrides, []
