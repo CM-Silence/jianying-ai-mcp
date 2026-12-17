@@ -109,7 +109,26 @@ def _pages(cue: dict, words: list[dict], terms: list[str]) -> list[dict]:
     if len(pieces) == 1 and len(_normalise(text)) >= 12:
         # A long, punctuated pair may be represented by a single SRT cue.
         # Keep punctuation, and require the same word-clock proof as a newline.
-        parts = re.split(r"(?<=[，。！？；])(?=.)", text)
+        parts = re.split(r"(?<=[，。！？；,!?;])(?=.)", text)
+        if len(parts) == 1:
+            # Do not leave a long condition and its consequence on one page.
+            # _line_onsets below still requires the actual start of the next word.
+            parts = re.split(r"(?<=的时候)(?=[\u4e00-\u9fff])", text)
+        if len(parts) == 1:
+            # Avoid forcing a short tail onto its own page just to meet a
+            # character limit. Restrict new cuts to audible clause boundaries.
+            candidates = []
+            for m in re.finditer(r"还是|也(?:要|想|懂|会|能|可以|需要)|都(?:有|很|要|是|在)|"
+                                 r"几个|多位|多名|每个|一两[张个份件]|已经|可以同时|比如|这样|"
+                                 r"然后|但是|而且|所以|就(?:要|可以|能)|再(?:去|做|看|选)|否则", text):
+                l, r = text[:m.start()], text[m.start():]
+                sizes = [len(_normalise(part)) for part in (l, r)]
+                if (min(sizes) >= 4 and max(sizes) <= 12 and not l.endswith(("的", "和", "不", "没"))
+                        and _line_onsets(l+"\n"+r, local)):
+                    candidates.append((max(sizes), l, r))
+            if candidates:
+                _, l, r = min(candidates)
+                parts = [l, r]
         if 2 <= len(parts) <= 3 and all(len(_normalise(t)) >= 4 for t in parts):
             pieces = parts
     joined = "".join(pieces)
@@ -175,6 +194,10 @@ def _retime(source, beats, entries, job, folder, inputs):
             rows.append(cue)
             continue
         pages = _pages(cue, words, terms)
+        # A long consequence can still overflow after splitting off the condition.
+        # A second pass only accepts another fully verified word boundary.
+        if len(pages) > 1:
+            pages = [piece for page in pages for piece in _pages(page, words, terms)]
         rows.extend(pages)
         if len(pages) > 1:
             entry = next(e for e in entries if e["first"] <= i <= e["last"])
@@ -398,7 +421,7 @@ def _paired_claim(texts, terms, starts, last):
                    for t in (left, b)):
             continue
         at = starts[i+1]
-        stop = min(last, at+60, starts[i+2] if i+2 < len(starts) else last)
+        stop = min(last, at+78, starts[i+2] if i+2 < len(starts) else last)
         if stop - at >= 45:
             return {"kind": "pair", "text": left, "second": b, "at": at, "end": stop}
     return None
@@ -426,7 +449,7 @@ def _parallel_conditions(row: dict, cues: list[dict]) -> list[str]:
     for cue in [row["first"], *(p["first_cue"] for p in row.get("subtopics", []))]:
         line = cues[cue-row["first"]]["text"].strip()
         match = re.match(r"^([\u4e00-\u9fff]{2,6})的时候", line)
-        if match and not re.search(r"不|未|别|无|没|如果|[？?]", line):
+        if match and not re.search(r"不|未|别|无|没|如果|[？?]", match[1]) and not re.search(r"[？?]", line):
             phrases.append(match[1])
     if len(phrases) != 2 or any(x in y for x, y in (phrases, phrases[::-1])):
         return []
@@ -446,7 +469,12 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
               for c in cues]
     texts = ["".join(c["text"].split()) for c in cues]
     options = []
-    if role == "question" and boundary and "还是" in job.title and job.subject in "".join(texts):
+    if (role == "question" and row["join"] == "opening" and len(terms) == 3 and not row.get("subtopics")
+            and 54 <= last - first <= 135 and _opening_choices(terms[0], terms[1:], texts)):
+        options = terms[1:]
+        tags.append({"kind": "choice", "at": first, "end": min(last, first + 78),
+                     "text": terms[0], "options": options})
+    elif role == "question" and boundary and "还是" in job.title and job.subject in "".join(texts):
         question = job.title.split(job.subject, 1)[-1].strip("，：？? ")
         sides = question.split("还是")
         if len(sides) == 2:

@@ -206,8 +206,14 @@ async def analyze_media_batch(
     transcription: Literal["local", "none", "groq", "openai"] = "local",
     max_preview_frames: int = 12, transcript_chars: int = 3500,
     asr_context: str = "",
+    episode_title: str | None = None, include_jianying: bool = False,
 ) -> dict[str, Any]:
-    """盘点本地素材，返回对白摘录、预览和 transcript_path。该 UTF-8 文本包含整批逐条带原片时码的对白。
+    """新口播从实拍目录开始。用户明确要求用这批实拍剪一条片时填 episode_title=原题，获取 episode.intake_path。
+
+    用本机 local 转写。在允许工作流内剪映库时传 include_jianying=true，明确只用自有素材时保持 false。
+    仅限本次本地编辑，不涉及发布。纯盘点、用途或权限不清、已有进料时省略这两个参数。
+    按 episode.cue_sheet_path 的原片编号圈事实，然后用 assemble_series_episode。只读目录不创建草稿。
+    普通盘点返回对白摘录、预览和 transcript_path。该 UTF-8 文本包含整批逐条带原片时码的对白。
 
     大批量先读对白时传 max_preview_frames=0。opening_candidates 给出两种开场角度的候选原句和源时码，retake_markers 定位重录口令。结合整稿选择完整录次。asr_context 写本期主题、品牌和行业词（200 字以内），用「」圈出要查同音字的术语。asr_term_review 返回疑词、候选、整句及原片时码。素材、模型和语境相同才复用本地转写。
     transcription_workers 和 transcript_cache_hits 分别显示并发路数和缓存命中数。
@@ -215,6 +221,7 @@ async def analyze_media_batch(
     return await run_tool(ctx, ["盘点素材并提取对白", "返回主题线索与预览"], lambda settings: analyze_batch(
         settings, sources, recursive=recursive, transcription=transcription,
         max_preview_frames=max_preview_frames, transcript_chars=transcript_chars, asr_context=asr_context,
+        episode_title=episode_title, include_jianying=include_jianying,
     ), threaded=True)
 
 

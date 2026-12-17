@@ -16,6 +16,7 @@ from .scene_continuity import DIVISION_BAND, UPPER_BAND
 from .scene_product import EXAMPLE_BAND
 from .series_assembly import FPS, MissingEvidence, NeedsReview, build_spec, read_clips, retain_breath
 from .series_finish import clean_handles, finish, isolated_ordinal
+from .series_intake import apply_readings, spoken_terms
 from .series_recipes import VERSION, IllustrationCatalog, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
 from .series_scene_review import compact, report_scenes, scene_state
 from .storyboard import _normalise
@@ -49,14 +50,21 @@ def _catalog(job: Intake) -> tuple[Intake, list[str]]:
 def _resolve_batch(settings: Settings, job: Intake, folder: Path) -> Intake:
     if not job.batch_id:
         return job
-    if job.batch_rights != "cleared":
+    if job.batch_rights not in ("cleared", "local_edit"):
         raise NeedsReview("批次没有整体使用许可。授权不同时请逐片提供 source_subtitles")
     catalog = load_batch_catalog(settings, job.batch_id)
+    if job.batch_rights == "local_edit" and catalog.get("local_edit") != {
+        "title": job.title, "include_jianying": job.include_jianying,
+    }:
+        raise NeedsReview("本批次没有相符的本地制作请求，不能将素材盘点或受限进料改为自行装配")
     # Never regenerate in the original batch folder. It may contain an editor's corrected SRT.
     _save(folder / "batch.json", catalog)
     result = _write_batch_transcript(folder, catalog["sources"], export_srt=True)
-    entries = [dict(s, rights=job.batch_rights) for s in result["source_subtitles"]]
-    return Intake.model_validate({**job.model_dump(exclude={"batch_id", "batch_rights"}), "source_subtitles": entries})
+    # The authorization above applies to editing only. Keep that scope on the lock;
+    # the per-source flags exist only in memory during this compilation.
+    entries = [dict(s, rights="cleared") for s in result["source_subtitles"]]
+    return Intake.model_validate({**job.model_dump(exclude={"batch_id", "batch_rights", "include_jianying"}),
+                                  "source_subtitles": entries})
 
 
 def _recent(settings: Settings, job: Intake, pending: list[dict]) -> list[dict]:
@@ -126,6 +134,21 @@ def _checks(content: str, job: Intake, plan: dict, timeline: list[dict]) -> dict
             if len("".join(cue["text"].split())) > 8 * (cue["end"] - cue["at"])]
     sync = [{"scene": row["scene"], "at": round(row["at"], 3), "issues": row["issues"]}
             for row in plan.get("caption_sync_review", []) if row.get("issues")]
+    bounds = {b["scene"]: b for b in plan["dialogue_cut_review"].get("boundaries", [])}
+    for item in sync:
+        cut = bounds.get(item["scene"])
+        if not cut or "cut_crosses_cue" not in item["issues"]:
+            continue
+        # A frame rounded a few milliseconds into an adjacent utterance can
+        # trigger the scene-wide flag. Retain the overlap and the exact edge.
+        if {"previous_cue_end_ms", "next_cue_start_ms", "source_start_ms", "source_end_ms"} <= cut.keys():
+            overlap = {}
+            if (end := cut["previous_cue_end_ms"]) is not None and end > cut["source_start_ms"]:
+                overlap["in"] = end - cut["source_start_ms"]
+            if (start := cut["next_cue_start_ms"]) is not None and start < cut["source_end_ms"]:
+                overlap["out"] = cut["source_end_ms"] - start
+            if overlap:
+                item["overlap_ms"] = overlap
     joins = [{**{k: j[k] for k in ("scene", "gap_ms", "status")},
               "topic": timeline[j["scene"] - 1]["topic"], "join": timeline[j["scene"] - 1]["join"],
               "continuous_source": timeline[j["scene"] - 1].get("continuous_source", False),
@@ -146,13 +169,14 @@ def _checks(content: str, job: Intake, plan: dict, timeline: list[dict]) -> dict
 
 
 def _listen_points(timeline: list[dict], sync: list[dict], joins: list[dict]) -> list[dict]:
-    # Sync issues are scene-level. Include both ends instead of mislabelling
-    # the start of the scene as the cut that clipped a syllable.
+    # Older or ambiguous reports have only a scene-level issue. Keep both
+    # edges in that case, never claim to have verified the spoken syllable.
     edges = {}
     for row in sync:
         if "cut_crosses_cue" in row["issues"]:
-            for edge in (row["scene"] - 1, row["scene"]):
-                edges.setdefault(edge, set()).add("cut_crosses_cue")
+            for direction, edge in (("in", row["scene"] - 1), ("out", row["scene"])):
+                if not row.get("overlap_ms") or direction in row["overlap_ms"]:
+                    edges.setdefault(edge, set()).add("cut_crosses_cue")
     for join in joins:
         if join["status"] in ("needs_pause", "review"):
             edges.setdefault(join["scene"] - 1, set()).add(join["status"])
@@ -276,6 +300,7 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
             "version": lock["version"], "recipe": lock["recipe"], "modules": lock["modules"],
             **({"illustrations": [compact(s) for s in lock["illustrations"]]} if "illustrations" in lock else {}),
             "reason": lock["reason"], "alternatives": lock["alternatives"], "notes": lock["notes"],
+            **({"stock": lock["stock"]} if "stock" in lock else {}),
             "checks": lock["checks"], "topics": lock.get("topics", []), "speaker_review": report,
             "caption_count": len(result.get("caption_readback", [])) if not dry_run else None,
             "layout_review": (result.get("caption_safety") or {}).get("review", []),
@@ -332,12 +357,19 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         folder = create_output_folder(settings, "series")
         expanded, catalog_notes = _catalog(job)
         resolved = _resolve_batch(settings, expanded, folder)
+        if any(f.verified_readings for f in form.facts):
+            if job.batch_rights != "local_edit":
+                raise NeedsReview("仅本次独立口播可选用异文，既有栏目请沿用编辑校对的源字幕")
+            apply_readings(folder, resolved, form, catalog_notes)
+        standalone = job.batch_rights == "local_edit"
         clips = read_clips(settings, resolved, form)
         resolved, original_inputs, prep_notes = isolated_ordinal(settings, resolved, form, clips, folder)
         if original_inputs:
             clips = read_clips(settings, resolved, form)
         clips = clean_handles(settings, clips, prep_notes)
-        recent = _recent(settings, job, pending or [])
+        if standalone and form.content_type == "decision":
+            resolved = resolved.model_copy(update={"required_terms": {**spoken_terms(clips), **job.required_terms}})
+        recent = [] if standalone else _recent(settings, job, pending or [])
         options = rank_recipes(form.content_type, clips, job.subject, [])
         if not options:
             raise NeedsReview("没有兼容配方。核对题材、必需的原话及证据，不能猜测或丢弃事实")
@@ -355,6 +387,11 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                     "recipe": issue["recipe"], "plan_path": str(folder / "plan.json"),
                     "reason": issue["reason"], "draft_path": None}
         pick, spec, audit = selected
+        if standalone and job.include_jianying and form.content_type == "decision":
+            from .series_stock import enrich
+            resolved = enrich(settings, resolved, clips, audit, spec)
+            expanded = expanded.model_copy(update={"illustrations": resolved.illustrations,
+                                                    "music": resolved.music, "action_sounds": resolved.action_sounds})
         if original_inputs:
             spec["series_dependencies"] = original_inputs
         audit["notes"].extend([*prep_notes, *catalog_notes])
@@ -380,7 +417,8 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
             return {"success": False, "status": plan.get("status", "review_required"), "review_required": True,
                     "recipe": pick["recipe"], "plan_path": str(folder / "plan.json"),
                     "reason": plan.get("next_action", "检查源时码、原话和剪点"), "draft_path": None}
-        reason = ("人工指定兼容配方" if manual else "先看开场主题、接话和实证素材，再比较近三期，最后按目录顺序")
+        reason = ("人工指定兼容配方" if manual else "按本期主题、接话和实证素材选配，独立制作不读取往期"
+                  if job.batch_rights == "local_edit" else "先看开场主题、接话和实证素材，再比较近三期，最后按目录顺序")
         reason += "。" + pick["purpose"]
         if recent:
             repeats = [k for k, v in pick["signature"].items() if recent[0].get(k) == v and k != "scene_assets"]
@@ -393,7 +431,7 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                 "excluded": [{k: e[k] for k in ("recipe", "status", "reason")} for e in excluded],
                 "alternatives": [p["recipe"] for p, _, _ in compatible if p != pick][:2],
                 "form": form.model_dump(), "intake": expanded.model_dump(), **audit,
-                "checks": _checks(form.content_type, job, plan, audit["timeline"]),
+                "checks": _checks(form.content_type, resolved, plan, audit["timeline"]),
                 "script_path": str(path), "script_table_path": plan["script_table_path"],
                 "script_hash": _digest(path), "inputs": {p: _digest(Path(p)) for p in sorted(_sources(spec))}}
         result = _run(settings, folder, lock, dry_run)
@@ -430,7 +468,8 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
     try:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
-                "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10", VERSION):
+                "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10",
+                "1.10.1", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

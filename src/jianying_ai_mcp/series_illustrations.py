@@ -66,7 +66,12 @@ def _match(action: Illustration, timeline, cues, directions, *, legacy: bool) ->
                     continue
                 if not legacy:
                     previous = source[j-2]["text"].strip() if j > n else ""
-                    if (re.search(r"不是|不用|无需|不必|不该|不建议|别用|不选|不做|避免|并没有", text)
+                    # In a paired setting the second location can explain a reduced
+                    # staffing need. Negating the setting itself still blocks the shot.
+                    setting = (action.explains.kind == "setting" and text.startswith(action.explains.anchor + "的时候")
+                               and re.fullmatch(r".{2,6}的时候[，,]?也?(?:不用|无需|不必)(?:再)?(?:养着?|安排|留)?"
+                                                r"(?:一堆|那么多|这么多|很多|多个)人(?:空转|等着)?[，,。.]?", text))
+                    if (re.search(r"不是|不用|无需|不必|不该|不建议|别用|不选|不做|避免|并没有", text) and not setting
                             or re.search(r"(?:不是|不用|无需|不要|不必|不建议|避免|不需要|不能)(?:做|用|放|看|拍)?[，,]?$", previous)):
                         continue
                 first, last = max(left, frame(begin["start_ms"])), min(right, frame(end["end_ms"]))

@@ -136,7 +136,10 @@ def _write_batch_transcript(directory: Path, sources: list[dict], *, export_srt=
                         srt.write(f"{index}\n{begin} --> {end}\n{cue['text']}\n\n")
                 with atomic_text_writer(path.with_suffix(".srt.json")) as evidence:
                     json.dump({"source": source["media_path"], "cues": cues}, evidence, ensure_ascii=False)
-                subtitles.append({"source_id": source_id, "source": source["media_path"], "transcript_srt_path": str(path)})
+                entry = {"source_id": source_id, "source": source["media_path"], "transcript_srt_path": str(path)}
+                if any(c.get("words") and c.get("quality") != "review" for c in cues):
+                    entry["word_timing_path"] = str(path.with_suffix(".srt.json"))
+                subtitles.append(entry)
             if lines and not issue:
                 _opening_evidence(source, cues, openings, retakes)
             out.writelines(lines)
@@ -209,7 +212,15 @@ def analyze_media_batch(
     max_preview_frames: int = 12,
     transcript_chars: int = 3500,
     asr_context: str = "",
+    episode_title: str | None = None,
+    include_jianying: bool = False,
 ) -> dict[str, Any]:
+    if episode_title is not None:
+        episode_title = episode_title.strip()
+        if not episode_title or len(episode_title) > 120 or transcription != "local":
+            raise ValueError("独立口播进料需提供 1–120 字的原题，并用 local 在本机转写")
+    elif include_jianying:
+        raise ValueError("只有明确要求剪辑本批实拍时才填写 episode_title 和剪映库范围")
     if transcription not in {"local", "none", "groq", "openai"}:
         raise ValueError("批量转写请选择 local、none、groq 或 openai")
     asr_context = clean_asr_context(asr_context)
@@ -283,7 +294,10 @@ def analyze_media_batch(
 
     # Keep the full catalog locally. Only excerpts and path references enter the default response.
     catalog = directory / "batch.json"
-    catalog.write_text(json.dumps({"sources": items, "frames": frames}, ensure_ascii=False, indent=2), encoding="utf-8")
+    data = {"sources": items, "frames": frames}
+    if episode_title:
+        data["local_edit"] = {"title": episode_title, "include_jianying": include_jianying}
+    catalog.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     result: dict[str, Any] = {
         "success": any("media_info" in row for row in items),
         "batch_id": batch_id,
@@ -301,6 +315,9 @@ def analyze_media_batch(
         "preview_frames": frames,
         **_write_batch_transcript(directory, items),
     }
+    if episode_title:
+        from .series_intake import prepare_episode
+        result["episode"] = prepare_episode(directory, data)
     if frames:
         from .production_graphics import write_contact_sheet
 

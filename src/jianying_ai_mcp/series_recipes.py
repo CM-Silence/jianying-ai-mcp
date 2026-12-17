@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.10.1"
+VERSION = "1.11"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -26,6 +26,8 @@ class Fact(Record):
     first: int = Field(ge=1)
     last: int | None = Field(default=None, ge=1)
     quote: str | None = Field(default=None, min_length=1)
+    verified_readings: list[str] = Field(default_factory=list, max_length=20,
+        description="可选。仅填本批 cues.txt 中复听确认的异文编号。没有把握时留空，不输入改写。")
     # A local grouping key, not screen copy. A topic can span several takes.
     topic: int | None = Field(default=None, ge=1, le=120,
                               description="本段在回答的具体问题编号。同题接话跨素材仍用同一号，按接话顺序提交。")
@@ -302,7 +304,9 @@ class Intake(Record):
     required_terms: dict[Role, list[str]] = Field(default_factory=dict)
     # Existing local batch, or an explicit list for corrected SRTs and mixed permissions.
     batch_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    batch_rights: Rights = "unknown"
+    # A direct request to cut these particular recordings is not a publication licence.
+    batch_rights: Rights | Literal["local_edit"] = "unknown"
+    include_jianying: bool = False
     source_subtitles: list[Source] = Field(default_factory=list)
     visuals: list[Visual] = Field(default_factory=list)
     illustrations: list[Illustration] = Field(default_factory=list, max_length=120)
@@ -319,6 +323,8 @@ class Intake(Record):
             raise ValueError("请在本地 batch_id 和逐片 source_subtitles 中选一个")
         if not self.batch_id and self.batch_rights != "unknown":
             raise ValueError("逐片进料需逐片确认源素材权限")
+        if self.include_jianying and self.batch_rights != "local_edit":
+            raise ValueError("自动取材只用于本次明确请求的独立口播，既有进料沿用编辑清单")
         return self
 
 
