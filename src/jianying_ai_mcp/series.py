@@ -309,11 +309,19 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
             ok = False
             summary["status"] = "caption_readback_review"
             summary["caption_issues"] = issues
+        elif lock.get("intake", {}).get("batch_rights") == "local_edit":
+            from .series_review import prepare_export
+            try:
+                summary.update(prepare_export(folder, lock, result))
+            except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+                summary["review_notice"] = "本次未生成配套审片参数。请用草稿目录名导出并按原回执手动核对。"
     _save(folder / "receipt.json", result)
     if ok and not dry_run and not replay:
         _save(folder / "assembled.json", {k: lock[k] for k in ("series", "episode", "signature")})
     action = ("按原始回读或规划记录处理本期复核项" if not ok else
               "试编译完成，核对后用 dry_run=false 创建新草稿" if dry_run else
+              "有导出委托时将 export_args 原样传入 export_jianying_mp4。CLI 直接用 export_args_path。"
+              "再按导出回执核对画面和对白。" if "export_args" in summary else
               "对照审片时点检查原声、字幕和证据，再由编辑签收")
     return {**summary, "success": ok, "dry_run": dry_run, "script_path": str(path),
             "script_table_path": lock["script_table_path"],

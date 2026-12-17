@@ -106,12 +106,19 @@ def manual_export(draft: Path, reason: str) -> dict[str, Any]:
             "user_message": f"需要手动导出（{detail}）。请在剪映首页打开草稿「{draft.name}」，点击右上角「导出」。草稿位置为 {draft}。"}
 
 
-def export_or_handoff(settings: Settings, draft_name: str, **options) -> dict[str, Any]:
+def export_or_handoff(settings: Settings, draft_name: str, *, series_job_id: str | None = None, **options) -> dict[str, Any]:
     draft = _local_draft(settings, draft_name)
     try:
-        return export_desktop_mp4(settings, draft_name, **options)
+        result = export_desktop_mp4(settings, draft_name, **options)
     except (OSError, RuntimeError, ValueError) as exc:
         return manual_export(draft, str(exc))
+    if series_job_id and result.get("success"):
+        from .series_review import review_arguments
+        try:
+            result.update(review_arguments(settings, draft, series_job_id, result["output_path"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            result.update(review_required=True, review_notice="未能与本次草稿核对审片计划，请按实际成片手动核对时码。")
+    return result
 
 
 def export_draft_at_canvas(settings: Settings, draft: Path, width: int, height: int, fps: int) -> dict:

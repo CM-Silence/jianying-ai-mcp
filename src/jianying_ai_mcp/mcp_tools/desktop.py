@@ -33,8 +33,11 @@ async def export_jianying_mp4(
     framerate: float = 30,
     timeout: int = 1800,
     allow_unverified_version: bool = False,
+    series_job_id: str | None = None,
 ) -> dict[str, Any]:
-    """使用已配置的后台剪映引擎导出并校验 MP4，可选 original 保留草稿画幅。未配置时使用桌面。收到 manual_export_required 时交还草稿名、路径和原因。"""
+    """使用已配置的后台剪映引擎导出并校验 MP4，可选 original 保留草稿画幅。未配置时使用桌面。收到 manual_export_required 时交还草稿名、路径和原因。
+    口播建稿返回 export_args 时原样提交。series_job_id 只用本次建稿返回值，用于生成 review_args_path 和 dialogue_args_paths，不自动运行审片或发布。
+    """
     return await run_tool(
         ctx,
         ["预检草稿并调用剪映导出", "返回导出结果或手动导出的草稿名"],
@@ -44,6 +47,7 @@ async def export_jianying_mp4(
             resolution=resolution,
             framerate=framerate,
             timeout=timeout,
+            series_job_id=series_job_id,
             allow_unverified_version=allow_unverified_version,
         ),
         threaded=True,
