@@ -17,8 +17,9 @@ from .export_review import dialogue_levels
 from .file_io import atomic_text_writer
 from .production_graphics import absolute_file
 from .series_assembly import FPS, NeedsReview
+from .series_foley import library_receipt, set_actions
 from .series_illustrations import illustrate
-from .series_recipes import Intake, Music, SeriesFacts
+from .series_recipes import Intake, SeriesFacts
 from .storyboard import _line_onsets, _normalise, _similarity, source_caption_cues
 
 
@@ -186,21 +187,6 @@ def _retime(source, beats, entries, job, folder, inputs):
         for beat in beats:
             beat["caption"]["transcript_srt_path"] = str(derived)
     return cues
-
-
-def library_receipt(asset: Music, kind: str) -> Path:
-    """Validate the existing web-stock cache pair. Never acquire assets or grant rights here."""
-    path = absolute_file(asset.source, "剪映音频")
-    if path.parent.name != "downloads" or not re.fullmatch(r"[0-9a-f]{32}", path.stem):
-        raise ValueError("缺剪映音源下载记录")
-    receipt = path.parent.parent / "candidates" / (path.stem + ".json")
-    raw = json.loads(receipt.read_text(encoding="utf-8-sig"))
-    if not isinstance(raw, dict) or any(raw.get(k) != v for k, v in {
-        "candidate_id": path.stem, "resource_key": asset.resource_key,
-        "asset_type": kind, "acquisition": "official_audio_cdn",
-    }.items()):
-        raise ValueError("剪映音源编号或类型不符")
-    return receipt
 
 
 def _accent_source(job):
@@ -582,6 +568,9 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                 plan["frame_clock"] = "floor"
                 if job.overrides.illustration_policy == "story":
                     plan["continuous_framing"] = True
+                    for tag in plan["tags"]:
+                        if tag["kind"] == "choice":
+                            tag["stagger"] = 3
                 if (job.overrides.splice == "auto" and directions and row["join"] == "continue"
                         and not row["continuous_source"] and row.get("splice_audio", {}).get("status") == "quiet"):
                     left = timeline[row["scene"] - 2]
@@ -601,6 +590,7 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                     beat["caption"]["keywords"] = [w for w in anchors if 1 <= len(w) <= 10][:2]
                 if plan.get("continuous_framing") and (phrases := _parallel_conditions(row, cues)):
                     beat["caption"]["keywords"] = list(dict.fromkeys([*beat["caption"]["keywords"], *phrases]))
+                    plan["parallel"] = phrases
             directions.append(plan)
             if not sound:
                 continue
@@ -620,6 +610,7 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
         spec["speaker_edit"] = directions
         note_count = len(audit["notes"])
         illustrate(settings, job, spec, audit, cues_by_source, inputs, recent=recent)
+        set_actions(job, spec, audit, folder, inputs)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
     if inputs:

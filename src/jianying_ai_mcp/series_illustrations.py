@@ -16,6 +16,7 @@ from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_sce
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
 from .scene_aperture import PRINT_RECT, REVEAL
+from .scene_continuity import DETAILS, MOVES, PAIRS, RECTS, UPPER_BAND, rectangle, sample_fits
 from .scene_product import EXAMPLE_RECT, valid_contours
 from .series_assembly import FPS
 from .series_recipes import Illustration
@@ -220,13 +221,17 @@ def _purpose(action):
     if use.kind == "alternatives":
         return (f"原话把「{use.anchor}」和「{action.product.context_anchor}」列为选项。"
                 f"同一件物品在后一种呈现中能看到「{use.detail}」")
-    why = {"detail": "定位原话中的具体细节", "change": "在说到动作时展示可见变化"}[use.kind]
+    why = {"detail": "定位原话中的具体细节", "change": "在说到动作时展示可见变化",
+           "division": "保留分工的两侧，等这次判断讲完再回主讲",
+           "setting": "保留前景主讲，后景与完整的条件及其结果同步",
+           "palette": "只在主讲旁展示取自实物的颜色"}[use.kind]
     return f"{why}。说到「{use.anchor}」时，画面补充「{use.detail}」"
 
 
-def _visible_change(path, action):
+def _visible_change(path, action, marker=None):
     """Reject frozen or unreadable shots. Only an editor can verify what changed."""
-    marker = action.explains.at_ms
+    if marker is None:
+        marker = action.explains.at_ms
     # Both samples are inside the selected range after the 9 / 24 frame hold checks.
     clip = {"source": str(path), "source_start": (marker-200)*1000, "source_duration": 400_000}
     try:
@@ -263,11 +268,17 @@ def _interval(moment, pages, boundary, available, detail):
     return None
 
 
+def _swatch_offset(action):
+    if action.swatch_at_ms is None:
+        return (action.end_ms-action.start_ms)/2
+    return action.swatch_at_ms-action.start_ms
+
+
 def _sample_swatches(path, action):
     """Read tiny, flat patches from the approved frame. Never invent a brand colour."""
     source = {"source": str(path), "source_start": action.start_ms * 1000,
               "source_duration": (action.end_ms-action.start_ms) * 1000}
-    frames = list(video_range_frames(source, [.5]))
+    frames = list(video_range_frames(source, [_swatch_offset(action)/(action.end_ms-action.start_ms)]))
     if not frames:
         return []
     image = frames[0][1]
@@ -302,7 +313,7 @@ def _movement(action, path, moment, row, plan, pages, previous, cues, timeline, 
         # Leave room to read the panorama before a handoff. Do not start a second accordion in one edit.
         return {"move": "unfold"} if last-first >= 96 and "stacked" not in previous else {}
     if action.swatches:
-        at = round((action.end_ms-action.start_ms)*FPS/2000)
+        at = round(_swatch_offset(action)*FPS/1000)
         if not 10 <= at <= last-first-30:
             return {}
         colors = _sample_swatches(path, action)
@@ -416,7 +427,14 @@ class _Selection:
     path: Path
     receipt: Path | None
 
-    def fits(self, chosen):
+    def family(self):
+        if self.row.get("purpose") in (*PAIRS, "palette"):
+            return self.row["purpose"]
+        if self.row["style"] in DETAILS:
+            return "detail"
+        return "detail" if self.layout["kind"] == "full" else "panel"
+
+    def fits(self, chosen, last=None):
         """Reject both kinds of adjacent panels, even when another label separates them."""
         topic = self.moment.topic
         earlier = max((t for t in chosen if t < topic), default=None)
@@ -424,12 +442,111 @@ class _Selection:
         for key in (earlier, later):
             if key is None:
                 continue
-            other = chosen[key]
-            a, b = self.row["frames"]
-            c, d = other.row["frames"]
-            if max(a-d, c-b) < FPS or (self.layout["kind"] == "full") == (other.layout["kind"] == "full"):
+            other = chosen[key][0]
+            a, b = self.row["frames"][0], last or self.row["frames"][1]
+            c, d = other.row["frames"][0], chosen[key][-1].row["frames"][1]
+            if max(a-d, c-b) < FPS or self.family() == other.family():
                 return False
         return True
+
+
+def _window(style, action, aspect):
+    _, _, w, h = RECTS[style]
+    focus = _focus(action.subject_box, aspect, w/h, .025)
+    if focus:
+        return {"kind": "scene_window", "rect": rectangle(style), "broll_focus": focus}
+    return None
+
+
+def _group(first, second, pages, plan, subjects):
+    """Derive the hold from the spoken pair and topic ends. Never from an asset's out point."""
+    a, _, left = first
+    b, _, right = second
+    kind = left.explains.kind
+    if (a.take != b.take or a.cue >= b.cue or right.explains.kind != kind
+            or _normalise(left.explains.detail) == _normalise(right.explains.detail)):
+        return None
+    labels = [left.explains.anchor, right.explains.anchor]
+    x, y = subjects[a.topic-1]["frames"]
+    z = subjects[b.topic-1]["frames"][1]
+    if not plan["frames"][0] <= x < z <= plan["frames"][1]:
+        return None
+    lines = [(u, v, t) for u, v, t in pages if u < z and x < v]
+    # An ambiguous reference, a crossed page or a title that would be lost invalidates both halves.
+    if (not lines or lines[0][0] < x or lines[-1][1] > z or
+            any(sum(t.count(_normalise(word)) for _, _, t in lines) != 1 for word in labels)):
+        return None
+    tags = [tag for tag in plan["tags"] if x < tag["end"] and tag["at"] < z]
+    if kind == "division":
+        if (a.topic != b.topic or b.cue != a.cue+1 or len(tags) != 1 or tags[0]["kind"] != "pair"
+                or [tags[0]["text"], tags[0]["second"]] != labels or tags[0]["end"] != z
+                or len(lines) < 3 or _normalise(labels[0]) not in lines[0][2]
+                or _normalise(labels[1]) not in lines[1][2]):
+            return None
+        y = lines[1][0]
+        if min(y-x, z-y) < 45 or z-x > 210 or y >= tags[0]["at"]:
+            return None
+    else:
+        if (a.topic+1 != b.topic or tags or plan.get("parallel") != labels
+                or not 96 <= y-x <= 210 or not 66 <= z-y <= 210):
+            return None
+        for lo, hi, term in ((x, y, labels[0]), (y, z, labels[1])):
+            part = [t for u, v, t in lines if lo <= u < v <= hi]
+            if len(part) < 2 or _normalise(term) not in part[0]:
+                return None
+    if (not _on_page(lines, (x, y), left.anchors) or not _on_page(lines, (y, z), right.anchors)
+            or any(u < y < v for u, v, _ in lines)):
+        return None
+    return x, y, z
+
+
+def _group_assets(settings, cameras, candidates, edges, pages, used, details):
+    kind = candidates[0][2].explains.kind
+    group, seen = [], set()
+    top_clear = kind == "setting"
+    for (m, i, action), style, a, b in zip(candidates, PAIRS[kind], edges[:2], edges[1:], strict=True):
+        if (_normalise(action.explains.detail) in details or not _new_detail(action, pages, (edges[0], edges[-1]))
+                or not action.end_ms):
+            return None
+        try:
+            path, receipt, keys, available, aspect = _asset(settings, action, cameras)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, ZeroDivisionError):
+            return None
+        layout = _window(style, action, aspect)
+        if not layout or available < b-a or (used | seen) & keys:
+            return None
+        seen.update(keys)
+        row = dict(topic=m.topic, frames=[a, b], focus=layout["broll_focus"], style=style,
+                   purpose=kind, move=MOVES[style], label=action.explains.anchor)
+        if top_clear:
+            _, _, w, h = RECTS[style]
+            y = _point(action.subject_box[:2], aspect, w/h, row["focus"])[1]
+            # The peak zoom is bottom anchored. Require space on both sides of the handoff.
+            top_clear = h*(1-(1-y)*1.042) >= UPPER_BAND[3]
+        if style == "brief":
+            # An opening close-up is only safe if the whole approved action survives
+            # the portrait crop. Register its centre in the wide proxy's coordinates.
+            ratio = RECTS[style][2]/RECTS[style][3]
+            x, y, r, bottom = action.subject_box
+            start = _point([x, y], aspect, ratio, row["focus"])
+            stop = _point([r, bottom], aspect, ratio, row["focus"])
+            if crop := _focus([*start, *stop], ratio, 9/16, .045):
+                row["opening_focus"] = crop[0]
+        group.append(_Selection(m, i, action, row, layout, path, receipt))
+    if top_clear:
+        for shot in group:
+            shot.row["caption_band"] = "above"
+    return group, seen
+
+
+def _complete_span(span, pages, boundary, length, limit):
+    """Keep a cutaway through the rest of the thought, or keep the live camera visible."""
+    first, last = span
+    remaining = [(a, b) for a, b, _ in pages if first <= a < boundary]
+    if (not remaining or len(remaining) == 1 or remaining[-1][1] > boundary
+            or boundary-first > min(length, limit) or boundary-remaining[-1][1] > 15):
+        return None
+    return first, max(last, boundary)
 
 
 def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
@@ -463,12 +580,13 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
     relays = {(m.take, m.topic-1) for m, _, a in candidates if a.lead_anchor and a.rights == "cleared"}
     paired, details = set(), set()
     # Reserve stronger explanations before incidental details, then emit in speech order.
-    chosen: dict[int, _Selection] = {}
-    priority = {"alternatives": 0, "change": 1, "detail": 2}
-    for m, i, action in sorted(candidates, key=lambda v: (
+    chosen: dict[int, list[_Selection]] = {}
+    priority = {"alternatives": 0, "change": 1, "setting": 2, "division": 3, "palette": 4, "detail": 5}
+    ranked = sorted(candidates, key=lambda v: (
             0 if legacy else priority[v[2].explains.kind], v[0].topic,
             not v[2].source_id, v[2].origin != "provided", v[1] not in partners,
-            _recent_uses(v[2], recent))):
+            _recent_uses(v[2], recent)))
+    for m, i, action in ranked:
         if i in paired:
             continue
         if m.topic in topics or ((not legacy or m.first != end) and m.first-end < FPS):
@@ -476,6 +594,42 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
             continue
         left, boundary = audit["topics"][m.topic-1]["frames"]
         if not legacy:
+            kind = action.explains.kind
+            if kind in PAIRS:
+                if job.overrides.scene_motion == "simple":
+                    notes.append(f"场景 {i} 简化模式保留主讲")
+                    continue
+                if kind == "setting":
+                    from .speaker_matte import available
+                    if not available():
+                        notes.append(f"场景 {i} 缺少完整人物模型，不把后景盖在实拍上")
+                        continue
+                for target in ranked:
+                    if target[0].topic in topics:
+                        continue
+                    pair = ((m, i, action), target)
+                    edges = _group(*pair, pages[m.take], spec["speaker_edit"][m.take], audit["topics"])
+                    if not edges or edges[2]-edges[0] > remaining:
+                        continue
+                    row = audit["timeline"][m.take]
+                    if (row["join"] == "continue" and edges[0]-row["frames"][0] < FPS//2
+                            or (m.take+1 < len(audit["timeline"]) and audit["timeline"][m.take+1]["join"] == "continue"
+                                and row["frames"][1]-edges[-1] < FPS//2)):
+                        continue
+                    result = _group_assets(settings, cameras, pair, edges, pages[m.take], used, details)
+                    if not result or not result[0][0].fits(chosen, last=edges[-1]):
+                        continue
+                    group, keys = result
+                    chosen[m.topic] = group
+                    remaining -= edges[-1]-edges[0]
+                    topics.update(s.moment.topic for s in group)
+                    details.update(_normalise(s.action.explains.detail) for s in group)
+                    used.update(keys)
+                    paired.add(target[1])
+                    break
+                else:
+                    notes.append(f"场景 {i} 无法用两份已核对的素材讲完整个对照，保留主讲")
+                continue
             topic_pages = [p for take in pages for p in take if left <= p[0] < boundary]
             if (_normalise(action.explains.detail) in details or
                     not _new_detail(action, topic_pages, (left, boundary))):
@@ -492,6 +646,9 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
         skipped = "没有能保留完整动作且不重复的构图"
         treatments = _treatments(action, aspect, styles, last_panel, legacy=legacy, paired=i in partners,
                                  history=recent, relay=legacy and (m.take, m.topic) in relays)
+        if not legacy and action.explains.kind == "palette":
+            window = _window("palette", action, aspect)
+            treatments = [("palette", window, window["broll_focus"])] if window else []
         if action.board and elaborate:
             treatments = sorted(treatments, key=lambda option: option[0] != "window")
         for style, layout, focus in treatments:
@@ -503,6 +660,20 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
             if not _on_page(pages[m.take], span, action.anchors):
                 skipped = "展示期间没有完整的对应原话"
                 continue
+            if not legacy and action.explains.kind in ("detail", "change"):
+                complete = _complete_span(span, pages[m.take], boundary, min(length, remaining), 158)
+                if complete and boundary <= audit["timeline"][m.take]["frames"][1]:
+                    span = complete
+                else:
+                    # A lone page must not displace the host for a single line.
+                    for style in DETAILS:
+                        window = _window(style, action, aspect)
+                        if window:
+                            break
+                    if not window:
+                        skipped = "不能覆盖完整讲解，局部构图也会裁掉细节"
+                        continue
+                    layout, focus = window, window["broll_focus"]
             first, last = span
             if (first < max(left, end) or last > boundary or (first == end and first != left)
                     or (not legacy and first-end < FPS)):
@@ -513,6 +684,18 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
             plan = spec["speaker_edit"][m.take]
             if not legacy:
                 use = action.explains
+                row["purpose"] = use.kind
+                if style in DETAILS:
+                    row["move"] = MOVES[style]
+                if use.kind == "palette":
+                    at = round(_swatch_offset(action)*FPS/1000)
+                    colors = _sample_swatches(path, action) if sample_fits(at, last-first, len(action.swatches)) else []
+                    if not colors:
+                        skipped = "没有可核对的实物色样或停留时间不足"
+                        continue
+                    _, _, w, h = RECTS["palette"]
+                    row.update(move="sample", colors=colors, sample_frame=at,
+                               samples=[_point(pt, aspect, w/h, focus) for pt in action.swatches])
                 selection = _Selection(m, i, action, row, layout, path, receipt)
                 if not selection.fits(chosen):
                     skipped = "与更有说明作用的镜头过近或构图重复"
@@ -534,8 +717,13 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                         continue
                     row.update(move="alternatives", product=product, labels=[use.anchor, action.product.context_anchor],
                                caption_band="below")
-                row["purpose"] = use.kind
-                chosen[m.topic] = selection
+                    if event := action.product.event:
+                        at = product["at"] + round((event.at_ms-action.product.at_ms)*FPS/1000)
+                        if (product["at"]+6 <= at <= last-first-12 and _visible_change(path, action, event.at_ms)):
+                            row["event"] = {"action": event.action, "at": at, "source_ms": event.at_ms}
+                        else:
+                            notes.append(f"场景 {i} 未能核对动作时码和前后变化，略过现场声")
+                chosen[m.topic] = [selection]
                 details.add(_normalise(use.detail))
             if elaborate:
                 row.update(_movement(action, path, m, row, plan, pages[m.take], styles, cues,
@@ -590,13 +778,13 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
         else:
             notes.append(f"场景 {i} {skipped}，保留主讲")
     for topic in sorted(chosen):
-        shot = chosen[topic]
-        plan = spec["speaker_edit"][shot.moment.take]
-        if shot.layout["kind"] == "full":
-            shot.row["style"] = _detail_style(styles, recent)
-        styles.append(shot.row["style"])
-        _register(spec, audit, inputs, plan, shot.moment, shot.index, shot.action, shot.row,
-                  shot.layout, shot.path, shot.receipt)
+        for shot in chosen[topic]:
+            plan = spec["speaker_edit"][shot.moment.take]
+            if shot.layout["kind"] == "full":
+                shot.row["style"] = _detail_style(styles, recent)
+            styles.append(shot.row["style"])
+            _register(spec, audit, inputs, plan, shot.moment, shot.index, shot.action, shot.row,
+                      shot.layout, shot.path, shot.receipt)
     if styles:
         if legacy:
             notes.append("人工指定旧版选镜，可能出现人物抠像或人后图板，需检查轮廓与每一处新增信息")

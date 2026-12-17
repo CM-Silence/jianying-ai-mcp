@@ -38,6 +38,10 @@ def report_scenes(report, total, planned=()):
     used = 0
     for scene in scenes:
         a, b = scene["frames"]
+        if scene.get("omitted"):
+            cues.append({"topic": scene["topic"], "start_s": _clock(a), "end_s": _clock(b),
+                         "treatment": "camera", "review": scene["fallback"]})
+            continue
         topics.add(scene["topic"])
         occupied.append([a, b])
         used += b-a
@@ -48,6 +52,13 @@ def report_scenes(report, total, planned=()):
             cue["purpose"] = scene["purpose"]
             if reason := purposes.get((scene["topic"], (a, b))):
                 cue["reason"] = reason
+        if scene.get("presenter_frames"):
+            cue["presenter_s"] = [_clock(f) for f in scene["presenter_frames"]]
+        if event := scene.get("event"):
+            cue["event_s"] = _clock(a+event["at"])
+        if scene.get("sound_marks"):
+            cue["sounds"] = [{"action": m["action"], "at_s": _clock(m["impact"])}
+                             for m in scene["sound_marks"]]
         matte = scene.get("temporal") or scene.get("board_review") or {}
         if matte.get("edge_watch"):
             cue["edge_watch"] = matte["edge_watch"]
@@ -63,18 +74,26 @@ def report_scenes(report, total, planned=()):
             cue["context_s"] = _clock(a+scene["product"]["at"])
         elif "change_at" in scene:
             cue["change_s"] = _clock(a+scene["change_at"])
-        elif actual == "swatch" and scene.get("chip_starts"):
+        elif actual in ("swatch", "sample") and scene.get("chip_starts"):
             cue["color_s"] = _clock(a+min(scene["chip_starts"]))
         elif actual == "board":
             cue["touch_s"] = _clock(a+scene["board"]["at"])
             cue["foreground_exit_s"] = _clock(a+scene["desk_end"])
         cues.append(cue)
-    return {"illustrated_topics": len(topics), "illustration_frames": used,
-            "longest_camera_only": _plain(total, occupied), "watch": cues}
+    result = {"illustrated_topics": len(topics), "illustration_frames": used,
+              "longest_camera_only": _plain(total, occupied), "watch": cues}
+    labels = [{"action": m["action"], "at_s": _clock(m["impact"])}
+              for tag in report.get("marks", []) for m in tag.get("sound_marks", [])]
+    if labels:
+        result["label_sounds"] = labels
+    return result
 
 
 def scene_state(report):
     """Keep the resolved picture choices, not detector scores or machine-local paths."""
-    return [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases", "caption_band",
+    pictures = [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases", "caption_band",
+                              "omitted", "presenter_frames", "event", "opening_focus", "sound_marks",
                               "chip_side", "chip_starts", "lead_frames", "desk_end", "board_side") if k in s}
-            for s in report.get("illustrations", [])]
+                for s in report.get("illustrations", [])]
+    return pictures + [{"kind": t["kind"], "frames": t["frames"], "sound_marks": t["sound_marks"]}
+                       for t in report.get("marks", []) if t.get("sound_marks")]

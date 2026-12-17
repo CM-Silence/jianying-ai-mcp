@@ -12,6 +12,7 @@ from .draft_ops import _safe_name
 from .edit_recipe import _digest
 from .file_io import atomic_text_writer
 from .production_graphics import absolute_file, create_output_folder
+from .scene_continuity import DIVISION_BAND, UPPER_BAND
 from .scene_product import EXAMPLE_BAND
 from .series_assembly import FPS, MissingEvidence, NeedsReview, build_spec, read_clips, retain_breath
 from .series_finish import clean_handles, finish, isolated_ordinal
@@ -38,7 +39,9 @@ def _catalog(job: Intake) -> tuple[Intake, list[str]]:
         path = absolute_file(job.illustration_catalog_path, "栏目示意镜头清单")
         catalog = IllustrationCatalog.model_validate(_read(path))
         actions = [*job.illustrations, *catalog.illustrations]
-        return Intake.model_validate({**job.model_dump(), "illustrations": actions}), []
+        # An episode-specific denial also blocks the matching shared sound.
+        bank = {**catalog.action_sounds, **job.action_sounds}
+        return Intake.model_validate({**job.model_dump(), "illustrations": actions, "action_sounds": bank}), []
     except (OSError, ValueError, RuntimeError):
         return job, ["共用示意镜头清单不可用或合计超过 120 条，只检查本期进料"]
 
@@ -175,8 +178,16 @@ def _caption_issues(script: dict, result: dict) -> list[str]:
     planned = [(round((s["at"] + cue["at"]) * FPS), round((s["at"] + cue["end"]) * FPS), _normalise(cue["text"]))
                for s in script["video_script"]["scenes"] for cue in s["caption_cues"]]
     actual = result.get("caption_readback") or []
-    examples = [s["frames"] for s in (result.get("speaker_review") or {}).get("illustrations", ())
-                if s.get("caption_band") == "below"]
+    bands = []
+    for scene in (result.get("speaker_review") or {}).get("illustrations", ()):
+        if scene.get("omitted"):
+            continue
+        if scene.get("caption_band") == "below":
+            bands.append((scene["frames"], EXAMPLE_BAND, "商品示例下方"))
+        elif scene.get("caption_band") == "above":
+            bands.append((scene["frames"], UPPER_BAND, "主讲与手势上方"))
+        elif scene.get("style") in ("brief", "delivery"):
+            bands.append((scene["frames"], DIVISION_BAND, "分工对照下方"))
     issues = []
     if result.get("caption_wrap_risks"):
         issues.append("原生字幕换行风险")
@@ -194,12 +205,15 @@ def _caption_issues(script: dict, result: dict) -> list[str]:
             issues.append(f"第 {i} 条字幕文字或时码与脚本不一致")
         # A native in-point can be one frame early. Check the full page,
         # including the first caption of the example in that case.
-        if any(first < b and a < last for first, last in examples):
+        for (first, last), band, where in bands:
+            if first >= b or a >= last:
+                continue
             y = (row.get("position") or {}).get("y")
             half = max(row.get("sizes") or [0])*3.75*len(row["text"].splitlines())
             if (type(y) not in (int, float) or not half
-                    or not EXAMPLE_BAND[1]+half <= 960*(1-y) <= EXAMPLE_BAND[3]-half):
-                issues.append(f"第 {i} 条字幕未落在商品示例下方的预留区域")
+                    or not band[1]+half <= 960*(1-y) <= band[3]-half):
+                issues.append(f"第 {i} 条字幕未落在{where}的预留区域")
+                break
     return issues
 
 
@@ -416,7 +430,7 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
     try:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
-                "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", VERSION):
+                "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

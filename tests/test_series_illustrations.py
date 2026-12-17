@@ -68,6 +68,7 @@ class ActionSelectionTests(TestCase):
     def story(self, actions):
         job = Intake(**self.data, illustrations=actions)
         self.assertEqual(job.overrides.illustration_policy, "story")
+        self.spec["speaker_edit"][0]["continuous_framing"] = True
         illustrate(self.settings, job, self.spec, self.audit, self.cues, set())
 
     def explained(self, i=0, detail="左侧一行红字"):
@@ -90,11 +91,13 @@ class ActionSelectionTests(TestCase):
         self.probe.assert_not_called()
         self.row["role"] = "evidence"
         self.pages[0][1] = (150, 240, self.words[1]+"上方标签")
+        self.pages[0].append((840, 900, "直到最后一件上车"))
         self.story([self.explained(), self.explained(1, "上方标签"), self.explained(2),
                     self.explained(3, "相关画面"), self.explained(5, "右下角倒计时")])
         picked = self.audit["illustrations"]
         self.assertEqual([p["index"] for p in picked], [1, 5])
-        self.assertTrue(all(s["style"] in ("push", "pull", "stacked") and "move" not in s for s in picked))
+        self.assertEqual([s["style"] for s in picked], ["detail_window", "stacked"])
+        self.assertEqual(picked[-1]["frames"], [750, 900])
         self.assertIn("左侧一行红字", picked[0]["reason"])
 
     def test_explanation_links_a_spoken_anchor_to_an_actual_catalogue_detail(self):
@@ -178,12 +181,12 @@ class ActionSelectionTests(TestCase):
         self.assertEqual((shot["style"], shot["move"], shot["product"]["at"]), ("example", "alternatives", 33))
         self.assertEqual(shot["caption_band"], "below")
         self.assertAlmostEqual(self.spec["broll"][0]["source_start"], 1.3)
-        self.assertEqual(self.audit["modules"]["illustrations"], ["example", "push"])
+        self.assertEqual(self.audit["modules"]["illustrations"], ["example", "detail_window"])
         self.assertEqual(report_scenes(self.audit, 900)["watch"][0]["context_s"], 6.1)
         self.assertNotIn("holes", compact(shot)["product"])
         self.assertIn("holes", shot["product"])
         rows = [dict(start_frame=a, end_frame=b, layout=item["layout"], speed=1, source_start=item["source_start"])
-                for item, (a, b) in zip(self.spec["broll"], [[150, 270], [600, 690]])]
+                for item, (a, b) in zip(self.spec["broll"], [[150, 270], [450, 540]])]
         bind_scenes(self.spec["speaker_edit"], rows)
         for change in (dict(speed=2), dict(source_start=0), dict(layout=dict(rows[0]["layout"], rect=[0, 0, 1, 1]))):
             with self.assertRaises(ProductionError):
@@ -191,14 +194,16 @@ class ActionSelectionTests(TestCase):
 
     def test_wide_detail_cannot_crowd_out_a_later_comparison(self):
         lesser = dict(self.explained(), subject_box=self.actions[1]["subject_box"])
-        self.story([lesser, self.example()])
+        example = self.example()
+        self.pages[0].insert(1, (90, 150, "核对无误后再出库"))
+        self.story([lesser, example])
         self.assertEqual(self.audit["modules"]["illustrations"], ["example"])
         self.assertEqual(self.audit["illustrations"][0]["index"], 2)
         self.assertTrue(any("构图重复" in n for n in self.audit["notes"]))
 
     def test_reserving_a_later_comparison_keeps_earlier_valid_detail_in_order(self):
         self.story([self.example(), self.explained(), self.explained(4, "左边的批号")])
-        self.assertEqual(self.audit["modules"]["illustrations"], ["push", "example", "pull"])
+        self.assertEqual(self.audit["modules"]["illustrations"], ["detail_window", "example", "detail_window"])
         self.assertEqual([p["at"] for p in self.spec["broll"]], [0, 5, 20])
         plan, = self.spec["speaker_edit"]
         self.assertEqual([s["topic"] for s in plan["illustrations"]], [1, 2, 5])
@@ -207,7 +212,7 @@ class ActionSelectionTests(TestCase):
                      speed=1, source_start=p["source_start"]) for s, p in zip(plan["illustrations"], self.spec["broll"])]
         bind_scenes([plan], rows)
         plan["illustrations"][0]["move"] = "register"
-        with self.assertRaisesRegex(ProductionError, "装饰动效"):
+        with self.assertRaisesRegex(ProductionError, "说明用途和构图"):
             bind_scenes([plan], rows)
 
     def test_choice_must_be_spoken_with_time_for_both_examples_and_matching_geometry(self):

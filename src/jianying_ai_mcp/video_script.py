@@ -13,6 +13,7 @@ from .caption_wrap import fit_caption_rows
 from .desktop_export import export_draft_at_canvas
 from .production_styles import get_production_style
 from .episode_broll import inset_rect
+from .scene_continuity import identify_inserts
 from .file_io import atomic_text_writer
 from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_scene_keys, web_stock_record
 from .asset_batch import VIDEO_EXTENSIONS
@@ -261,6 +262,7 @@ def _scenes(spec, transcripts, compiled_beats=None, *, portrait_review=None, com
                 "layout": b.get("layout"), "source": b.get("source") or b.get("shot_id")}
                for b in spec.get("broll") or [] if isinstance(b, dict) and
                isinstance(b.get("at"), (int, float)) and isinstance(b.get("duration"), (int, float))]
+    identify_inserts(spec.get("speaker_edit"), inserts)
     spacing = check_layout_spacing([{**beat, "kind": beat.get("kind", "talk"), "frames": shot.last - shot.first,
                            "layout": {"kind": row["layout"]}, "point_overlay": row.get("point_overlay")}
                           for beat, shot, row in zip(beats, shots, rows, strict=True)],

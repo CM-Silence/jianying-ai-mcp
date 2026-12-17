@@ -14,6 +14,7 @@ from pyJianYingDraft import FontType
 from .caption_faces import _sample, video_range_frames
 from .draft_ops import native_position_keys
 from .production_graphics import ProductionError
+from .scene_continuity import DIVISION_BAND, UPPER_BAND
 from .scene_product import EXAMPLE_BAND, EXAMPLE_BASELINE
 from .production_styles import (
     SPEAKER_DISPLAY, SPEAKER_FONT, SPEAKER_HIGHLIGHT, SPEAKER_SECONDARY, jianying_font_file,
@@ -188,7 +189,7 @@ def _choice_headers(tag):
     result = []
     for i, (text, unit) in enumerate(zip(labels, units)):
         width = unit * size
-        layer = _header({**tag, "text": text})
+        layer = _header({**tag, "text": text, "at": tag["at"] + i*tag.get("stagger", 0)})
         layer["clip"].update(transform_x=(cursor + width / 2) / 540 - 1, rotation=(0., -2., 2.)[i])
         layer["background"]["color"] = ("#191926", "#FFE264", "#7BFFDD")[i]
         layer["style"]["size"] = round(size, 3)
@@ -212,6 +213,19 @@ def _example_headers(scene):
     return [heading(start, end, "同款示例", 169, 10., [1., .87, .61], SPEAKER_FONT),
             heading(start, change, "看商品本身", 286, 18., [1., .99, .97], SPEAKER_DISPLAY),
             heading(change, end, "看使用场景", 286, 18., [1., .99, .97], SPEAKER_DISPLAY)]
+
+
+def _division_headers(first, second, recap):
+    """Pin each quote to its own image after that part has been spoken."""
+    _, mid = first["frames"]
+    end = second["frames"][1]
+    result = []
+    for i, (entry, begin, y) in enumerate(((first, mid, 241), (second, recap, 854))):
+        tag = _header(dict(text=entry["label"], kind="division", at=begin, end=end))
+        tag["clip"].update(transform_x=-.435, transform_y=1-y/960)
+        tag["background"]["color"] = ("#7BFFDD", "#FFE264")[i]
+        result.append(tag)
+    return result
 
 
 def _style(line, plan, font, display, baseline):
@@ -344,6 +358,7 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
         report["illustrations"] = scenes
         report["review"].extend({"at": s["frames"][0]/fps, "reason": s["fallback"]}
                                 for s in scenes if "fallback" in s)
+        scenes = [s for s in scenes if not s.get("omitted")]
     if not body:
         report["review"].append({"at": 0., "reason": "缺少口播正文字体，沿用普通字幕并检查断行"})
     if not display:
@@ -419,11 +434,19 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
             report["marks"].append({"kind": tag["kind"], "topic": plan["topic"], "frames": [begin, stop],
                                     "layers": len(layers)})
     # A comparison has an opaque plate of its own. Its headings never spend the presenter overlay budget.
-    for scene in scenes:
+    for i, scene in enumerate(scenes):
         if scene["style"] == "example" and body and display:
             layers = _example_headers(scene)
             tags.extend(layers)
             report["marks"].append({"kind": "example", "topic": scene["topic"], "frames": scene["frames"],
+                                    "layers": len(layers)})
+        if scene["style"] == "brief" and display:
+            after = scenes[i+1]
+            recap = next(t["at"] for p in plans for t in p["tags"]
+                         if t["kind"] == "pair" and t["end"] == after["frames"][1])
+            layers = _division_headers(scene, after, recap)
+            tags.extend(layers)
+            report["marks"].append({"kind": "division", "topic": scene["topic"], "frames": after["frames"],
                                     "layers": len(layers)})
     report["marks"].sort(key=lambda m: m["frames"][0])
     # Fixed baseline for each subject, including across a camera-file splice.
@@ -439,7 +462,7 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
                 scene = next((s for s in scenes if _clock(s["frames"][0]) <= item["start"] <
                               _clock(s["frames"][1])), None)
                 baseline = {"stacked": .745, "cutout": .754, "push": .772, "pull": .772, "match": .754,
-                            "example": .756}.get(
+                            "example": .756, "brief": .80, "delivery": .80, "workroom": .57, "workbench": .57}.get(
                     scene["style"], y) if scene else y
                 if scene and scene["style"] == "example" and not item.get("highlight_ranges"):
                     context = item["start"] >= _clock(scene["frames"][0]+scene["product"]["at"])
@@ -454,14 +477,21 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
     # Keep this region independent of the preceding talk in the same topic.
     # Also reserve it when fonts are missing and _style has fallen back to plain text.
     for scene in scenes:
-        if scene["style"] != "example" or scene.get("caption_band") != "below":
+        division = scene["style"] in ("brief", "delivery")
+        above = scene.get("caption_band") == "above"
+        if not division and not above and (scene["style"] != "example" or scene.get("caption_band") != "below"):
             continue
         first, last = scene["frames"]
         for item in captions:
             frame = round(item["start"]*fps/1e6)
             if first <= frame < last:
-                y = 1 - 2 * EXAMPLE_BASELINE
-                item.update(_caption_region=EXAMPLE_BAND, _adaptive_caption=True, _caption_dialogue_top=None,
+                if above:
+                    y, region = 1 - 154/960, UPPER_BAND
+                    item["_caption_exclusions"] = []
+                else:
+                    y = 1 - 2 * (.80 if division else EXAMPLE_BASELINE)
+                    region = DIVISION_BAND if division else EXAMPLE_BAND
+                item.update(_caption_region=region, _adaptive_caption=True, _caption_dialogue_top=None,
                             _caption_base_y=y, clip={**(item.get("clip") or {}), "transform_y": y})
     if (not inserts or scenes) and all(p.get("frame_clock") == "floor" for p in plans):
         pictures = [s for t in tracks if t["type"] == "video" and t["name"].startswith(("补充镜头", "白边人物", "分镜"))
@@ -480,6 +510,13 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
 def readback(content: dict, manifest: dict) -> dict:
     """Check the physical cuts, camera clocks, native labels and mic tracks on disk."""
     actual = {t["name"]: t["segments"] for t in content["tracks"]}
+    # Layer order matters independently of coordinates. A complete matte below a
+    # moving panel would still let the panel walk over the speaker's hands.
+    names = list(actual)
+    if any(t["name"] == "分镜主讲前景" for t in manifest["tracks"]):
+        if ("分镜主讲前景" not in names or "补充镜头" not in names or
+                any(n.startswith(("分镜", "补充镜头")) for n in names[names.index("分镜主讲前景")+1:])):
+            raise ValueError("主讲前景须位于所有分镜背景和活动窗口之上")
     materials = {m["id"]: m for group in ("videos", "audios", "texts")
                  for m in content["materials"].get(group, [])}
     fades = {m["id"]: m for m in content["materials"].get("audio_fades", [])}
@@ -489,7 +526,7 @@ def readback(content: dict, manifest: dict) -> dict:
     for track in manifest["tracks"]:
         name = track["name"]
         panel = name.startswith(("补充镜头", "白边人物", "分镜"))
-        if not panel and name not in ("主画面", "同题接话") and not name.startswith(("口播题签 ", "旁白 ")):
+        if not panel and name not in ("主画面", "同题接话") and not name.startswith(("口播题签 ", "旁白 ", "音效 ")):
             continue
         rows = actual.get(name, [])
         if len(track["segments"]) != len(rows):
@@ -511,6 +548,10 @@ def readback(content: dict, manifest: dict) -> dict:
                         or abs(row["volume"] - clip["volume"]) > 1e-5):
                     raise ValueError(f"{name} 源片、时码或音量与装配计划不符，起点 {at} 微秒")
                 if track["type"] == "audio":
+                    if name.startswith("音效 "):
+                        if Path(clip["source"]).name.startswith("action-"):
+                            counts["action_sounds"] = counts.get("action_sounds", 0) + 1
+                        continue
                     counts["stems"] += 1
                     if fade := clip.get("fade"):
                         saved = next((fades[k] for k in row.get("extra_material_refs", []) if k in fades), {})

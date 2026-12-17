@@ -5,13 +5,14 @@ from .portrait_focus import NoPortraitDetected, portrait_layers, portrait_option
 from .production_graphics import ProductionError
 from .scene_aperture import TRACE, REVEAL
 from .scene_product import EXAMPLE_RECT, valid_contours
+from .scene_continuity import MOVES as GROUP_MOVES, RECTS, rectangle, validate_groups
 
 
 LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window",
-           "match": "full", "example": "scene_window"}
+           "match": "full", "example": "scene_window", **dict.fromkeys(RECTS, "scene_window")}
 MOVES = {"push": {"register", "expand", "swatch"}, "pull": {"register", "expand", "swatch"},
          "stacked": {"unfold"}, "cutout": {"print"}, "window": {"folio", "board"}, "match": {"ink"},
-         "example": {"alternatives"}}
+         "example": {"alternatives"}, **{k: {v} for k, v in GROUP_MOVES.items()}}
 
 
 def _valid_point(point):
@@ -26,6 +27,7 @@ def bind_scenes(plans, placements):
         return
     if len(scenes) != len(placements):
         raise ProductionError("口播分镜与补镜数量不符，请重新装配")
+    validate_groups(scenes)
     topics, previous = set(), None
     prior = prior_plan = None
     for (plan, scene), row in zip(scenes, placements):
@@ -41,7 +43,11 @@ def bind_scenes(plans, placements):
         focus = scene.get("focus")
         move = scene.get("move")
         if plan.get("continuous_framing"):
-            if (style not in ("push", "pull", "stacked", "example")
+            if style in RECTS:
+                if (row.get("speed") != 1 or row["layout"].get("rect") != rectangle(style)
+                        or row["layout"].get("broll_focus") != focus):
+                    raise ProductionError("连续分镜的速度、取景范围或位置被更改")
+            elif (style not in ("push", "pull", "stacked", "example")
                     or scene.get("purpose") not in ("detail", "change", "alternatives")
                     or (scene["purpose"] == "alternatives") != (style == "example")
                     or (style != "example" and move is not None)):
@@ -54,7 +60,8 @@ def bind_scenes(plans, placements):
                   and topic == prior["topic"])
         if (scene.get("frames") != [a, b] or not first <= a < b <= last or b-a < 30
                 or any(a < start < b for start, _ in marks) or topic != scene.get("topic")
-                or ((topic in topics or previous == "match" or "entry" in scene) and not paired)
+                or ((topic in topics or previous == "match" or "entry" in scene) and not paired
+                    and not (style == "delivery" and previous == "brief"))
                 or plan.get("frame_clock") != "floor" or style not in LAYOUTS or style == previous
                 or LAYOUTS[style] != row["layout"].get("kind") or "native_size" in row
                 or (move is not None and move not in MOVES[style])
@@ -89,6 +96,13 @@ def bind_scenes(plans, placements):
                     or ((style == "example" or holes) and not valid_contours(outline, holes, scene["target"]))
                     or row.get("source_start") != product.get("source_start")):
                 raise ProductionError("单品展示的原画面、轮廓或停留时长不符")
+        if "event" in scene:
+            event = scene["event"]
+            if (style != "example" or not isinstance(event, dict) or event.get("action") not in ("pour", "press", "turn")
+                    or type(event.get("at")) is not int or type(event.get("source_ms")) is not int
+                    or not scene["product"]["at"]+6 <= event["at"] <= b-a-12
+                    or abs((event["source_ms"]/1000-row["source_start"])*30-event["at"]) > .50002):
+                raise ProductionError("实物动作未对应核准的源时刻")
         if move == "board" or "board" in scene:
             board = scene.get("board")
             if (move != "board" or not isinstance(board, dict) or type(board.get("at")) is not int

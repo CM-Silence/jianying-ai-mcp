@@ -19,6 +19,7 @@ from .overlay_media import alpha_decoder, overlay_compositing
 from .production_graphics import ProductionError, absolute_file, write_contact_sheet
 from .production_layouts import draw_layout_background, fit_scene_split, overlap_panel, prepare_layout_panel
 from .scene_aperture import PRINT_RECT, REVEAL
+from .scene_continuity import RECTS
 from .scene_timing import fit_source_duration, read_scene_speed
 from .speaker_scenes import animate, cutout_layers
 from .stock_scene import stock_scene_crop
@@ -211,6 +212,10 @@ def broll_tracks(
 ) -> list[dict]:
     """Add only silent picture layers. The primary camera's source audio remains continuous."""
     mattes, speakers, footage, accents, cutouts = [], [], [], [], []
+    people = []
+    if any((r.get("speaker_scene") or {}).get("style") == "workroom" for r in rows):
+        from .scene_presenter import foregrounds
+        rows, people = foregrounds(settings, primary, rows)
     media = {}
     for index, row in enumerate(rows):
         scene = row.get("speaker_scene")
@@ -305,16 +310,23 @@ def broll_tracks(
             rect, edge = overlap_panel(layout, layout.secondary_rect)
             if cutout and scene.get("move") == "print":
                 rect, edge = PRINT_RECT, None
+            # The full-screen detail and its final small card share the same moving pixels.
+            # Retain the source resolution for the initial close-up, with unchanged placement.
+            density = 2 if scene and "opening_focus" in scene else 1
             footage.append(prepare_layout_panel(
-                settings, folder, clip, photo, rect, layout.top_focus, name=f"{stamp}-insert",
-                width=width, height=height, fps=fps, fit=layout.top_fit, background=layout.background,
+                settings, folder, clip, photo, tuple(v*density for v in rect), layout.top_focus, name=f"{stamp}-insert",
+                width=width*density, height=height*density, fps=fps, fit=layout.top_fit, background=layout.background,
                 source_crop=source_crop, edge=edge if free_background or cutout else None,
                 corner_radius=round(width * .028) if scene and scene["style"] == "window" else 0,
             ))
+            if density > 1:
+                footage[-1]["panel_rect"] = list(rect)
             if scene and scene["style"] == "example":
                 # The example is a full composition. Do not constrain captions to the image inset.
                 if scene.get("caption_band") == "below":
                     footage[-1]["_caption_outside_panel"] = True
+            elif scene and scene["style"] in RECTS:
+                footage[-1]["_caption_outside_panel"] = True
             elif scene:
                 animate(footage[-1], scene["style"], fps)
                 if scene["style"] == "window":
@@ -355,9 +367,14 @@ def broll_tracks(
     if any((r.get("speaker_scene") or {}).get("move") for r in rows):
         from .scene_motion import motion_layers
         back, front, over = motion_layers(settings, folder, rows, footage, speakers)
+    if any((r.get("speaker_scene") or {}).get("style") in RECTS for r in rows):
+        from .scene_story import layers
+        base, details = layers(settings, folder, rows, footage)
+        back.extend(base)
+        front.extend(details)
     return [{"type": "video", "name": name, "segments": segments} for name, segments in (
         ("补充镜头底板", mattes), *back, ("补充镜头", footage), ("补充镜头人物", speakers),
-        *front, ("白边人物", cutouts), *over, ("素材动效", accents),
+        *front, ("白边人物", cutouts), *over, ("分镜主讲前景", people), ("素材动效", accents),
     ) if segments]
 
 

@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.9.1"
+VERSION = "1.10"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -77,6 +77,13 @@ class Visual(Record):
         return self
 
 
+class VisibleAction(Record):
+    """A verified source event, independent of whether a suitable effect is available."""
+
+    action: Literal["pour", "press", "turn"]
+    at_ms: int = Field(ge=0)
+
+
 class ProductFrame(Record):
     """A reviewed, unoccluded outline at one frame in the approved source, never a generated product."""
 
@@ -85,6 +92,7 @@ class ProductFrame(Record):
     outline: list[list[float]] = Field(min_length=3, max_length=160)
     holes: list[list[list[float]]] = Field(default_factory=list, max_length=6)
     context_anchor: str = Field(min_length=2, max_length=24)
+    event: VisibleAction | None = None
 
 
 class BoardFrame(Record):
@@ -113,7 +121,7 @@ class BoardFrame(Record):
 class Explanation(Record):
     """An editor's observable link between spoken words and a visual. Never displayed as copy."""
 
-    kind: Literal["detail", "change", "alternatives"]
+    kind: Literal["detail", "change", "alternatives", "division", "setting", "palette"]
     anchor: str = Field(min_length=2, max_length=24)
     detail: str = Field(min_length=3, max_length=100)
     at_ms: int | None = Field(default=None, ge=0)
@@ -138,6 +146,7 @@ class Illustration(Record):
     # Optional extra facts from the editor's reusable action catalogue.
     lead_anchor: str | None = Field(default=None, min_length=2, max_length=24)
     swatches: list[list[float]] = Field(default_factory=list, max_length=5)
+    swatch_at_ms: int | None = Field(default=None, ge=0)
     motif: str | None = Field(default=None, min_length=2, max_length=24)
     point: list[float] | None = Field(default=None, min_length=2, max_length=2)
     product: ProductFrame | None = None
@@ -147,7 +156,10 @@ class Illustration(Record):
         """An incidental keyword in the hook, verdict or qualification never calls for stock."""
         if legacy:
             return role in ("claim", "condition", "evidence", "step", "result")
-        return self.explains is not None and role in ("evidence", "step")
+        if not self.explains:
+            return False
+        special = {"division": ("claim",), "setting": ("evidence",), "palette": ("condition", "evidence")}
+        return role in special.get(self.explains.kind, ("evidence", "step"))
 
     @model_validator(mode="after")
     def check_action(self):
@@ -172,18 +184,24 @@ class Illustration(Record):
                 raise ValueError("仅变化镜头需要额外的变化时码")
             if (use.kind == "alternatives") != bool(self.product):
                 raise ValueError("两种呈现需要经核对的同一物件及场景，不能作为普通细节插入")
+            if use.kind == "palette" and not self.swatches:
+                raise ValueError("配色细节须有来自实物的已核对色样")
             if self.product and (use.anchor == self.product.context_anchor
                                  or self.product.context_anchor not in self.adds):
                 raise ValueError("需在可见细节中分别标出两种呈现")
         if self.swatches and (len(self.swatches) < 3 or self.end_ms is None or
                               any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in self.swatches)):
-            raise ValueError("swatches 需要在指定区间中点标记 3–5 个位于动作框内的实物色块坐标")
+            raise ValueError("swatches 需要在核对帧内标记 3–5 个位于动作框内的实物色块坐标")
+        if self.swatch_at_ms is not None and (not self.swatches or not self.end_ms
+                                              or not self.start_ms <= self.swatch_at_ms < self.end_ms):
+            raise ValueError("色样取帧必须对应已核对区间内的真实色块")
         if (bool(self.motif) != bool(self.point) or self.motif and
                 (self.motif not in self.adds or not (x <= self.point[0] <= r and y <= self.point[1] <= b))):
             raise ValueError("物件接续需要两条可见细节中都写明 motif，并用 point 标出它在动作框内的位置")
         if self.product:
             obj = self.product
             if (not self.point or not self.end_ms or not self.start_ms <= obj.at_ms < self.end_ms
+                    or (obj.event and not obj.at_ms < obj.event.at_ms < self.end_ms)
                     or len(self.anchors) < 2 or obj.context_anchor not in self.anchors
                     or self.swatches or self.lead_anchor
                     or any(not 3 <= len(ring) <= 160 for ring in obj.holes)
@@ -200,11 +218,46 @@ class Illustration(Record):
         return self
 
 
+class Music(Record):
+    source: str
+    rights: Rights = "unknown"
+    resource_key: str | None = Field(default=None, pattern=r"^[0-9]{6,30}$")
+
+
+class LibrarySound(Music):
+    """Local Jianying catalogue receipt required for automated punctuation."""
+
+    resource_key: str = Field(pattern=r"^[0-9]{6,30}$")
+
+
+class SoundSample(Record):
+    """One reviewed hit in a specific library recording. All clocks refer to that original."""
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    start_ms: int = Field(ge=0)
+    impact_ms: int = Field(ge=0)
+    end_ms: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def contains_action(self):
+        if not (self.start_ms <= self.impact_ms < self.end_ms and 100 <= self.end_ms-self.start_ms <= 1800):
+            raise ValueError("动作声须为已试听的 100–1800 毫秒片段，包含有效落点")
+        return self
+
+
+class ActionSound(LibrarySound):
+    sample: SoundSample | None = None
+
+
+ActionBank = dict[Literal["choice", "paper", "fold", "slide", "stamp", "shutter", "sample", "pour", "press", "turn"],
+                  ActionSound]
+
+
 class IllustrationCatalog(Record):
     """A local shelf of reviewed actions. Episode-specific cue numbers belong in Intake."""
 
     version: Literal[1]
     illustrations: list[Illustration] = Field(max_length=120)
+    action_sounds: ActionBank = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def reusable(self):
@@ -222,18 +275,6 @@ class Measure(Record):
     unit: str = Field(min_length=1, max_length=4)
     period: str = Field(min_length=1, max_length=12)
     population: str = Field(min_length=1, max_length=12)
-
-
-class Music(Record):
-    source: str
-    rights: Rights = "unknown"
-    resource_key: str | None = Field(default=None, pattern=r"^[0-9]{6,30}$")
-
-
-class LibrarySound(Music):
-    """Local Jianying catalogue receipt required for automated punctuation."""
-
-    resource_key: str = Field(pattern=r"^[0-9]{6,30}$")
 
 
 class Overrides(Record):
@@ -269,6 +310,7 @@ class Intake(Record):
     measures: list[Measure] = Field(default_factory=list)
     music: Music | None = None
     accent: LibrarySound | None = None
+    action_sounds: ActionBank = Field(default_factory=dict)
     overrides: Overrides = Field(default_factory=Overrides)
 
     @model_validator(mode="after")

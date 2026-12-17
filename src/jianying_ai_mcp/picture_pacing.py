@@ -8,6 +8,7 @@ from pathlib import Path
 from .asset_batch import VIDEO_EXTENSIONS
 from .editing_modules.layouts.rounded_face_box import ID as ROUNDED_FACE_BOX
 from .production_graphics import ProductionError
+from .scene_continuity import FAMILY
 
 
 PORTRAIT_SCENE_LAYOUTS = {"stacked", "scene_window", "interview_box"}
@@ -55,6 +56,11 @@ def check_layout_spacing(shots, inserts, fps, portrait_beats, *, collect_issues=
         portrait = base + 1 in portrait_beats
         if insert < len(overlays) and overlays[insert]["start_frame"] <= start:
             kind = (overlays[insert].get("layout") or {}).get("kind", "full")
+            # Two media rows can be a single visible picture. Only series layouts
+            # with an explicit semantic binding get that classification.
+            scene = overlays[insert].get("speaker_scene") or {}
+            if kind == "scene_window" and scene.get("style") in FAMILY:
+                kind = FAMILY[scene["style"]]
             occurrence = ("insert", insert)
             if kind == "full":
                 kind, portrait = "cutaway", False

@@ -901,6 +901,9 @@ def compile_video_timeline(
         inserts = broll_tracks(settings, folder, placements, [(clip, mat.is_photo) for clip, mat in visual_data],
                                width=width, height=height, fps=fps, portrait_shots=portraits.keys())
         scenes = [row["speaker_scene"] for row in placements if "speaker_scene" in row]
+        if any(s.get("sound_marks") for s in scenes):
+            from .series_foley import resolve_actions
+            resolve_actions(scenes, sounds, fps)
         temporal_reviews.extend({"topic": s["topic"], "frames_range": s["frames"], **s["temporal"]}
                                 for s in scenes if "temporal" in s)
         background_segments, top_segments, stock_preprocessing = [], [], []
@@ -1027,6 +1030,9 @@ def compile_video_timeline(
             clip.pop("_caption_talk", None)
             clip.pop("_caption_proxy_fps", None)
             clip.pop("_speaker_path", None)
+        if speaker_edit:
+            from .series_foley import resolve_labels
+            resolve_labels(speaker_edit, speaker_review, sounds, fps)
         tracks.extend(_lanes("audio", "旁白", voice))
         tracks.extend(_lanes("audio", "音效", sounds))
         manifest = {"draft": {"name": name, "width": width, "height": height, "fps": fps}, "tracks": tracks}
