@@ -95,7 +95,7 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 1. 调用 `analyze_media_batch(sources=[实拍目录], transcription="local", episode_title=用户原题, source_scope="workflow")`。用户允许按需使用工作流内的剪映库时才选 `workflow`，仅用实拍、禁联网或未授权选 `provided_only`。普通盘点不传原题和素材范围。
 2. 读取本次返回的 `episode`。就绪时，对照 `cue_sheet_path` 核对 `candidate_facts`，确认后把 `candidate_form` 和 `intake_path` 交给 `assemble_series_episode`。CLI 可直接用 `trial_args_path` 和 `draft_args_path` 两份参数文件。无合适候选时手选[事实表](docs/series_workflow.md#agent-每期只交这些)。
-3. 核对试编译回执，传同一表单和 `dry_run=false` 新建草稿。用 `draft_path` 的末级目录名调用 `export_jianying_mp4`，对返回的 `output_path` 执行 `review_export`。按 `checks.decision_windows`、`checks.listen` 和 `checks.scene_review` 连播核对后交编辑签收。
+3. 核对试编译回执，传同一表单和 `dry_run=false` 新建草稿。需要 MP4 时用返回的 `export_args` 调 `export_jianying_mp4`。CLI 可依次用 `export_args_path` 导出、`review_args_path` 调 `review_export`、逐个用 `dialogue_args_paths` 调 `verify_audio_dialogue`。按 `checks.decision_windows`、`checks.listen` 和 `checks.scene_review` 连播核对后交编辑签收。
 
 本地制作权限仅限这批素材。独立口播跳过往期配方记录。剪映库只收到预置通用检索词，文件指纹或适用范围不符就弃用。发布前仍需确认使用权。见[从实拍开始](docs/series_workflow.md#从实拍开始)和[如何独立验收](docs/series_workflow.md#独立验收)。
 

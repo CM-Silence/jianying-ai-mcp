@@ -216,6 +216,7 @@ async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Cont
     case 需 evidence、result，correction 需 myth、evidence，demo 需 operation、result 和已授权操作画面。
     缺项留缺。recheck 只定位可能命中的句子，必须复核原话再补表。checks.listen 列出切点与两侧源时码。
     只生成一种剪序。默认试编译，dry_run=false 创建新草稿，均不导出或覆盖。
+    需要 MP4 时使用返回的 export_args 调 export_jianying_mp4。CLI 可直接使用 export_args_path。
     """
     return await run_tool(ctx, ["核对来源与配方", "编译并记录审片时点"],
                           lambda s: assemble(s, intake_path, form, dry_run=dry_run), threaded=True)

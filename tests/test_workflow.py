@@ -24,7 +24,8 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(guide=text[:25]):
                 for field in ("topic", "subtopics", "checks.listen", "checks.scene_review", "explains", "不自动抠人",
                               "action_sounds", "分工跟到小结", "条件跟到结果", "source_scope", "provided_only",
-                              "candidate_facts", "candidate_form", "trial_args_path", "draft_args_path"):
+                              "candidate_facts", "candidate_form", "trial_args_path", "draft_args_path",
+                              "export_args_path", "review_args_path", "dialogue_args_paths"):
                     self.assertIn(field, text)
 
     def test_prompts_are_available_as_an_optional_bundled_section(self) -> None:
