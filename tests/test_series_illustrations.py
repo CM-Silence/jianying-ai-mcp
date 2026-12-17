@@ -76,6 +76,15 @@ class ActionSelectionTests(TestCase):
         return dict(self.actions[i], adds=word + "显示" + detail,
                     explains=dict(kind="detail", anchor=word, detail=detail))
 
+    def continue_topic(self, i, text):
+        # A second subtitle page alone cannot attest to a second spoken line.
+        self.pages[0].insert(i+1, (i*150+90, (i+1)*150, text))
+        self.cues["a"].insert(i+1, dict(start_ms=i*5000+3000, end_ms=(i+1)*5000, text=text))
+        self.row["last"] += 1
+        for section in self.row["subtopics"]:
+            if section["first_cue"] > i+1:
+                section["first_cue"] += 1
+
     def test_old_shelf_does_not_fill_a_story_on_word_hits_or_use_masks(self):
         self.story(self.actions)
         self.assertFalse(self.spec["broll"])
@@ -91,7 +100,7 @@ class ActionSelectionTests(TestCase):
         self.probe.assert_not_called()
         self.row["role"] = "evidence"
         self.pages[0][1] = (150, 240, self.words[1]+"上方标签")
-        self.pages[0].append((840, 900, "直到最后一件上车"))
+        self.continue_topic(5, "直到最后一件上车")
         self.story([self.explained(), self.explained(1, "上方标签"), self.explained(2),
                     self.explained(3, "相关画面"), self.explained(5, "右下角倒计时")])
         picked = self.audit["illustrations"]
@@ -195,7 +204,7 @@ class ActionSelectionTests(TestCase):
     def test_wide_detail_cannot_crowd_out_a_later_comparison(self):
         lesser = dict(self.explained(), subject_box=self.actions[1]["subject_box"])
         example = self.example()
-        self.pages[0].insert(1, (90, 150, "核对无误后再出库"))
+        self.continue_topic(0, "核对无误后再出库")
         self.story([lesser, example])
         self.assertEqual(self.audit["modules"]["illustrations"], ["example"])
         self.assertEqual(self.audit["illustrations"][0]["index"], 2)

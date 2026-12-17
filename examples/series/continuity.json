@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "illustrations": [
+    {
+      "source": "D:/show/map.mp4",
+      "origin": "provided",
+      "rights": "unknown",
+      "anchors": ["前台定路线"],
+      "adds": "前台定路线时在地图上用箭头连起三个站点",
+      "explains": {"kind": "division", "anchor": "前台定路线", "detail": "用箭头连起三个站点"},
+      "start_ms": 500,
+      "end_ms": 7500,
+      "subject_box": [0.43, 0.36, 0.57, 0.68]
+    },
+    {
+      "source": "D:/show/van.mp4",
+      "origin": "provided",
+      "rights": "unknown",
+      "anchors": ["车队管配送"],
+      "adds": "车队管配送时按站点编号给货箱分区",
+      "explains": {"kind": "division", "anchor": "车队管配送", "detail": "按站点编号给货箱分区"},
+      "start_ms": 0,
+      "end_ms": 7000,
+      "subject_box": [0.23, 0.39, 0.74, 0.71]
+    },
+    {
+      "source": "D:/show/peak.mp4",
+      "origin": "provided",
+      "rights": "unknown",
+      "anchors": ["旺季"],
+      "adds": "旺季的排班板上增加了一列夜班车次",
+      "explains": {"kind": "setting", "anchor": "旺季", "detail": "增加了一列夜班车次"},
+      "start_ms": 0,
+      "end_ms": 7400,
+      "subject_box": [0.36, 0.42, 0.61, 0.64]
+    },
+    {
+      "source": "D:/show/off-peak.mp4",
+      "origin": "provided",
+      "rights": "unknown",
+      "anchors": ["淡季"],
+      "adds": "淡季把两个片区的货装进同一台车",
+      "explains": {"kind": "setting", "anchor": "淡季", "detail": "两个片区的货装进同一台车"},
+      "start_ms": 400,
+      "end_ms": 7800,
+      "subject_box": [0.3, 0.44, 0.68, 0.71]
+    },
+    {
+      "source": "D:/show/tags.mp4",
+      "origin": "provided",
+      "rights": "unknown",
+      "anchors": ["分区配色"],
+      "adds": "分区配色在同一页上并排列出三种实物标签",
+      "explains": {"kind": "palette", "anchor": "分区配色", "detail": "并排列出三种实物标签"},
+      "subject_box": [0.35, 0.35, 0.65, 0.65],
+      "start_ms": 1000,
+      "end_ms": 4000,
+      "swatch_at_ms": 1500,
+      "swatches": [[0.42, 0.5], [0.5, 0.5], [0.58, 0.5]]
+    }
+  ],
+  "action_sounds": {
+    "choice": {"source": "D:/show/stock_web/downloads/choice.wav", "resource_key": "7385614319382612022", "rights": "unknown"},
+    "paper": {"source": "D:/show/stock_web/downloads/paper.wav", "resource_key": "7385620690349967401", "rights": "unknown"},
+    "fold": {"source": "D:/show/stock_web/downloads/fold.wav", "resource_key": "7385620667780515852", "rights": "unknown"},
+    "slide": {"source": "D:/show/stock_web/downloads/paper.wav", "resource_key": "7385620690349967401", "rights": "unknown"},
+    "stamp": {"source": "D:/show/stock_web/downloads/tap.wav", "resource_key": "7385615397570185252", "rights": "unknown"},
+    "shutter": {"source": "D:/show/stock_web/downloads/shutter.wav", "resource_key": "7385629873921280019", "rights": "unknown"},
+    "pour": {"source": "D:/show/stock_web/downloads/pour.wav", "resource_key": "7385616836154132499", "rights": "unknown"},
+    "sample": {"source": "D:/show/stock_web/downloads/tap.wav", "resource_key": "7385615397570185252", "rights": "unknown"}
+  }
+}

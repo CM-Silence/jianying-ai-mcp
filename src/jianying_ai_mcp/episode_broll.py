@@ -208,14 +208,12 @@ def speaker_panel_windows(rows: list[dict] | None, *, fps: int, width: int, heig
 
 def broll_tracks(
     settings: Settings, folder: Path, rows: list[dict], primary: list[tuple[dict, bool]], *,
-    fps: int, width: int, height: int, portrait_shots=(),
+    fps: int, width: int, height: int, portrait_shots=(), people=(),
 ) -> list[dict]:
     """Add only silent picture layers. The primary camera's source audio remains continuous."""
     mattes, speakers, footage, accents, cutouts = [], [], [], [], []
-    people = []
-    if any((r.get("speaker_scene") or {}).get("style") == "workroom" for r in rows):
-        from .scene_presenter import foregrounds
-        rows, people = foregrounds(settings, primary, rows)
+    if sum((r.get("speaker_scene") or {}).get("style") == "workroom" for r in rows) != len(people):
+        raise ProductionError("背景切换须有对应的完整人物前景")
     media = {}
     for index, row in enumerate(rows):
         scene = row.get("speaker_scene")

@@ -30,6 +30,7 @@ class Moment:
     cue: int
     first: int
     last: int
+    has_next_cue: bool = False
 
 
 def _match(action: Illustration, timeline, cues, directions, *, legacy: bool) -> Moment | None:
@@ -78,7 +79,7 @@ def _match(action: Illustration, timeline, cues, directions, *, legacy: bool) ->
                         or (i+1 < len(timeline) and timeline[i+1]["join"] == "continue" and stop-last < FPS//2)
                         or any(t["at"] < last and first < t["end"] for t in directions[i]["tags"])):
                     continue
-                found.append(Moment(topic, i, j, first, last))
+                found.append(Moment(topic, i, j, first, last, j+1 < limit))
     return found[0] if len(found) == 1 else None
 
 
@@ -663,7 +664,9 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                 continue
             plan = spec["speaker_edit"][m.take]
             if not legacy and action.explains.kind in ("detail", "change"):
-                complete = _complete_span(span, pages[m.take], boundary, min(length, remaining), 158, plan)
+                # Pagination may have split one spoken line into several short subtitle pages.
+                complete = m.has_next_cue and _complete_span(span, pages[m.take], boundary,
+                                                              min(length, remaining), 158, plan)
                 if complete:
                     span = complete
                 else:

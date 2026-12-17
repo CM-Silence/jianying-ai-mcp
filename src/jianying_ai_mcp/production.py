@@ -828,9 +828,17 @@ def compile_video_timeline(
                 warnings.append(f"镜头 {index + 1} 的副画面会被裁掉约 {crop:.0%}。请预览主体与裁切重心，或改用更合适的素材。")
     placements = plan_broll(settings, broll, fps=fps, total_frames=current, width=width, height=height,
                             seen_stock_scenes=seen_stock_scenes)
+    scenes, presenters = [], []
     if speaker_edit:
         from .speaker_scenes import bind_scenes
         bind_scenes(speaker_edit, placements)
+        # Hold on to rejected decisions for sound withdrawal and the editor's report.
+        # Layout, pacing, serialization and native readback all need the same surviving list.
+        scenes = [row["speaker_scene"] for row in placements if "speaker_scene" in row]
+        if any(s["style"] == "workroom" for s in scenes):
+            from .scene_presenter import foregrounds
+            placements, presenters = foregrounds(settings, [(clip, mat.is_photo) for clip, mat in visual_data],
+                                                 placements)
     if callable(caption_items):
         windows = speaker_panel_windows(placements, fps=fps, width=width, height=height)
         windows.extend((shot_ranges[i]["start_frame"], shot_ranges[i]["end_frame"], panel.main_rect)
@@ -899,8 +907,7 @@ def compile_video_timeline(
         if bgm is not None:
             music, music_info = _background_music(settings, folder, bgm, duration, speech, materials)
         inserts = broll_tracks(settings, folder, placements, [(clip, mat.is_photo) for clip, mat in visual_data],
-                               width=width, height=height, fps=fps, portrait_shots=portraits.keys())
-        scenes = [row["speaker_scene"] for row in placements if "speaker_scene" in row]
+                               width=width, height=height, fps=fps, portrait_shots=portraits.keys(), people=presenters)
         if any(s.get("sound_marks") for s in scenes):
             from .series_foley import resolve_actions
             resolve_actions(scenes, sounds, fps)

@@ -3,22 +3,28 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 from pydantic import ValidationError
 
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.picture_pacing import check_layout_spacing
+from jianying_ai_mcp.production import compile_video_timeline
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.scene_continuity import identify_inserts, sample_fits
 from jianying_ai_mcp.scene_swatches import sample_origins
 from jianying_ai_mcp.series import _caption_issues
+from jianying_ai_mcp.series_finish import _paired_claim, _parallel_conditions
+from jianying_ai_mcp.series_foley import SAMPLES
 from jianying_ai_mcp.series_illustrations import illustrate
-from jianying_ai_mcp.series_recipes import Illustration, Intake
+from jianying_ai_mcp.series_recipes import Illustration, IllustrationCatalog, Intake
 from jianying_ai_mcp.series_scene_review import report_scenes
 from jianying_ai_mcp.speaker_edit import _choice_headers, _division_headers, readback
 from jianying_ai_mcp.speaker_scenes import bind_scenes
@@ -97,6 +103,20 @@ class StoryTests(TestCase):
         self.items[0]["subject_box"] = [.14, .3, .81, .7]
         self.assertNotIn("opening_focus", self.select()[0])
 
+    def test_documented_example_requires_permissions_and_matches_real_spoken_patterns(self):
+        path = Path(__file__).resolve().parents[1]/"examples/series/continuity.json"
+        catalog = IllustrationCatalog.model_validate_json(path.read_bytes())
+        self.assertTrue(all(item.rights == "unknown" for item in catalog.illustrations))
+        self.assertEqual({k: v.resource_key for k, v in catalog.action_sounds.items()},
+                         {k: v[0] for k, v in SAMPLES.items()})
+        self.assertTrue(all(sound.rights == "unknown" for sound in catalog.action_sounds.values()))
+        terms = [s.explains.anchor for s in catalog.illustrations]
+        result = _paired_claim([*terms[:2], "两边各有分工"], terms[:2], [0, 75, 119], 171)
+        self.assertEqual([result["text"], result["second"]], terms[:2])
+        self.fixture("setting")
+        self.assertEqual(_parallel_conditions(self.row, self.cues["a"]), terms[2:4])
+        self.assertEqual(catalog.illustrations[-1].explains.kind, "palette")
+
     def test_a_pair_is_indivisible_even_with_a_missing_file_or_wrong_order(self):
         for variant in ("short", "same", "denied", "missing", "negated", "duplicate", "late", "open", "wrong"):
             with self.subTest(variant=variant):
@@ -158,6 +178,24 @@ class StoryTests(TestCase):
         self.cues["a"][2]["text"] = "淡季的时候不需要"
         self.assertFalse(self.select())
 
+    def test_unavailable_foreground_removes_both_placements_from_native_readback_plan(self):
+        self.fixture("setting")
+        self.assertEqual(len(self.select()), 2)
+        rows = self.rows()
+        camera = self.home/"empty.png"
+        Image.new("RGB", (90, 160), "#434142").save(camera)
+        settings = replace(Settings.from_env(), draft_root=self.home/"drafts", work_root=self.home/"work")
+        # A photo cannot supply a moving foreground. Keep the rejected decisions for the
+        # report, but never send their intervals to the native B-roll readback verifier.
+        with patch("jianying_ai_mcp.production.plan_broll", return_value=rows):
+            result = compile_video_timeline(settings, "主讲不可分离",
+                                            [dict(source=str(camera), frames=900)],
+                                            speaker_edit=self.spec["speaker_edit"], include_manifest=True)
+        self.assertTrue(all(row["speaker_scene"]["omitted"] for row in rows))
+        self.assertFalse(result.get("broll"))
+        self.assertFalse(json.loads(Path(result["timeline_path"]).read_text("utf-8")).get("broll"))
+        self.assertEqual([tr["name"] for tr in result["manifest"]["tracks"]], ["主画面"])
+
     def test_no_implicit_same_topic_takeover_for_a_lone_detail(self):
         self.fixture("setting")
         self.items = [self.items[0]]
@@ -188,6 +226,19 @@ class StoryTests(TestCase):
             Illustration(**dict(item, swatch_at_ms=7000))
         with self.assertRaises(ValidationError):
             Illustration(**dict(item, swatches=[]))
+
+    def test_pagination_alone_cannot_turn_one_line_into_a_fullscreen_detail(self):
+        self.fixture("setting")
+        self.items = [self.items[0]]
+        self.items[0]["explains"]["kind"] = "detail"
+        self.cues["a"][0].update(text="旺季的时候可以增加车次", end_ms=5133)
+        self.cues["a"].pop(1)
+        self.row["last"] -= 1
+        for section in self.row["subtopics"]:
+            section["first_cue"] -= 1
+        insert, = self.select()
+        self.assertEqual(insert["style"], "detail_window")
+        self.assertEqual(insert["frames"], [0, 64])
 
     def test_omitted_layers_make_no_false_claim_in_the_viewing_report(self):
         report = report_scenes({"illustrations": [
