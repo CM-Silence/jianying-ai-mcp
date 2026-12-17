@@ -116,7 +116,7 @@ def _render(settings, folder, actor):
 
 def _foreground(settings, actor):
     # These paths can change between equivalent proxy builds. Key by the source's content.
-    key = ["whole-v1", MODEL_HASH, _digest(Path(actor["source"])), actor["source_start"], actor["source_duration"]]
+    key = ["whole-v2", MODEL_HASH, _digest(Path(actor["source"])), actor["source_start"], actor["source_duration"]]
     cache = settings.work_root / "speaker_matte"
     cache.mkdir(parents=True, exist_ok=True)
     dest = cache/hashlib.sha256(json.dumps(key).encode()).hexdigest()

@@ -90,6 +90,23 @@ class WholePresenterTests(TestCase):
         stable = matte._temporal(current, left, right)
         self.assertEqual((stable >= 128).tolist(), [[True, True, False, True, False]])
 
+    def test_temporal_fill_cannot_paint_an_isolated_speck_over_empty_background(self):
+        current = np.zeros((960, 540), np.uint8)
+        current[380:, 120:400] = 255
+        current[500:510, 190:197] = 0  # real one-frame hole inside the body
+        current[400:410, 420:427] = 235  # a detached fingertip in the current frame
+        prior = current.copy()
+        prior[500:510, 190:197] = 255
+        prior[400:410, 420:429] = 255  # connected soft edge
+        prior[398:409, 445:452] = 255  # both neighbours project onto bare background
+        prior[600:630, 425:455] = 255  # larger ambiguous regions keep temporal support
+        prior[374:380, 150:165] = 255  # connected to the shoulder
+        after = matte._temporal(current, prior, prior)
+        self.assertFalse(after[398:409, 445:452].any())
+        for region in (after[500:510, 190:197], after[400:410, 420:429],
+                       after[600:630, 425:455], after[374:380, 150:165]):
+            self.assertTrue((region >= 128).all())
+
     def test_edge_work_is_bounded_ordered_and_preserves_the_serial_result(self):
         frames = []
         for i in range(17):

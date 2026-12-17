@@ -22,6 +22,7 @@ MODEL = "rvm_mobilenetv3_fp32.onnx"
 URL = f"https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/{MODEL}"
 MODEL_HASH = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 MODEL_SIZE = 14_975_696
+EDGE_FLOOR = 14
 
 
 def model_path() -> Path:
@@ -104,7 +105,22 @@ def _temporal(current, left, right):
     filtered = np.clip(current, np.minimum(left, right), np.maximum(left, right))
     shrink = cv2.addWeighted(current, .62, filtered, .38, 0)
     fill = cv2.addWeighted(current, .24, filtered, .76, 0)
-    return np.maximum(shrink, fill)
+    stable = np.maximum(shrink, fill)
+    # At an occlusion both flow estimates can project the same fingertip
+    # onto empty background. Only undo a small, disconnected component
+    # created entirely by interpolation, never a hand in the current mask.
+    limit = current.size // 4000
+    if limit and np.any((current < EDGE_FLOOR) & (stable >= EDGE_FLOOR)):
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(
+            (stable >= EDGE_FLOOR).astype(np.uint8), connectivity=8)
+        if count > 2:
+            spurious = stats[:, cv2.CC_STAT_AREA] <= limit
+            spurious[0] = False
+            if spurious.any():
+                spurious[labels[current >= EDGE_FLOOR]] = False
+                if spurious.any():
+                    np.copyto(stable, current, where=spurious[labels])
+    return stable
 
 
 def _refine(frame, gray, alpha):
@@ -123,7 +139,7 @@ def _refine(frame, gray, alpha):
     matte = raw + np.clip(fine-raw, -32, 56)*.46
     # Bias the soft edge by less than one native pixel, without expanding into
     # confident background or adding a white rim.
-    matte = np.uint8(np.clip((matte-14.)*(255./175.), 0., 255.)+.5)
+    matte = np.uint8(np.clip((matte-EDGE_FLOOR)*(255./175.), 0., 255.)+.5)
     outer = cv2.dilate(matte, cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
     return cv2.addWeighted(matte, .58, outer, .42, 0)
 
