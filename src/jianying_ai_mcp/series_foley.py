@@ -63,6 +63,18 @@ def _sample(action, asset):
     return sample
 
 
+def _shape_contact(action, data, rate, gain):
+    """Lift the two chime attacks or the first splash without making the later ring or stream louder."""
+    # Only the pinned recordings have known quiet attacks, measured from the approved in point.
+    # Reduce the tail in the PCM and compensate on the editable track to avoid clipping the file.
+    start, stop, lift = {"choice": (.132, .2, 1.64), "pour": (.225, .425, 1.84)}[action]
+    t = np.clip((np.arange(len(data))/rate - start)/(stop-start), 0., 1.)
+    multiplier = min(.64/gain, lift)
+    envelope = 1.-t*t*(3.-2.*t)*(1.-1./multiplier)
+    data *= envelope[:, None]
+    return min(gain*multiplier, .18/float(np.abs(data).max()))
+
+
 def _trim(action, asset, folder):
     if asset.rights != "cleared":
         raise ValueError("未确认使用权限")
@@ -95,6 +107,8 @@ def _trim(action, asset, folder):
     # A pitched chime in the speech band needs less energy than cloth or paper.
     level = {"choice": .019, "stamp": .027, "sample": .031}.get(action, .038)
     gain = round(min(.64, .18/peak, level/loud), 5)
+    if asset.sample is None and action in ("choice", "pour"):
+        gain = round(_shape_contact(action, data, rate, gain), 5)
     target = folder / f"action-{action}.wav"
     with wave.open(str(target), "wb") as out:
         out.setparams((channels, 2, rate, 0, "NONE", "NONE"))

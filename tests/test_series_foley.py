@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.series import _catalog, _sources
-from jianying_ai_mcp.series_foley import events, resolve_actions, resolve_labels, set_actions
+from jianying_ai_mcp.series_foley import _shape_contact, events, resolve_actions, resolve_labels, set_actions
 from jianying_ai_mcp.series_recipes import Intake, SeriesFacts, SoundSample
 from jianying_ai_mcp.series_scene_review import report_scenes, scene_state
 from jianying_ai_mcp.speaker_edit import readback
@@ -187,3 +187,16 @@ class SoundTests(TestCase):
         segment["volume"] = 0.
         with self.assertRaisesRegex(ValueError, "音量"):
             readback(content, manifest)
+
+    def test_known_contacts_lift_only_the_attack_and_keep_the_late_peak_safe(self):
+        for action, lift in (("choice", 1.64), ("pour", 1.84)):
+            signal = np.full((24000, 2), .125, np.float32)
+            signal[18000] = [.9, -.9]
+            before = signal.copy()
+            gain = _shape_contact(action, signal, 24000, .18)
+            self.assertAlmostEqual(gain, .18*lift)
+            np.testing.assert_allclose(signal[:2400], before[:2400])
+            np.testing.assert_allclose(signal[12000:]*gain, before[12000:]*.18, atol=1e-7)
+            self.assertLessEqual(np.abs(signal).max()*gain, .18)
+            signal[1, 1] = -1.
+            self.assertLessEqual(_shape_contact(action, signal, 24000, .4), .18)
