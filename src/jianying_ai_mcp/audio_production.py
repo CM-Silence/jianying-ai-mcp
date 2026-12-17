@@ -316,6 +316,30 @@ def _compare_cue(cues: list[dict[str, Any]], target: str, start_ms: int, end_ms:
     normalized = [(cue, value) for cue, value in normalized if value]
     best_key = 0, 0.0, False, False
     best = None
+    # A single checked statement may be broken into many short ASR
+    # segments. Search for a verbatim reading across such a run before
+    # limiting the much more expensive approximate search to three cues.
+    first = 0
+    for stop in range(1, len(normalized) + 1):
+        if (stop < len(normalized)
+                and normalized[stop][0]["start_ms"] - normalized[stop-1][0]["end_ms"] <= 2000):
+            continue
+        run = normalized[first:stop]
+        first = stop
+        actual = "".join(value for _, value in run)
+        start = actual.find(target)
+        while start >= 0 and target:
+            evidence = _cue_evidence(run, actual, start, start + len(target), "exact_text")
+            in_window = not _word_outside_window(evidence, start_ms, end_ms)
+            confident = evidence.get("quality") != "review"
+            if in_window and confident:
+                return 1.0, evidence
+            key = 3, 1.0, in_window, confident
+            if key > best_key:
+                best_key, best = key, evidence
+            start = actual.find(target, start + 1)
+    if best is not None:
+        return 1.0, best
     for index in range(len(normalized)):
         joined = []
         actual = ""
@@ -324,19 +348,7 @@ def _compare_cue(cues: list[dict[str, Any]], target: str, start_ms: int, end_ms:
                 break
             joined.append((cue, value))
             actual += value
-            start = actual.find(target)
-            if start >= 0:
-                for match in re.finditer(re.escape(target), actual):
-                    evidence = _cue_evidence(joined, actual, match.start(), match.end(), "exact_text")
-                    in_window = not _word_outside_window(evidence, start_ms, end_ms)
-                    confident = evidence.get("quality") != "review"
-                    if in_window and confident:
-                        return 1.0, evidence
-                    key = 3, 1.0, in_window, confident
-                    if key > best_key:
-                        best_key, best = key, evidence
-                continue
-            elif phonetic := _homophone_span(target, actual):
+            if phonetic := _homophone_span(target, actual):
                 score, start, end = phonetic
                 method, priority = "homophone", 2
             else:
@@ -402,9 +414,15 @@ def verify_audio_dialogue(
             result, reason = "not_matched", "dialogue_not_found"
         results.append({
             "index": index, "status": result, "similarity": round(score, 3), "evidence": evidence,
+            **({"expected": {key: row[key] for key in ("text", "start_ms", "end_ms") if key in row}}
+               if result != "matched" else {}),
             "match_method": method, "review_reason": reason, "needs_manual_review": result != "matched",
         })
+    review = [c["index"] for c in results if c["needs_manual_review"]]
     return {
+        "review_indices": review,
+        **({"next_action": "逐条对照 expected 与 evidence 复听。转写可能把前面的气口算进首字。"
+                           "同音、近音和时码差异只提示复核，不据此自动改字、移字幕或删段。"} if review else {}),
         "transcript_status": status, "transcript_warning": analysis.get("transcript_warning"),
         "transcript_srt_path": analysis.get("transcript_srt_path"), "analysis_id": analysis["analysis_id"],
         "checks": results,

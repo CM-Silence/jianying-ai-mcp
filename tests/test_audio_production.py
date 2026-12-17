@@ -87,6 +87,33 @@ class AudioProductionTests(unittest.TestCase):
         self.assertEqual(checked[3]["review_reason"], "asr_low_confidence")
         self.assertTrue(all(item["needs_manual_review"] for item in checked[1:]))
 
+    def test_long_answer_split_by_asr_keeps_confidence_and_gap_checks(self) -> None:
+        source = self.root / "local.wav"
+        source.touch()
+        report = self.root / "analysis.json"
+        words = ["先量尺寸", "再查型号", "核对重量", "确认容量", "检查外壳", "最后通电", "再试一次"]
+        cues = [{"start_ms": i * 600, "end_ms": i * 600 + 560, "text": w} for i,w in enumerate(words)]
+        expected = [{"text": "".join(words), "start_ms": 0, "end_ms": 7000}]
+
+        def verify():
+            report.write_text(json.dumps({"transcript": cues}), encoding="utf-8")
+            return verify_audio_dialogue(self.settings, str(source), expected)
+
+        with patch("jianying_ai_mcp.audio_production.analyze_video", return_value={
+            "analysis_id": "fixture", "report_path": str(report), "transcript_status": "available",
+        }):
+            self.assertEqual(verify()["checks"][0]["status"], "matched")
+            cues[4]["quality"] = "review"
+            flagged = verify()
+            self.assertEqual(flagged["review_indices"], [0])
+            self.assertEqual(flagged["checks"][0]["review_reason"], "asr_low_confidence")
+            self.assertEqual(flagged["checks"][0]["expected"], expected[0])
+            del cues[4]["quality"]
+            for c in cues[3:]:
+                c["start_ms"] += 2500
+                c["end_ms"] += 2500
+            self.assertNotEqual(verify()["checks"][0]["match_method"], "exact_text")
+
     def test_exact_dialogue_phrase_must_fall_in_the_caption_time_window(self) -> None:
         source = self.root / "mixed.wav"
         source.touch()
