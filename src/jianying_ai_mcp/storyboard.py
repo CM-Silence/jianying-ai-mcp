@@ -2016,6 +2016,7 @@ def compile_episode(
     events: list[dict[str, Any]] = []
     item_accents: list[dict[str, Any]] = []
     scripted_audio: list[dict[str, Any]] = []
+    action_warnings: list[str] = []
     captions: list[dict[str, Any]] = []
     groups: list[dict[str, Any]] = []
     narration: list[dict[str, Any]] = []
@@ -2071,8 +2072,11 @@ def compile_episode(
         if isinstance(raw.get("transition"), dict):
             beat.shot["transition"] = raw["transition"]
         beats.append(beat)
-        scripted_audio.extend(scripted_sound_tracks(settings, read_sound_cues(raw.get("sound_cues", []), beat.frames, fps),
-                                                    total_frames - beat.frames, beat.frames, fps))
+        cues = read_sound_cues(raw.get("sound_cues", []), beat.frames, fps)
+        if cues:
+            from .series_foley import attached_cues
+            cues = attached_cues(cues, spec.get("speaker_edit"), index, action_warnings)
+            scripted_audio.extend(scripted_sound_tracks(settings, cues, total_frames - beat.frames, beat.frames, fps))
         if raw.get("sfx") is not False:
             events.append({
                 "kind": beat.recipe or kind, "at": beat.at,
@@ -2340,6 +2344,7 @@ def compile_episode(
     }
     advice: list[str] = [f"第 {row['beat']} 镜字幕（{row['at']:g} 秒）{CAPTION_SYNC_ISSUES[issue]}"
                          for row in caption_sync for issue in row["issues"]]
+    advice.extend(action_warnings)
     if small_captions:
         sizes = "、".join(f"{size:g}" for size in sorted(small_captions))
         advice.append(

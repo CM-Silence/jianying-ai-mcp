@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.series import _catalog, _sources
-from jianying_ai_mcp.series_foley import _shape_contact, events, resolve_actions, resolve_labels, set_actions
+from jianying_ai_mcp.series_foley import _shape_contact, attached_cues, events, resolve_actions, resolve_labels, set_actions
 from jianying_ai_mcp.series_recipes import Intake, SeriesFacts, SoundSample
 from jianying_ai_mcp.series_scene_review import report_scenes, scene_state
 from jianying_ai_mcp.speaker_edit import readback
@@ -85,6 +85,25 @@ class SoundTests(TestCase):
         audit = report_scenes({"illustrations": [self.scene]}, 300)
         self.assertEqual(audit["watch"][0]["sounds"][-1], dict(action="pour", at_s=4.867))
         self.assertNotIn(str(self.source), str(scene_state({"illustrations": [self.scene]})))
+
+    def test_losing_the_picture_in_an_edit_only_withdraws_its_generated_hit(self):
+        def cue(action):
+            source = self.home / "production" / "series" / "job-fresh" / f"action-{action}.wav"
+            return dict(source=str(source), purpose=f"动作声 {action}", at=1., duration=.3)
+
+        sample, label, paper = (cue(name) for name in ("sample", "choice", "paper"))
+        user = [dict(sample, purpose="人工提示"), dict(sample, source=str(self.home/"action-sample.wav")),
+                dict(name="tick", at=.1)]
+        cues = [sample, label, paper, *user]
+        plans = [dict(tags=[dict(sound_marks=[dict(action="choice")])],
+                      illustrations=[dict(sound_marks=[dict(action="paper")])])]
+        warnings = []
+        self.assertEqual(attached_cues(cues, plans, 0, warnings), [label, paper, *user])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("sample", warnings[0])
+        self.assertEqual(attached_cues(cues, None, 0, []), user)
+        self.assertEqual(attached_cues(cues, plans, 1, []), user)
+        self.assertEqual(len(cues), 6)
 
     def test_denied_changed_unknown_unregistered_silent_and_bad_receipt_do_not_sound(self):
         for change in [dict(rights="denied"), dict(rights="unknown"), dict(sample=None),

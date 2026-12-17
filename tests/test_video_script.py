@@ -345,6 +345,17 @@ class ScriptWorkflowTests(unittest.TestCase):
         self.assertEqual(suggestion["web_stock"]["candidates"][0]["candidate_id"], "exclamation")
         self.assertEqual(suggestion["offset"], 0)
 
+    def test_copied_script_omits_detached_series_audio_before_resolving_its_source(self):
+        missing = self.settings.work_root / "production" / "series" / "job-copied" / "action-sample.wav"
+        beat = {**self.beat, "text": "选择适合的颜色", "sound_cues": [
+            {"at": 1., "source": str(missing), "purpose": "动作声 sample", "duration": .3}]}
+        spec = {"name": "撤下色板", "width": 360, "height": 640, "beats": [beat], "auxiliary_sources": "provided_only"}
+        plan = plan_script(self.settings, "只保留口播", spec)
+        result = execute_script(self.settings, plan["script_path"], {}, None, True)
+        self.assertTrue(result["success"], result.get("status"))
+        self.assertTrue(any("撤下自动配套的动作声 sample" in w for w in result["warnings"]))
+        self.assertNotIn(missing.name, Path(result["timeline_path"]).read_text(encoding="utf8"))
+
     def test_short_motion_layers_with_position_and_does_not_split_the_camera(self):
         source = self.settings.jianying_stock_root / "marker.mov"
         icon = Image.new("RGBA", (96, 96))

@@ -196,6 +196,25 @@ def set_actions(job, spec, audit, folder, inputs):
             audit["modules"].pop("accent", None)
 
 
+def attached_cues(cues, plans, index, warnings):
+    """A copied beat can outlive its illustration. Leave manually authored sounds alone."""
+    plan = plans[index] if isinstance(plans, list) and index < len(plans) else {}
+    marked = {mark["action"] for key in ("illustrations", "tags") for scene in plan.get(key, [])
+              for mark in scene.get("sound_marks", [])}
+    retained = []
+    for cue in cues:
+        path = Path(cue.get("source", ""))
+        action = path.stem.removeprefix("action-")
+        if (action in SAMPLES and path.name == f"action-{action}.wav"
+                and cue.get("purpose") == "动作声 " + action
+                and path.parent.name.startswith("job-") and path.parent.parent.name == "series"
+                and path.parent.parent.parent.name == "production" and action not in marked):
+            warnings.append(f"第 {index+1} 镜没有对应的画面动作，已撤下自动配套的动作声 {action}")
+        else:
+            retained.append(cue)
+    return retained
+
+
 def resolve_labels(plans, report, sounds, fps):
     """A planned title may be dropped for missing type or face clearance."""
     labels = {(s["kind"], *s["frames"]): s for s in (report or {}).get("marks", [])}
