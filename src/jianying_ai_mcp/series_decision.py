@@ -48,6 +48,19 @@ def _runs(rows):
     return runs
 
 
+def _protected_edges(runs):
+    """Keep a premise and its conclusion together, even across a long pause in one take."""
+    edges = set()
+    for group in runs:
+        for sid, n, cue in group:
+            line = cue["text"].strip()
+            if re.match(r"(?:(?:但是?|不过|注意)[，,]?)?(?:如果|假如|只有|只要|一旦|除非|前提是|仅当)", line):
+                edges.add((sid, n))
+            if re.match(r"但|不过|前提|除非|否则|然而|仅限|只限|例外|条件是|只有", line):
+                edges.add((sid, n-1))
+    return edges
+
+
 def _make(role, group, *breaks):
     return Fact(role=role, source_id=group[0][0], first=group[0][1], last=group[-1][1],
                 topic=("question", "claim", "evidence", "condition").index(role)+1,
@@ -58,6 +71,12 @@ def _word(option):
     if len(option) >= 3:
         return re.sub("^(?:自己|自行|找|请|用|选|做)", "", option)
     return option
+
+
+def _has_consequence(lines, setting):
+    result = "".join(lines).split(setting+"的时候")[-1].strip("，,。！!. ")
+    return len(result) >= 3 and not re.search(
+        r"(?:需要|只用|可以|就能|才能|必须|应该|要把|因为|或者|而且)$", result)
 
 
 def _proof(lines, start, option):
@@ -75,7 +94,8 @@ def _proof(lines, start, option):
         if b+1 == len(lines):
             return
         last += 1
-    if (len("".join(lines[a:b]).split(left+"的时候")[-1].strip("，,。")) < 3
+    if (not _has_consequence(lines[a:b], left) or not _has_consequence(lines[b:last+1], right)
+            or lines[last].endswith(("，", ",", "、", "：", ":"))
             or any(re.search(r"^(?:但|不过|除非|前提|第[一二三])|[?？]", s) for s in lines[start:last+1])):
         return
     yield a, b, last, left, right
@@ -112,16 +132,21 @@ def _limit(lines, i, option):
                 end += 1
             if not _complete_result(lines[end]):
                 return
-            if end+1 < len(lines) and re.match(r"但|除非|不过|前提|否则", lines[end+1]):
-                return
             yield j, end
             return
 
 
 def decision_candidate(rows, subject: str):
     """High-precision aid, never an edit instruction. Ambiguity leaves the normal form blank."""
+    runs = _runs(rows)
+    protected = _protected_edges(runs)
+
+    def in_scope(group, start, end):
+        sid = group[0][0]
+        return (sid, group[start][1]-1) not in protected and (sid, group[end][1]) not in protected
+
     pools, questions = [], {}
-    for group in _runs(rows):
+    for group in runs:
         lines = [cue["text"].strip() for _, _, cue in group]
         pools.append((group, lines))
         for i, line in enumerate(lines):
@@ -130,7 +155,8 @@ def decision_candidate(rows, subject: str):
                     break
                 sample = lines[i:i+length]
                 terms = cue_terms("question", sample)
-                if terms and subject in "".join(sample) and len("".join(terms)) <= 10:
+                if (terms and subject in "".join(sample) and len("".join(terms)) <= 10
+                        and in_scope(group, i, i+length-1)):
                     questions.setdefault(tuple(terms), _make("question", group[i:i+length]))
     if len(questions) != 1:
         return
@@ -153,7 +179,7 @@ def decision_candidate(rows, subject: str):
                 if (pair and focus in "".join(pair) and re.match("这样|这么|因此|所以", tail)
                         and not re.search(r"不|没|未|但|除非|否则|如果|[?？]", tail)
                         and _complete_result(tail.rstrip("，,"))
-                        and (i+3 == len(lines) or not re.match("但|除非|不过|前提|否则", lines[i+3]))):
+                        and in_scope(group, i, i+2)):
                     # A comma-ended repetition supports matching words in
                     # another take but cannot close the cut itself.
                     witnesses[tuple(pair)].add(sid)
@@ -167,11 +193,13 @@ def decision_candidate(rows, subject: str):
                     rank = min(lead, room, 300), min(summary, 2000)
                     claims[tuple(pair)].setdefault(sid, (rank, _make("claim", group[i:i+3])))
             for a, b, end, left, right in _proof(lines, i, focus):
-                examples.append((left, right, lines[end], _make("evidence", group[i:end+1], a-i, b-i)))
+                if in_scope(group, i, end):
+                    examples.append((left, right, lines[end], _make("evidence", group[i:end+1], a-i, b-i)))
             if i+1 < len(lines):
                 for action, end in _limit(lines, i, other):
-                    limits.append((end > action, _make("condition", group[i:end+1], 1, action-i)
-                                   if action > i+1 else _make("condition", group[i:end+1], 1)))
+                    if in_scope(group, i, end):
+                        limits.append((end > action, _make("condition", group[i:end+1], 1, action-i)
+                                       if action > i+1 else _make("condition", group[i:end+1], 1)))
     repeated = [group for pair, group in claims.items() if len(witnesses[pair]) >= 2]
     if len(repeated) != 1 or not examples or not limits:
         return

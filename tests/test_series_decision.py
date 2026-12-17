@@ -93,6 +93,43 @@ class DecisionTest(TestCase):
         self.proof[2][2]["start_ms"] += 1300
         self.assertIsNone(decision_candidate(self.rows, "印刷"))
 
+    def test_keep_qualifications_on_both_sides_of_a_suggested_cut(self):
+        proof = [cue["text"] for _, _, cue in self.proof]
+        for lines in (["只有提前签了协议，", *proof], [*proof, "但只限同款海报。"],
+                      [*proof, "前提是已有底稿。"], [*proof, "仅限本地订单。"]):
+            with self.subTest(lines=lines):
+                case = recording("s4", *lines)
+                rows = self.ask + self.clips + case + self.other
+                self.assertIsNone(decision_candidate(rows, "印刷"))
+                # A pause prevents a cut across utterances. It does not cancel the caveat.
+                for _, _, cue in case[1 if lines[0].startswith("只有") else -1:]:
+                    cue["start_ms"] += 1100
+                    cue["end_ms"] += 1100
+                self.assertIsNone(decision_candidate(rows, "印刷"))
+                backup = recording("s6", *proof)
+                result = decision_candidate(rows + backup, "印刷")
+                self.assertEqual(result["facts"][2]["source_id"], "s6")
+
+    def test_do_not_promote_a_qualified_phrase_to_an_independent_rule(self):
+        ask = recording("s1", "如果只能做一份，", "海报是要印刷还是自制？")
+        self.assertIsNone(decision_candidate(ask + self.clips + self.proof + self.other, "印刷"))
+        claim = recording("s2", "只有赶工时，", *(c["text"] for _, _, c in self.clips[:3]))
+        self.assertIsNone(decision_candidate(self.ask + claim + self.clips[3:] + self.proof + self.other, "印刷"))
+
+    def test_unfinished_examples_fall_back_instead_of_cutting_mid_sentence(self):
+        def suggest(*lines):
+            case = recording("s4", "印刷的好处是快，", "旺季的时候几个人一起赶工，", *lines)
+            return decision_candidate(self.ask + self.clips + case + self.other, "印刷")
+
+        for lines in (("淡季的时候只需要，", "请一个人帮忙。"), ("淡季的时候只需要",),
+                      ("淡季的时候，", "嗯。"), ("淡季的时候，", "一个人就能", "做完全部海报。")):
+            with self.subTest(lines=lines):
+                self.assertIsNone(suggest(*lines))
+        self.assertEqual(suggest("淡季的时候，", "一个人就行。")["facts"][2]["last"], 4)
+        self.assertEqual(suggest("淡季的时候一个人就行")["facts"][2]["last"], 3)
+        self.proof[1][2]["text"] = "旺季的时候只需要，"
+        self.assertIsNone(decision_candidate(self.rows, "印刷"))
+
     def test_condition_starts_at_its_own_page_and_does_not_move_a_source_cut(self):
         self.assertEqual(setting_term("速度还快，旺季的时候可以赶工"), "旺季")
         self.assertEqual(setting_term("并不是旺季的时候"), "")
