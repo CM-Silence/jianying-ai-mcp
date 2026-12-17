@@ -12,6 +12,7 @@ from .scene_continuity import DETAILS, UPPER_BAND
 from .scene_fold import unfolding_layer
 from .scene_frames import encode_layer, proxy_frames
 from .scene_motion import _plate, _pose, _sheet
+from .scene_swatches import sample_origins
 
 
 def _us(frame):
@@ -136,9 +137,19 @@ def _handoff(settings, folder, previous, last, current, base, falloff):
 def _sample_cards(folder, clip, scene, front):
     n = scene["frames"][1]-scene["frames"][0]
     colors = scene["colors"]
+    x, y, w, h = clip["panel_rect"]
+    if scene.get("track_samples"):
+        points = sample_origins(clip, scene)
+        if not points:
+            scene["fallback"] = "小窗色样与取样点未能连续对齐，只保留实物小窗"
+            return
+        scene["chip_origins"] = points
+    else:
+        # The 1.10 lock launched all chips from the original sample frame.
+        points = [(u*w, v*h) for u, v in scene["samples"]]
     width = min(151, round(574/len(colors)))
     starts = []
-    for i, (rgb, origin) in enumerate(zip(colors, scene["samples"], strict=True)):
+    for i, (rgb, (u, v)) in enumerate(zip(colors, points, strict=True)):
         cx = 386 + (i+.5)*574/len(colors)
         cy = 203 + abs(i-(len(colors)-1)/2)*8
         card = _sheet((width, 189), "#FDFAF2", 6)
@@ -147,8 +158,7 @@ def _sample_cards(folder, clip, scene, front):
         pen.ellipse((width/2+39, 210, width/2+49, 220), fill="#615E56")
         chip = _plate(folder, f"shade-{i}", clip, (cx, cy), card)
         # Each card starts at its registered sample, once the live swatch book reaches that frame.
-        u, v = origin
-        dx, dy = (70+250*u-cx)/540, (cy-78-264*v)/960
+        dx, dy = (x+u-cx)/540, (cy-y-v)/960
         at = scene["sample_frame"]+i*2
         angle = (i-(len(colors)-1)/2)*3.1
         _pose(chip, [(0, .2, dx, dy, -7., 0.), (at, .2, dx, dy, -7., 0.),
@@ -162,6 +172,7 @@ def _sample_cards(folder, clip, scene, front):
 
 def layers(settings, folder, rows, clips):
     back, front = defaultdict(list), defaultdict(list)
+    shades = []
     for i, (row, clip) in enumerate(zip(rows, clips, strict=True)):
         scene = row.get("speaker_scene") or {}
         style = scene.get("style")
@@ -179,7 +190,7 @@ def layers(settings, folder, rows, clips):
                     ramp = np.clip((height-np.arange(height))/113, 0., 1.)
                     shade.putalpha(Image.fromarray(np.uint8(156*ramp)[:, None]).resize(shade.size))
                     span = {**clip, "duration": _us(stop)-clip["start"]}
-                    front["字幕衬光"].append(_plate(folder, "shade", span, (540, height/2), shade))
+                    shades.append(_plate(folder, "shade", span, (540, height/2), shade))
             else:
                 prev = rows[i-1]["speaker_scene"]
                 last = prev["frames"][1]-prev["frames"][0]-1
@@ -197,6 +208,6 @@ def layers(settings, folder, rows, clips):
             if style == "palette":
                 _sample_cards(folder, clip, scene, front)
     # The shade spans both backgrounds including their travelling edge.
-    if "字幕衬光" in front:
-        front["字幕衬光"] = front.pop("字幕衬光")
+    if shades:
+        front["字幕衬光"] = shades
     return [[("分镜"+name, segments) for name, segments in group.items()] for group in (back, front)]

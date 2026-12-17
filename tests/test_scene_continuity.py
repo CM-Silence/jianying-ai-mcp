@@ -1,18 +1,21 @@
 """Spoken units, native layers and editorial vetoes. No real recordings or model required."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import numpy as np
 from pydantic import ValidationError
 
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.picture_pacing import check_layout_spacing
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.scene_continuity import identify_inserts, sample_fits
+from jianying_ai_mcp.scene_swatches import sample_origins
 from jianying_ai_mcp.series import _caption_issues
 from jianying_ai_mcp.series_illustrations import illustrate
 from jianying_ai_mcp.series_recipes import Illustration, Intake
@@ -166,6 +169,10 @@ class StoryTests(TestCase):
         item["end_ms"] = 5500
         full, = self.select()
         self.assertEqual((full["style"], full["frames"]), ("push", [0, 154]))
+        self.plan["tags"] = [dict(kind="action", at=78, end=145)]
+        small, = self.select()
+        self.assertEqual((small["style"], small["frames"]), ("detail_window", [0, 64]))
+        self.plan["tags"].clear()
         self.pages[1] = (64, 155, "跨页不能切")
         small, = self.select()
         self.assertEqual(small["style"], "detail_window")
@@ -192,6 +199,29 @@ class StoryTests(TestCase):
 
 
 class NativeSafetyTests(TestCase):
+    def test_swatch_launch_tracks_local_motion_and_rejects_recoloured_or_missing_patches(self):
+        colors = [[230, 95, 51], [18, 165, 233], [76, 46, 189]]
+        pts = [(76, 84), (111, 122), (150, 182)]
+        scene = dict(colors=colors, sample_frame=16, samples=[[x/250, y/264] for x, y in pts])
+        image = np.random.default_rng(0).integers(80, 156, (264, 250, 3), dtype=np.uint8)
+        for (x, y), rgb in zip(pts, colors):
+            image[y-4:y+5, x-4:x+5] = rgb[::-1]
+        frames = [np.roll(image, (t, 2*t), axis=(0, 1)) for t in range(5)]
+
+        def origins():
+            with patch("jianying_ai_mcp.scene_swatches.proxy_frames",
+                       return_value=nullcontext(iter(frames).__next__)):
+                return sample_origins({}, scene)
+
+        self.assertEqual(origins(), [[76, 84], [115, 124], [158, 186]])
+        frames[-1][167:203, 133:167] = 0
+        frames[-1][205:224, 182:203] = colors[2][::-1]  # same colour on a different object
+        self.assertIsNone(origins())
+        frames[:] = [image]*5
+        self.assertEqual(origins(), list(map(list, pts)))
+        scene["samples"][1] = [0, .5]
+        self.assertIsNone(origins())
+
     def test_subtitle_position_is_a_readback_condition_except_after_a_downgrade(self):
         script = {"video_script": {"scenes": [{"at": 0., "caption_cues": [dict(at=1., end=3., text="看这里")]}]}}
         row = dict(text="看这里", sizes=[15.2], target_range_us=dict(start=1_000_000, duration=2_000_000))

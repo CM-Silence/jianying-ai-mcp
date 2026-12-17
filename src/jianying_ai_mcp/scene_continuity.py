@@ -42,6 +42,8 @@ def validate_groups(entries):
             raise ProductionError("分镜的说明用途和构图不匹配")
         if "caption_band" in scene and purpose != "setting":
             raise ProductionError("此构图不能更换主讲字幕位置")
+        if "track_samples" in scene and (style != "palette" or scene["track_samples"] is not True):
+            raise ProductionError("跟踪取样点只适用于实物配色")
         if "opening_focus" in scene and (style != "brief" or type(scene["opening_focus"]) not in (float, int)
                                          or not 0 <= scene["opening_focus"] <= 1):
             raise ProductionError("近景应从首项已核对的画幅内开始")

@@ -201,6 +201,7 @@ def resolve_actions(scenes, sounds, fps):
         if not marks:
             continue
         expected = dict(events(scene))
+        withdrawn = scene.get("omitted") or (scene.get("move") == "sample" and scene.get("fallback"))
         seen = set()
         for mark in marks:
             action = mark["action"]
@@ -214,7 +215,7 @@ def resolve_actions(scenes, sounds, fps):
             if len(matches) != 1 or not mark["start"] <= mark["impact"] < mark["start"]+mark["frames"]:
                 raise ProductionError("动作声的音源、时间或音量与装配计划不符")
             seen.add(action)
-            if scene.get("omitted"):
+            if withdrawn:
                 sounds.remove(matches[0])
-        if scene.get("omitted"):
+        if withdrawn:
             del scene["sound_marks"]

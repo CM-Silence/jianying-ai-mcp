@@ -5,7 +5,58 @@ import cv2
 import numpy as np
 
 from .caption_faces import _detect
+from .production_graphics import ProductionError
 from .scene_frames import proxy_frames
+
+
+def _matches(frame, xy, rgb):
+    """The small book may have only a few pixels per swatch after the native crop."""
+    x, y = xy
+    if not (1 <= x < frame.shape[1]-1 and 1 <= y < frame.shape[0]-1):
+        return False
+    patch = frame[y-1:y+2, x-1:x+2, ::-1]
+    return (patch.shape == (3, 3, 3) and np.std(patch, axis=(0, 1)).max() <= 15
+            and np.max(np.abs(np.median(patch, axis=(0, 1))-rgb)) <= 18)
+
+
+def _follow(book, later, xy, rgb):
+    """Use the same physical patch. Do not search for a similar colour elsewhere on the page."""
+    options = dict(winSize=(17, 17), maxLevel=2)
+    before, after = (cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in (book, later))
+    start = np.float32([xy])
+    point, ok, _ = cv2.calcOpticalFlowPyrLK(before, after, start, None, **options)
+    if not ok.item() or not np.isfinite(point).all() or np.linalg.norm(start-point) > 24:
+        return None
+    back, ok, _ = cv2.calcOpticalFlowPyrLK(after, before, point, None, **options)
+    if not ok.item() or not np.isfinite(back).all() or np.linalg.norm(start-back) > 1.25:
+        return None
+    result = np.rint(point[0]).astype(int).tolist()
+    return result if _matches(later, result, rgb) else None
+
+
+def sample_origins(clip, scene):
+    """Verify the approved frame and each later launch in the cropped 250×264 book."""
+    try:
+        with proxy_frames(clip, scene["sample_frame"]) as read:
+            book = read()
+            h, w = book.shape[:2]
+            points = []
+            for i, ((x, y), rgb) in enumerate(zip(scene["samples"], scene["colors"], strict=True)):
+                source = (x*w, y*h)
+                xy = [round(v) for v in source]
+                if not _matches(book, xy, rgb):
+                    return None
+                if i:
+                    read()
+                    later = read()
+                    # A stationary, flat patch may lack features for flow.
+                    xy = _follow(book, later, source, rgb) or xy
+                    if not _matches(later, xy, rgb):
+                        return None
+                points.append(xy)
+            return points
+    except (ProductionError, OSError, cv2.error):
+        return None
 
 
 def _clearance(frames, x):

@@ -135,6 +135,22 @@ class SoundTests(TestCase):
         self.assertEqual(len(audio), 2)
         self.assertEqual(report_scenes(report, 300)["label_sounds"], [dict(action="stamp", at_s=5.8)])
 
+    def test_moving_book_without_matching_colours_keeps_only_the_inset_and_its_original_audio(self):
+        self.scene.pop("event")
+        self.scene.update(move="sample", style="palette", sample_frame=18, purpose="palette")
+        self.plan(dict(sample=self.asset))
+        self.assertIn("sound_marks", self.scene)
+        self.scene.update(fallback="取样点偏移")
+        audio = self.sounds()
+        resolve_actions([self.scene], audio, 30)
+        self.assertEqual([c["source"] for c in audio], ["snap.wav"])
+        report = report_scenes({"illustrations": [self.scene]}, 300, [dict(self.scene, reason="实物取色")])
+        self.assertEqual(report["illustration_frames"], 129)
+        cue, = report["watch"]
+        self.assertEqual(cue["treatment"], "detail_portrait")
+        for key in ("sounds", "reason", "color_s"):
+            self.assertNotIn(key, cue)
+
     def test_specific_episode_denial_wins_over_shelf_and_no_agent_audio_design(self):
         table = self.home/"shelf.json"
         table.write_text(json.dumps(dict(version=1, illustrations=[], action_sounds=dict(pour=self.asset))))

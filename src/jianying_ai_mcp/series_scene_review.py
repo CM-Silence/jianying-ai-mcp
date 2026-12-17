@@ -66,6 +66,10 @@ def report_scenes(report, total, planned=()):
             cue["review"] = scene["fallback"]
             if scene.get("move") == "board":
                 cue["treatment"] = "folio"
+            elif scene.get("move") == "sample":
+                cue["treatment"] = "detail_portrait"
+                cue["purpose"] = "detail"
+                cue.pop("reason", None)
         elif actual == "expand":
             cue["enter_s"] = _clock(a-scene["lead_frames"])
         elif actual == "ink":
@@ -93,7 +97,7 @@ def scene_state(report):
     """Keep the resolved picture choices, not detector scores or machine-local paths."""
     pictures = [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases", "caption_band",
                               "omitted", "presenter_frames", "event", "opening_focus", "sound_marks",
-                              "chip_side", "chip_starts", "lead_frames", "desk_end", "board_side") if k in s}
+                              "chip_side", "chip_starts", "chip_origins", "lead_frames", "desk_end", "board_side") if k in s}
                 for s in report.get("illustrations", [])]
     return pictures + [{"kind": t["kind"], "frames": t["frames"], "sound_marks": t["sound_marks"]}
                        for t in report.get("marks", []) if t.get("sound_marks")]

@@ -1,4 +1,4 @@
-"""Bind reviewed actions to speech after pacing. No stock searches, copywriting or new audio."""
+"""Bind reviewed actions to speech after pacing. No stock searches or copywriting."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -539,11 +539,12 @@ def _group_assets(settings, cameras, candidates, edges, pages, used, details):
     return group, seen
 
 
-def _complete_span(span, pages, boundary, length, limit):
+def _complete_span(span, pages, boundary, length, limit, plan):
     """Keep a cutaway through the rest of the thought, or keep the live camera visible."""
     first, last = span
     remaining = [(a, b) for a, b, _ in pages if first <= a < boundary]
-    if (not remaining or len(remaining) == 1 or remaining[-1][1] > boundary
+    if (len(remaining) < 2 or remaining[-1][1] > boundary or boundary > plan["frames"][1]
+            or any(t["at"] < boundary and first < t["end"] for t in plan["tags"])
             or boundary-first > min(length, limit) or boundary-remaining[-1][1] > 15):
         return None
     return first, max(last, boundary)
@@ -660,9 +661,10 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
             if not _on_page(pages[m.take], span, action.anchors):
                 skipped = "展示期间没有完整的对应原话"
                 continue
+            plan = spec["speaker_edit"][m.take]
             if not legacy and action.explains.kind in ("detail", "change"):
-                complete = _complete_span(span, pages[m.take], boundary, min(length, remaining), 158)
-                if complete and boundary <= audit["timeline"][m.take]["frames"][1]:
+                complete = _complete_span(span, pages[m.take], boundary, min(length, remaining), 158, plan)
+                if complete:
                     span = complete
                 else:
                     # A lone page must not displace the host for a single line.
@@ -675,13 +677,15 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                         continue
                     layout, focus = window, window["broll_focus"]
             first, last = span
+            if not legacy and any(t["at"] < last and first < t["end"] for t in plan["tags"]):
+                skipped = "延续到整页后会盖住原话题签"
+                continue
             if (first < max(left, end) or last > boundary or (first == end and first != left)
                     or (not legacy and first-end < FPS)):
                 skipped = "与相邻画面或主题边界冲突"
                 continue
             frames = [first, last]
             row = {"topic": m.topic, "frames": frames, "style": style, "focus": focus}
-            plan = spec["speaker_edit"][m.take]
             if not legacy:
                 use = action.explains
                 row["purpose"] = use.kind
@@ -694,7 +698,7 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                         skipped = "没有可核对的实物色样或停留时间不足"
                         continue
                     _, _, w, h = RECTS["palette"]
-                    row.update(move="sample", colors=colors, sample_frame=at,
+                    row.update(move="sample", colors=colors, sample_frame=at, track_samples=True,
                                samples=[_point(pt, aspect, w/h, focus) for pt in action.swatches])
                 selection = _Selection(m, i, action, row, layout, path, receipt)
                 if not selection.fits(chosen):
