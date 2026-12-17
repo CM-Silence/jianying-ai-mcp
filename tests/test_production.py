@@ -8,16 +8,39 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.draft_ops import build_manifest
-from jianying_ai_mcp.production import ProductionError, compile_video_timeline
+from jianying_ai_mcp.production import ProductionError, _audio_job, compile_video_timeline
 from jianying_ai_mcp.production_graphics import create_video_graphic
 
 
 class ProductionTest(unittest.TestCase):
+    def test_file_filtergraph_retries_only_the_missing_option(self):
+        root = self.voice.parent
+        graph = " " * 12000 + "[0:a]anull[out]"
+        path = root / "mix.wav"
+        script = path.with_suffix(".filter.txt")
+        unsupported = ProductionError("Unrecognized option '/filter_complex'.")
+        def run(settings, args, label, cwd):
+            self.assertEqual(cwd, root)
+            self.assertEqual(script.read_text(encoding="ascii"), graph)
+            if "-/filter_complex" in args:
+                raise unsupported
+            self.assertEqual(args[2:4], ["-filter_complex_script", script.name])
+        with patch("jianying_ai_mcp.production._ffmpeg", side_effect=run) as ff:
+            _audio_job(self.settings, root, path, ["-i", self.voice.name], graph)
+            self.assertEqual(ff.call_count, 2)
+        self.assertFalse(script.exists())
+        with patch("jianying_ai_mcp.production._ffmpeg", side_effect=ProductionError("decode")) as ff:
+            with self.assertRaisesRegex(ProductionError, "decode"):
+                _audio_job(self.settings, root, path, [], graph)
+            self.assertEqual(ff.call_count, 1)
+        self.assertFalse(script.exists())
+
     def setUp(self):
         build = Path(__file__).resolve().parents[1] / ".build"
         build.mkdir(exist_ok=True)

@@ -50,12 +50,13 @@ def _run_ffmpeg(command: list[str], output: list[str], label: str) -> str:
 
 
 def _channel_levels(log: str) -> dict[str, Any]:
-    """Only flag an effectively empty microphone input. A stereo mix may be asymmetric."""
+    """A stereo imbalance warrants listening. Only an empty mic may trigger automatic centering."""
     levels = {"peak": [], "rms": []}
     for kind, value in CHANNEL_PATTERN.findall(log):
         level = float(value)
         levels[kind.lower()].append(round(level, 2) if math.isfinite(level) else None)
     active = None
+    review = {}
     if len(levels["rms"]) == len(levels["peak"]) == 2:
         left, right = [-math.inf if v is None else v for v in levels["rms"]]
         quiet = 0 if left < right else 1
@@ -63,8 +64,12 @@ def _channel_levels(log: str) -> dict[str, Any]:
         if (min(left, right) < -65 and max(left, right) > -45 and abs(left - right) > 30
                 and (peak is None or peak < -55)):
             active = "right" if quiet == 0 else "left"
+        elif math.isfinite(left + right) and max(left, right) > -45 and abs(left - right) >= 12:
+            review["channel_review"] = {"rms_gap_db": round(abs(left-right), 2),
+                                        "louder": "right" if quiet == 0 else "left",
+                                        "listen": "左右声道平均电平差较大，戴耳机复听人声位置和立体声设计"}
     return {"channel_rms_dbfs": levels["rms"], "channel_peak_dbfs": levels["peak"],
-            "single_active_channel": active}
+            "single_active_channel": active, **review}
 
 
 def _audio_review(command: list[str], has_audio: bool, target: float | None) -> dict[str, Any]:

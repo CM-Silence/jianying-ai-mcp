@@ -347,7 +347,8 @@ def _write_srt(
     end = 0
     for index, (first, last, caption) in enumerate(sorted(cues), start=1):
         if first < end:
-            raise ProductionError(f"字幕第 {index} 段重叠，请调整 captions 或旁白文本的时间")
+            raise ProductionError(f"字幕第 {index} 段重叠。前句结束帧 {end}，本句开始帧 {first}，"
+                                  f"重叠 {end-first} 帧。请核对 captions 和旁白文本的源时码")
         # A cue's end at the final frame must never extend the draft by rounding up.
         start_ms = round(Fraction(first * 1_000, clock.fps))
         end_ms = min(round(Fraction(last * 1_000, clock.fps)), clock.us(total) // 1_000)
@@ -446,7 +447,15 @@ def _audio_job(settings: Settings, folder: Path, output: Path, args: list[str], 
         script = output.with_suffix(".filter.txt")
         try:
             script.write_text(graph, encoding="ascii")
-            _ffmpeg(settings, [*args, "-/filter_complex", script.name, *command], "处理制作时间线音频", cwd=folder)
+            try:
+                _ffmpeg(settings, [*args, "-/filter_complex", script.name, *command], "处理制作时间线音频", cwd=folder)
+            except ProductionError as exc:
+                # The bundled FFmpeg 6.0 only accepts the older filename
+                # option. Never retry a failure in the mix or decoder.
+                if "Unrecognized option '/filter_complex'" not in str(exc):
+                    raise
+                _ffmpeg(settings, [*args, "-filter_complex_script", script.name, *command],
+                        "处理制作时间线音频", cwd=folder)
         finally:
             script.unlink(missing_ok=True)
 
@@ -873,6 +882,9 @@ def compile_video_timeline(
 
     folder = create_output_folder(settings, "timelines")
     try:
+        # Validate the combined caption clock before any expensive treatment.
+        srt = folder / "captions.srt" if cues else None
+        fast_cues = _write_srt(srt, clock, cues, current, highlights) if srt else 0
         portraits = {}
         portrait_shots = []
         for index, shot in enumerate(shots):
@@ -1043,11 +1055,6 @@ def compile_video_timeline(
         tracks.extend(_lanes("audio", "旁白", voice))
         tracks.extend(_lanes("audio", "音效", sounds))
         manifest = {"draft": {"name": name, "width": width, "height": height, "fps": fps}, "tracks": tracks}
-        fast_cues = 0
-        srt = None
-        if cues:
-            srt = folder / "captions.srt"
-            fast_cues = _write_srt(srt, clock, cues, current, highlights)
         if cues and not caption_items:
             style = {"size": 6, "align": 1, "bold": True, "auto_wrapping": True, "max_line_width": 0.85}
             theme_style = deepcopy(theme.style) if theme else {}

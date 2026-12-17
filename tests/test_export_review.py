@@ -7,11 +7,25 @@ from dataclasses import replace
 from pathlib import Path
 
 from jianying_ai_mcp.config import Settings
-from jianying_ai_mcp.export_review import GRID, ExportReviewError, _alternating_report, review_export
+from jianying_ai_mcp.export_review import GRID, ExportReviewError, _alternating_report, _channel_levels, review_export
 
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "test_assets"
+
+
+class ChannelReviewTests(unittest.TestCase):
+    def test_lopsided_stereo_prompts_a_listen_without_discarding_a_real_channel(self):
+        def levels(a, b, peak="-15"):
+            return _channel_levels(f"RMS level dB: {a}\nPeak level dB: {peak}\n"
+                                   f"RMS level dB: {b}\nPeak level dB: -3")
+        marked = levels(-41, -21)
+        self.assertEqual(marked["channel_review"]["rms_gap_db"], 20)
+        self.assertEqual(marked["channel_review"]["louder"], "right")
+        self.assertIsNone(marked["single_active_channel"])
+        self.assertNotIn("channel_review", levels(-18, -20))
+        self.assertNotIn("channel_review", levels(-50, -65))
+        self.assertEqual(levels("-inf", -20, "-inf")["single_active_channel"], "right")
 
 
 class ExportReviewTests(unittest.TestCase):

@@ -1036,13 +1036,14 @@ def execute_script(settings, path, selections, media_root, dry_run, openfilm_pro
                                    "实际核对后仍无合适素材，填写具体 library_skip_reason。"}
     options = {"dry_run": dry_run, "openfilm_project": openfilm_project, "update_existing": update_existing}
     publication = _publication(spec, scenes)
-    if publication and not dry_run:
+    if publication:
         unresolved = [{"scene": scene["scene"], **entry} for scene in scenes
                       for entry in scene.get("caption_wrap_review", []) if entry["status"] == "needs_phrasing"]
         if unresolved:
             return {"success": False, "status": "caption_phrasing_required", "draft_path": None,
                     "caption_wrap_review": unresolved, "next_tool": "plan_video_script",
                     "next_action": "按原意在校对 SRT 中补换行或分句，保持词和原声时码完整，然后再执行。"}
+    if publication and not dry_run:
         graphic = create_video_graphic(settings, "cover", publication["cover_text"], image_path=publication.get("image_path"),
                                        width=spec.get("width", 1080), height=spec.get("height", 1920),
                                        style_preset=spec.get("style_preset"))
