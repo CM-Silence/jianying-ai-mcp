@@ -13,6 +13,8 @@ from .production_graphics import ProductionError
 
 # The two views share exactly one crop and a single neutral surround. The bottom is kept for speech.
 EXAMPLE_RECT = (0, 394, 1080, 810)
+EXAMPLE_BAND = (24, EXAMPLE_RECT[1]+EXAMPLE_RECT[3]+24, 1056, 1640)
+EXAMPLE_BASELINE = 1410/1920
 
 
 def valid_contours(outline, holes, target):

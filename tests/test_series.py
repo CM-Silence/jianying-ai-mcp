@@ -378,6 +378,23 @@ class AssemblyTests(TestCase):
             self.assertTrue(_caption_issues(script, {"caption_readback": bad}))
         self.assertTrue(_caption_issues(script, {**result, "caption_overlap_review": {"peak_segments": 2}}))
 
+    def test_native_readback_catches_words_pushed_into_a_product_image(self):
+        script = {"video_script": {"scenes": [{"at": 0, "caption_cues": [{"text": "核对样品", "at": 1, "end": 3}]}]}}
+        row = dict(text="核对样品", sizes=[15.2], position={"y": 1-1410/960},
+                   target_range_us={"start": 1_000_000, "duration": 2_000_000})
+        scene = dict(frames=[30, 150], caption_band="below")
+        result = dict(caption_readback=[row], speaker_review={"illustrations": [scene]})
+        self.assertFalse(_caption_issues(script, result))
+        for y in (1132, 1230, 1810):
+            row["position"]["y"] = 1-y/960
+            self.assertIn("商品示例", _caption_issues(script, result)[0])
+        row["target_range_us"]["start"] -= 33_333
+        self.assertIn("商品示例", _caption_issues(script, result)[0])
+        row.pop("position")
+        self.assertTrue(_caption_issues(script, result))
+        scene.pop("caption_band")  # A locked 1.9 example keeps its original layout.
+        self.assertFalse(_caption_issues(script, result))
+
     def test_cfr_proxy_sampling_keeps_pixel_identity_and_originals_keep_timestamp_seeks(self):
         import cv2
         from jianying_ai_mcp.caption_faces import video_range_frames

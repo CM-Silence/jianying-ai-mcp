@@ -68,6 +68,7 @@ def bind_scenes(plans, placements):
             x, y, w, h = EXAMPLE_RECT
             labels = scene.get("labels")
             if (move != "alternatives" or "product" not in scene or not _valid_point(scene.get("target"))
+                    or scene.get("caption_band") not in (None, "below")
                     or not isinstance(labels, list) or len(labels) != 2
                     or not all(isinstance(t, str) and 2 <= len(t) <= 24 for t in labels)
                     or row["layout"].get("rect") != [x/1080, y/1920, w/1080, h/1920]

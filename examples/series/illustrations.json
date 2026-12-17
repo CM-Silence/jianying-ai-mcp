@@ -10,6 +10,11 @@
         "日期"
       ],
       "adds": "手写日期与打印日期分列在单据右侧",
+      "explains": {
+        "kind": "detail",
+        "anchor": "日期",
+        "detail": "分列在单据右侧"
+      },
       "subject_box": [
         0.62,
         0.21,
@@ -26,6 +31,12 @@
         "扫码"
       ],
       "adds": "扫码器对准标签后指示灯由暗转亮",
+      "explains": {
+        "kind": "change",
+        "anchor": "扫码",
+        "detail": "指示灯由暗转亮",
+        "at_ms": 3100
+      },
       "subject_box": [
         0.27,
         0.26,

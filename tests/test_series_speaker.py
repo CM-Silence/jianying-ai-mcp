@@ -672,6 +672,40 @@ class DirectionTests(TestCase):
         for ambiguous in ("旺季的时候", "不忙的时候", "淡季的时候吗？", "没有第二个条件"):
             self.assertFalse(_parallel_conditions(row, [*cues[:-1], {"text": ambiguous}]))
 
+    def test_real_caption_protection_leaves_example_and_adjacent_talk_separate(self):
+        from jianying_ai_mcp.caption_faces import _text_box, protect_captions
+        from jianying_ai_mcp.episode_broll import broll_tracks
+        from jianying_ai_mcp.scene_product import EXAMPLE_RECT
+        scene = dict(style="example", topic=1, frames=[61, 181], product={"at": 33},
+                     labels=["单品图", "场景图"], caption_band="below", move="alternatives")
+        row = dict(source="pot.mp4", speaker_scene=scene, start_frame=61, end_frame=181,
+                   source_start=0, source_duration_us=4_000_000,
+                   layout={"kind": "scene_window", "rect": [0, 394/1920, 1, 810/1920]})
+        for font in (Path("present"), None):
+            camera = _take("a", 0, 220)
+            tracks = [{"type": "video", "name": "主画面", "segments": [camera]}]
+            panel = dict(_take("pot.mp4", 61, 181), panel_rect=EXAMPLE_RECT)
+            with patch("jianying_ai_mcp.episode_broll.parse_media_info", return_value={"media_info": {"type": "video"}}), \
+                 patch("jianying_ai_mcp.episode_broll.prepare_layout_panel", return_value=panel), \
+                 patch("jianying_ai_mcp.scene_motion.motion_layers", return_value=([], [], [])):
+                tracks.extend(broll_tracks(None, Path("."), [row], [(camera, False)], fps=30, width=1080, height=1920))
+            plan = _direction(0, 220, 1, "new_topic", frame_clock="floor")
+            captions = [_caption(n) for n in (9, 61, 94, 125, 185)]
+            for item in captions:
+                item["style"]["size"] = 12.
+                item["clip"] = {"transform_y": -.12}
+            cache = {}
+            with patch("jianying_ai_mcp.speaker_edit._sample", return_value=_faces()), \
+                 patch("jianying_ai_mcp.speaker_edit.jianying_font_file", return_value=font):
+                direct([plan], tracks, captions, cache, 1080, 1920, 30, scenes=[scene])
+            safety = protect_captions(captions, tracks, 1080, 1920, cache=cache)
+            self.assertFalse(safety["review"], safety)
+            for item in captions[1:-1]:
+                self.assertAlmostEqual((1-item["clip"]["transform_y"])*960, 1410)
+                self.assertGreater(_text_box(item, 1080, 1920)[1], EXAMPLE_RECT[1]+EXAMPLE_RECT[3])
+            for item in (captions[0], captions[-1]):
+                self.assertLess((1-item["clip"]["transform_y"])*960, 1204)
+
     def test_subtopics_in_a_continuous_answer_share_the_camera_pose(self):
         clips = [_take("a", 0, 240, 6_000_000)]
         shots = [{"type": "video", "name": "主画面", "segments": clips}]

@@ -311,7 +311,11 @@ def broll_tracks(
                 source_crop=source_crop, edge=edge if free_background or cutout else None,
                 corner_radius=round(width * .028) if scene and scene["style"] == "window" else 0,
             ))
-            if scene and scene["style"] != "example":
+            if scene and scene["style"] == "example":
+                # The example is a full composition. Do not constrain captions to the image inset.
+                if scene.get("caption_band") == "below":
+                    footage[-1]["_caption_outside_panel"] = True
+            elif scene:
                 animate(footage[-1], scene["style"], fps)
                 if scene["style"] == "window":
                     footage[-1]["_caption_outside_panel"] = True

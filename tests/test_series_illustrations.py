@@ -176,6 +176,7 @@ class ActionSelectionTests(TestCase):
         self.story([item, self.explained(3), self.explained(4, "另一个号码")])
         shot = self.audit["illustrations"][0]
         self.assertEqual((shot["style"], shot["move"], shot["product"]["at"]), ("example", "alternatives", 33))
+        self.assertEqual(shot["caption_band"], "below")
         self.assertAlmostEqual(self.spec["broll"][0]["source_start"], 1.3)
         self.assertEqual(self.audit["modules"]["illustrations"], ["example", "push"])
         self.assertEqual(report_scenes(self.audit, 900)["watch"][0]["context_s"], 6.1)
@@ -231,6 +232,7 @@ class ActionSelectionTests(TestCase):
         shelf = IllustrationCatalog.model_validate_json(path.read_text(encoding="utf8"))
         self.assertEqual({a.rights for a in shelf.illustrations}, {"unknown"})
         self.assertEqual({a.end_ms is None for a in shelf.illustrations}, {True, False})
+        self.assertEqual([a.explains.kind for a in shelf.illustrations], ["detail", "change"])
 
     def test_action_shelf_is_a_local_snapshot_and_cannot_introduce_a_per_episode_binding(self):
         path = self.root / "actions.json"

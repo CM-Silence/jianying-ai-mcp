@@ -14,6 +14,7 @@ from pyJianYingDraft import FontType
 from .caption_faces import _sample, video_range_frames
 from .draft_ops import native_position_keys
 from .production_graphics import ProductionError
+from .scene_product import EXAMPLE_BAND, EXAMPLE_BASELINE
 from .production_styles import (
     SPEAKER_DISPLAY, SPEAKER_FONT, SPEAKER_HIGHLIGHT, SPEAKER_SECONDARY, jianying_font_file,
 )
@@ -450,6 +451,18 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
                     report["review"].append({"at": item["start"] / 1e6, "reason": "长句保留原排版，需检查读时与断行"})
                 elif scene and scene["style"] == "window":
                     item["_caption_exclusions"].append([0, .62, 1, 1])
+    # Keep this region independent of the preceding talk in the same topic.
+    # Also reserve it when fonts are missing and _style has fallen back to plain text.
+    for scene in scenes:
+        if scene["style"] != "example" or scene.get("caption_band") != "below":
+            continue
+        first, last = scene["frames"]
+        for item in captions:
+            frame = round(item["start"]*fps/1e6)
+            if first <= frame < last:
+                y = 1 - 2 * EXAMPLE_BASELINE
+                item.update(_caption_region=EXAMPLE_BAND, _adaptive_caption=True, _caption_dialogue_top=None,
+                            _caption_base_y=y, clip={**(item.get("clip") or {}), "transform_y": y})
     if (not inserts or scenes) and all(p.get("frame_clock") == "floor" for p in plans):
         pictures = [s for t in tracks if t["type"] == "video" and t["name"].startswith(("补充镜头", "白边人物", "分镜"))
                     for s in t["segments"]] if scenes else []

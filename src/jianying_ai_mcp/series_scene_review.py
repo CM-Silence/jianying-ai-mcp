@@ -75,6 +75,6 @@ def report_scenes(report, total, planned=()):
 
 def scene_state(report):
     """Keep the resolved picture choices, not detector scores or machine-local paths."""
-    return [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases",
+    return [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases", "caption_band",
                               "chip_side", "chip_starts", "lead_frames", "desk_end", "board_side") if k in s}
             for s in report.get("illustrations", [])]

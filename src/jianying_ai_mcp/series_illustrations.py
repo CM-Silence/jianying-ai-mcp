@@ -532,7 +532,8 @@ def illustrate(settings, job, spec, audit, cues, inputs, *, recent=()):
                     if not product:
                         skipped = "两种呈现缺少明确的可选关系，或同一物件未对齐读时与轮廓"
                         continue
-                    row.update(move="alternatives", product=product, labels=[use.anchor, action.product.context_anchor])
+                    row.update(move="alternatives", product=product, labels=[use.anchor, action.product.context_anchor],
+                               caption_band="below")
                 row["purpose"] = use.kind
                 chosen[m.topic] = selection
                 details.add(_normalise(use.detail))
