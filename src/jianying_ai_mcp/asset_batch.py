@@ -317,7 +317,9 @@ def analyze_media_batch(
     }
     if episode_title:
         from .series_intake import prepare_episode
-        result["episode"] = prepare_episode(directory, data)
+        # Keep the next production call ahead of the (potentially very long)
+        # media inventory. Editorial alternatives remain available in the transcript.
+        result = {"success": result["success"], "episode": prepare_episode(directory, data), **result}
     if frames:
         from .production_graphics import write_contact_sheet
 

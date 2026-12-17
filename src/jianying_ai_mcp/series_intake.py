@@ -10,6 +10,7 @@ import re
 from .asset_batch import _cue_clock, _read_transcript, is_retake_marker
 from .file_io import atomic_text_writer
 from .audio_production import _pronunciation
+from .series_decision import cue_terms, decision_candidate
 from .series_recipes import Clip, Intake, SeriesFacts
 
 
@@ -49,6 +50,43 @@ def _variants(rows):
     return found
 
 
+def _current_rows(intake):
+    for src in intake.source_subtitles:
+        sidecar = Path(src.transcript_srt_path + ".json")
+        for n, cue in enumerate(json.loads(sidecar.read_text(encoding="utf8"))["cues"], 1):
+            if cue.get("quality") != "review" and not is_retake_marker(cue["text"]):
+                yield src.source_id, n, cue
+
+
+def _candidate_key(job, candidate, rows):
+    # Only this batch can reproduce the reference. All usable words and
+    # clocks are bound, including alternate readings outside the selection.
+    record = [job.batch_id, job.title, job.subject, candidate,
+              [(s, i, c["start_ms"], c["end_ms"], c["text"]) for s, i, c in rows]]
+    return "c" + sha256(json.dumps(record, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def expand_candidate(job: Intake, resolved: Intake, request: SeriesFacts) -> SeriesFacts:
+    """Rebuild against the batch being edited. Never load facts from another plan or a supplied path."""
+    if job.batch_rights != "local_edit":
+        raise ValueError("候选编号只适用于本批独立口播，编辑清单请直接交原话 facts")
+    rows = list(_current_rows(resolved))
+    candidate = decision_candidate(rows, job.subject)
+    if not candidate or _candidate_key(job, candidate, rows) != request.candidate_id:
+        raise ValueError("候选编号与本批原话或时码不符，请重新核对本期进料，或按原句手填 facts")
+    form = SeriesFacts.model_validate(candidate)
+    if request.verified_readings:
+        variants = _variants((s, n, cue["text"]) for s, n, cue in rows)
+        for key in request.verified_readings:
+            item = variants.get(key)
+            fact = next((f for f in form.facts if item and item["source_id"] == f.source_id
+                         and f.first <= item["cue"] <= (f.last or f.first)), None)
+            if not fact:
+                raise ValueError("异文编号不属于所选候选，请核对本期 cues.txt")
+            fact.verified_readings.append(key)
+    return form
+
+
 def apply_readings(folder: Path, intake: Intake, form: SeriesFacts, notes: list[str]) -> None:
     """Apply only locally witnessed variants to the isolated SRT, preserving all source clocks."""
     from .series_finish import _write_cues
@@ -58,11 +96,7 @@ def apply_readings(folder: Path, intake: Intake, form: SeriesFacts, notes: list[
             changes[fact.source_id].append((key, fact.first, fact.last or fact.first))
     if not changes:
         return
-    options = _variants(
-        (s.source_id, i, c["text"]) for s in intake.source_subtitles
-        for i, c in enumerate(json.loads(Path(s.transcript_srt_path + ".json").read_text(encoding="utf8"))["cues"], 1)
-        if c.get("quality") != "review" and not is_retake_marker(c["text"])
-    )
+    options = _variants((s, n, cue["text"]) for s, n, cue in _current_rows(intake))
     sources = {s.source_id: s for s in intake.source_subtitles}
     selected = {}
     for sid, wanted in changes.items():
@@ -113,7 +147,7 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
     request = catalog["local_edit"]
     title = request["title"]
     sheet = directory / "cues.txt"
-    lines = []
+    rows = []
     omitted = []
     with atomic_text_writer(sheet) as out:
         for source in catalog["sources"]:
@@ -139,8 +173,9 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
                 omitted.append(sid)
                 continue
             out.write(f"[{sid}] {Path(source['media_path']).name}\n" + "\n".join(block) + "\n\n")
-            lines.extend((sid, i, cue["text"]) for i, cue in enumerate(cues, 1)
-                         if cue.get("quality") != "review" and not is_retake_marker(cue["text"]))
+            rows.extend((sid, i, cue) for i, cue in enumerate(cues, 1)
+                        if cue.get("quality") != "review" and not is_retake_marker(cue["text"]))
+        lines = [(sid, i, cue["text"]) for sid, i, cue in rows]
         variants = _variants(lines)
         if variants:
             out.write("同音或近音的不同录次，仅供复听。核准后可在该段 verified_readings 填编号，未核准不改。\n")
@@ -161,6 +196,35 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
     path = directory / "intake.json"
     with atomic_text_writer(path) as stream:
         stream.write(intake.model_dump_json(indent=2, exclude_defaults=True))
+    if candidate := decision_candidate(rows, subject):
+        form = {"content_type": "decision", "candidate_id": _candidate_key(intake, candidate, rows)}
+        result["candidate_form"] = form
+        # CLI and MCP both use the same typed arguments. These files contain
+        # no editable design decisions and are never used as a source of facts.
+        for mode, dry in (("trial", True), ("draft", False)):
+            args = directory / f"{mode}.json"
+            with atomic_text_writer(args) as stream:
+                json.dump({"intake_path": str(path), "form": form, "dry_run": dry}, stream, ensure_ascii=False)
+            result[mode+"_args_path"] = str(args)
+        lookup = {(s, i): c for s, i, c in rows}
+        result["candidate_facts"] = []
+        for fact in candidate["facts"]:
+            section = [lookup[fact["source_id"], n] for n in range(fact["first"], fact["last"]+1)]
+            result["candidate_facts"].append(dict(**fact, start_ms=section[0]["start_ms"],
+                                                  end_ms=section[-1]["end_ms"],
+                                                  text="".join(c["text"] for c in section)))
+        selected = {(f["source_id"], n) for f in candidate["facts"]
+                    for n in range(f["first"], f.get("last", f["first"])+1)}
+        readings = {k: item for k, item in variants.items() if (item["source_id"], item["cue"]) in selected}
+        if readings:
+            result["candidate_readings"] = readings
+        result["candidate_review"] = ("核对 candidate_facts 的原话、两种情形和适用条件。candidate_readings 仅列录次差异，"
+                                      "不是改字指令。复听确认需要改字才在 form 填 verified_readings。")
+        return {**result, "status": "ready", "intake_path": str(path), "subject": subject,
+                "next_tool": "assemble_series_episode",
+                "next_action": "确认候选完整无误后用 candidate_form 作 form，保留主题与子题。CLI 可直接用 "
+                               "--args-file trial_args_path 试编译，通过后用 draft_args_path 建稿。"
+                               "需要更换选段时才手选 facts，不能省略另一种情形或拆散后续问答。"}
     return {**result, "status": "ready", "intake_path": str(path), "subject": subject,
             "next_tool": "assemble_series_episode",
             "next_action": "从 cues.txt 按原编号选完整事实，填 content_type、facts、needs_cta。"
@@ -173,21 +237,7 @@ def spoken_terms(clips: list[Clip]) -> dict[str, list[str]]:
     terms = {}
     for clip in clips:
         lines = [c["text"].strip() for c in clip.cues]
-        if clip.role == "question" and len(lines) <= 2:
-            question = re.fullmatch(
-                r"([\u4e00-\u9fff]{2,4}?)(?:应该|到底|该|是|要|选|得){1,3}"
-                r"([\u4e00-\u9fff]{2,4})[，,]?还是(?:应该|该|要|选)?([\u4e00-\u9fff]{2,4})[呢吗]?[?？]",
-                "".join(lines),
-            )
-            if question and len(set(question.groups())) == 3 and not re.search(
-                    r"不|没|只有|如果|无|除非|或者|才|别|未", question[0]):
-                terms["question"] = list(question.groups())
-        if clip.role == "claim" and 2 <= len(lines) <= 4:
-            a, b = [t.rstrip("，,。；;") for t in lines[:2]]
-            left = re.split(r"[，,:：是由]", a)[-1]
-            if (not re.search("不|未|别|无|没|避免|如果|除非|只有|可能|或|才|[？?]", a+b)
-                    and left != b and all(re.fullmatch(
-                        r"[\u4e00-\u9fff]{1,3}[做定管用看选抓分给配留找带靠][\u4e00-\u9fff]{1,3}", t
-                    ) and len(t) <= 6 for t in [left, b])):
-                terms["claim"] = [left, b]
+        pair = cue_terms(clip.role, lines)
+        if pair:
+            terms[clip.role] = pair
     return terms

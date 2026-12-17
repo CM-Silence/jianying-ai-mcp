@@ -63,7 +63,7 @@ class SeriesStockTest(unittest.TestCase):
         receipt.parent.mkdir(parents=True)
         path.write_bytes(data)
         receipt.write_text(json.dumps(row), encoding="utf8")
-        search.return_value = {"success": True, "candidates": [candidate("desk"), row]}
+        search.return_value = {"status": "listed", "candidates": [candidate("desk"), row]}
         for _ in range(2):
             self.assertEqual(_acquire(self.settings, asset, {}), path)
         search.assert_called_once_with(self.settings, asset.query, limit=20, asset_type="video",
@@ -82,7 +82,7 @@ class SeriesStockTest(unittest.TestCase):
     @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
     @patch("jianying_ai_mcp.series_stock.search_web_stock")
     def test_unavailable_logged_out_and_unrelated_results_fail_closed(self, search, download):
-        search.return_value = {"success": True, "candidates": [candidate("desk")]}
+        search.return_value = {"status": "listed", "candidates": [candidate("desk")]}
         with self.assertRaises(ValueError):
             _acquire(self.settings, SHELF["studio"], {})
         search.reset_mock()
@@ -93,6 +93,28 @@ class SeriesStockTest(unittest.TestCase):
         self.assertEqual(self.audit["stock"]["assets"][0]["status"], "unavailable")
         self.assertEqual(search.call_count, 1)
         download.assert_not_called()
+
+    @patch("jianying_ai_mcp.series_stock.get_web_stock")
+    @patch("jianying_ai_mcp.series_stock.search_web_stock")
+    def test_first_use_consumes_the_library_service_status_without_an_mcp_envelope(self, search, download):
+        data = b"checked recording"
+        asset = replace(SHELF["tap"], digest=sha256(data).hexdigest())
+        row = candidate("tap")
+        root = self.settings.work_root / "stock_web"
+        record = root / "candidates" / (row["candidate_id"] + ".json")
+        path = root / "downloads" / (row["candidate_id"] + ".wav")
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps(row), encoding="utf8")
+        search.return_value = {"status": "listed", "candidates": [row]}
+        def get(settings, cid, open_login_if_needed):
+            self.assertFalse(open_login_if_needed)
+            self.assertEqual(cid, row["candidate_id"])
+            path.parent.mkdir()
+            path.write_bytes(data)
+            return {"status": "downloaded", "source": str(path), "resource_key": asset.key}
+        download.side_effect = get
+        self.assertEqual(_acquire(self.settings, asset, {}), path)
+        download.assert_called_once()
 
     @patch("jianying_ai_mcp.series_stock._acquire")
     def test_only_complete_sets_and_explicit_sound_choices(self, acquire):

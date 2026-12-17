@@ -233,7 +233,11 @@ def _topics(ordered: list[Clip]) -> tuple[list[Clip], list[dict]]:
                                   "同一期可有多个分镜，按正在回答的小问题分组，换文件本身不换分镜")
         if key != previous:
             if key in used and c.topic is not None:
-                raise NeedsReview("该剪序会把同一主题拆开，请核对事实分组和顺序")
+                guidance = ("后续的条件问句和回答连在同一段 condition 中，给这个小问题一个独立编号。"
+                            "不要删掉判断所需的条件" if any(s.role == "condition" for s in clips)
+                            else "核对各段在回答的具体问题，只有相邻且同题的原话共用编号")
+                raise NeedsReview(f"该剪序会把同一主题拆开。topic={key} 在 {c.source.source_id} 第 {c.first} 条重新出现。"
+                                  + guidance)
             topics.append({"topic": len(topics) + 1, "key": key, "roles": [], "takes": []})
             used.add(key)
         if i:

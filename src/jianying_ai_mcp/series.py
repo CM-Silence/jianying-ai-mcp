@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 from time import perf_counter
@@ -15,8 +16,9 @@ from .production_graphics import absolute_file, create_output_folder
 from .scene_continuity import DIVISION_BAND, UPPER_BAND
 from .scene_product import EXAMPLE_BAND
 from .series_assembly import FPS, MissingEvidence, NeedsReview, build_spec, read_clips, retain_breath
+from .series_decision import decision_review
 from .series_finish import clean_handles, finish, isolated_ordinal
-from .series_intake import apply_readings, spoken_terms
+from .series_intake import apply_readings, expand_candidate, spoken_terms
 from .series_recipes import VERSION, IllustrationCatalog, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
 from .series_scene_review import compact, report_scenes, scene_state
 from .storyboard import _normalise
@@ -162,7 +164,9 @@ def _checks(content: str, job: Intake, plan: dict, timeline: list[dict]) -> dict
         flags.append("连播 joins 中需复听的两句，检查跨录次接话")
     if any(j.get("audio", {}).get("status") == "review" for j in joins):
         flags.append("同主题内有响度较高或无法确认的切点，复听后再签收")
+    decision = decision_review(plan["scenes"], timeline, flags) if content == "decision" else []
     return {"subject_s": round(subject, 3) if subject is not None else None, "claim_s": round(claim, 3),
+            **({"decision_windows": decision} if decision else {}),
             "anchor_cues_s": anchors, "screening": flags, "fast_captions": fast, "sync": sync,
             "joins": joins, "listen": _listen_points(timeline, sync, joins),
             "editorial_status": "待审片，未验证留存"}
@@ -357,11 +361,17 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         folder = create_output_folder(settings, "series")
         expanded, catalog_notes = _catalog(job)
         resolved = _resolve_batch(settings, expanded, folder)
+        candidate_id = form.candidate_id
+        if candidate_id:
+            form = expand_candidate(job, resolved, form)
+            catalog_notes.append(f"按本批已核对的候选 {candidate_id} 展开源句与主题，详见锁定的事实表")
         if any(f.verified_readings for f in form.facts):
             if job.batch_rights != "local_edit":
                 raise NeedsReview("仅本次独立口播可选用异文，既有栏目请沿用编辑校对的源字幕")
             apply_readings(folder, resolved, form, catalog_notes)
         standalone = job.batch_rights == "local_edit"
+        if standalone:
+            settings = replace(settings, use_transcript_pool=False)
         clips = read_clips(settings, resolved, form)
         resolved, original_inputs, prep_notes = isolated_ordinal(settings, resolved, form, clips, folder)
         if original_inputs:
@@ -372,6 +382,9 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         recent = [] if standalone else _recent(settings, job, pending or [])
         options = rank_recipes(form.content_type, clips, job.subject, [])
         if not options:
+            if form.content_type == "decision" and any(c.role in {"step", "result"} for c in clips):
+                raise NeedsReview("二选一表单只收 question、claim、evidence、condition 及按需的 cta。"
+                                  "将选择依据与操作教程分开，先复核本批能直接回答标题的判断和另一种选择的适用条件")
             raise NeedsReview("没有兼容配方。核对题材、必需的原话及证据，不能猜测或丢弃事实")
         if not any(job.subject in c.text for c in clips):
             raise NeedsReview("保留原话无法核对标题主题")
@@ -430,7 +443,9 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                 "candidates": [p for p, _, _ in compatible],
                 "excluded": [{k: e[k] for k in ("recipe", "status", "reason")} for e in excluded],
                 "alternatives": [p["recipe"] for p, _, _ in compatible if p != pick][:2],
-                "form": form.model_dump(), "intake": expanded.model_dump(), **audit,
+                "form": form.model_dump(exclude={"candidate_id", "verified_readings"}),
+                **({"candidate_id": candidate_id} if candidate_id else {}),
+                "intake": expanded.model_dump(), **audit,
                 "checks": _checks(form.content_type, resolved, plan, audit["timeline"]),
                 "script_path": str(path), "script_table_path": plan["script_table_path"],
                 "script_hash": _digest(path), "inputs": {p: _digest(Path(p)) for p in sorted(_sources(spec))}}
@@ -469,12 +484,14 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
                 "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10",
-                "1.10.1", VERSION):
+                "1.10.1", "1.11", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",
                                       "notes", "checks", "script_table_path")):
             raise NeedsReview("复刻记录不完整")
+        if lock.get("intake", {}).get("batch_rights") == "local_edit":
+            settings = replace(settings, use_transcript_pool=False)
         return _run(settings, create_output_folder(settings, "series"), lock, dry_run, replay=True)
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         return {"success": False, "status": "review_required", "reason": str(exc), "review_required": True,

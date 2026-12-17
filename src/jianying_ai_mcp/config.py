@@ -34,6 +34,9 @@ class Settings:
     jianying_tool_exe: Path | None = None
     jianying_stock_root: Path | None = None
     headless_export_home: Path | None = None
+    # A standalone assembly already has a full, timed transcript for each
+    # selected source. Never merge unrelated work-root reports into that cut.
+    use_transcript_pool: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":

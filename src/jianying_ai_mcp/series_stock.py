@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from .edit_recipe import _digest
+from .series_decision import setting_term
 from .series_foley import SAMPLES
 from .series_recipes import ActionSound, Clip, Illustration, Intake, Music, SoundSample
 from .stock_web import get_web_stock, search_web_stock
@@ -72,7 +73,9 @@ def _acquire(settings, asset: Asset, searches: dict) -> Path:
             searches[group] = search_web_stock(settings, asset.query, limit=20, asset_type=asset.kind,
                                                 open_login_if_needed=False)
         result = searches[group]
-        if not result.get("success"):
+        # These are the internal service calls. The MCP envelope adds
+        # success=True later. A failure still wins over any stale result.
+        if result.get("status") != "listed" or result.get("success") is False:
             raise ValueError(result.get("status", "未能查询剪映库"))
         candidate = next((c for c in result.get("candidates", []) if _eligible(c, asset)), None)
         if not candidate:
@@ -88,7 +91,8 @@ def _acquire(settings, asset: Asset, searches: dict) -> Path:
         raise ValueError("实际素材类型或搜索回执不符")
     if not path.is_file():
         result = get_web_stock(settings, cid, open_login_if_needed=False)
-        if not result.get("success") or Path(result["source"]).resolve() != path.resolve():
+        if (result.get("status") != "downloaded" or result.get("success") is False
+                or result.get("resource_key") != asset.key or Path(result["source"]).resolve() != path.resolve()):
             raise ValueError(result.get("status", "无法获取素材"))
     if path.resolve().parent != (root / "downloads").resolve() or _digest(path) != asset.digest:
         raise ValueError("文件与登记的内容指纹不同")
@@ -115,9 +119,8 @@ def _matches(job: Intake, clips: list[Clip]):
             parts = []
             for i in (c.first, *c.subtopics):
                 line = c.cues[i-c.first]["text"].strip()
-                m = re.match(r"^([\u4e00-\u9fff]{2,6})的时候", line)
-                if m and not re.search("不|未|没|无|如果|避免", m[1]):
-                    parts.append((i, m[1]))
+                if term := setting_term(line):
+                    parts.append((i, term))
             if len(parts) == 2:
                 (a, left), (b, right) = parts
                 group = "".join(x["text"] for x in c.cues[a-c.first:b-c.first])

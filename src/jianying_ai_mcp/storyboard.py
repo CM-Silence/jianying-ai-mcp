@@ -281,6 +281,8 @@ def select_take(
 
 def caption_transcripts(settings: Settings, asr_context: str = "") -> dict[str, list[dict[str, Any]]]:
     """Index source-time dialogue once per plan or compilation."""
+    if not settings.use_transcript_pool:
+        return {}
     return {str(Path(item["source"]).resolve()): item["cues"] for item in transcript_pool(settings, asr_context=asr_context)}
 
 

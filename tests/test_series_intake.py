@@ -97,11 +97,14 @@ class ColdStart(TestCase):
     def test_standalone_uses_no_history_and_sends_no_search_without_scope(self):
         with (patch("jianying_ai_mcp.series_assembly.parse_media_info", return_value={"media_info": INFO}),
               patch("jianying_ai_mcp.series._recent", side_effect=AssertionError),
+              patch("jianying_ai_mcp.storyboard.transcript_pool", side_effect=AssertionError),
               patch("jianying_ai_mcp.series_stock.search_web_stock", side_effect=AssertionError),
               patch("jianying_ai_mcp.series._run", return_value={"success": True}) as run):
             result = assemble(self.settings, self.result["intake_path"], self.form)
         self.assertTrue(result["success"], result)
         lock = run.call_args.args[2]
+        self.assertFalse(run.call_args.args[0].use_transcript_pool)
+        self.assertTrue(self.settings.use_transcript_pool)
         self.assertEqual(lock["recent"], [])
         self.assertEqual(lock["recipe"], "choice_first")
         self.assertEqual(lock["intake"]["batch_rights"], "local_edit")

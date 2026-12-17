@@ -17,6 +17,7 @@ from .export_review import dialogue_levels
 from .file_io import atomic_text_writer
 from .production_graphics import absolute_file
 from .series_assembly import FPS, NeedsReview
+from .series_decision import setting_term
 from .series_foley import library_receipt, set_actions
 from .series_illustrations import illustrate
 from .series_recipes import Intake, SeriesFacts
@@ -114,18 +115,24 @@ def _pages(cue: dict, words: list[dict], terms: list[str]) -> list[dict]:
             # Do not leave a long condition and its consequence on one page.
             # _line_onsets below still requires the actual start of the next word.
             parts = re.split(r"(?<=的时候)(?=[\u4e00-\u9fff])", text)
+            if len(parts) == 2:
+                first_word = _line_onsets("\n".join(parts), local)
+                if not first_word or not a + 800 <= first_word[0] <= b - 800:
+                    parts = [text]
         if len(parts) == 1:
             # Avoid forcing a short tail onto its own page just to meet a
             # character limit. Restrict new cuts to audible clause boundaries.
             candidates = []
             for m in re.finditer(r"还是|也(?:要|想|懂|会|能|可以|需要)|都(?:有|很|要|是|在)|"
-                                 r"几个|多位|多名|每个|一两[张个份件]|已经|可以同时|比如|这样|"
+                                 r"更(?:懂|擅长|容易|方便|适合|了解)|(?:你|您|他|我们)(?:能不能|是否|要不要)|"
+                                 r"几个|多位|多名|每个|一两[张个份件]|已经|可以同时|多安排|比如|这样|"
                                  r"然后|但是|而且|所以|就(?:要|可以|能)|再(?:去|做|看|选)|否则", text):
                 l, r = text[:m.start()], text[m.start():]
                 sizes = [len(_normalise(part)) for part in (l, r)]
-                if (min(sizes) >= 4 and max(sizes) <= 12 and not l.endswith(("的", "和", "不", "没"))
-                        and _line_onsets(l+"\n"+r, local)):
-                    candidates.append((max(sizes), l, r))
+                if min(sizes) >= 4 and max(sizes) <= 12 and not l.endswith(("的", "和", "不", "没")):
+                    at = _line_onsets(l+"\n"+r, local)
+                    if (at and at[0]-a >= max(800, 125*sizes[0]) and b-at[0] >= max(800, 125*sizes[1])):
+                        candidates.append((max(sizes), l, r))
             if candidates:
                 _, l, r = min(candidates)
                 parts = [l, r]
@@ -201,7 +208,11 @@ def _retime(source, beats, entries, job, folder, inputs):
         rows.extend(pages)
         if len(pages) > 1:
             entry = next(e for e in entries if e["first"] <= i <= e["last"])
-            entry.setdefault("page_onsets", []).append({"cue": i, "source_ms": [p["start_ms"] for p in pages[1:]]})
+            timing = {"cue": i, "source_ms": [p["start_ms"] for p in pages[1:]]}
+            label = setting_term(cue["text"])
+            if label and pages[1]["text"].startswith(label + "的时候"):
+                timing["condition_start_ms"] = pages[1]["start_ms"]
+            entry.setdefault("page_onsets", []).append(timing)
     if len(rows) != len(cues):
         # Use a generated name, not an untrusted source identifier. Retain every
         # neighbouring cue so the original cut and pause checks still run.
@@ -448,13 +459,41 @@ def _parallel_conditions(row: dict, cues: list[dict]) -> list[str]:
     phrases = []
     for cue in [row["first"], *(p["first_cue"] for p in row.get("subtopics", []))]:
         line = cues[cue-row["first"]]["text"].strip()
-        match = re.match(r"^([\u4e00-\u9fff]{2,6})的时候", line)
-        if match and not re.search(r"不|未|别|无|没|如果|[？?]", match[1]) and not re.search(r"[？?]", line):
-            phrases.append(match[1])
+        if term := setting_term(line):
+            phrases.append(term)
     if len(phrases) != 2 or any(x in y for x, y in (phrases, phrases[::-1])):
         return []
     text = "".join(c["text"] for c in cues)
     return phrases if all(text.count(p) == 1 for p in phrases) else []
+
+
+def _align_conditions(spec, audit, by_source):
+    """An ASR cue may start with the end of the preceding thought.
+
+    Move the semantic boundary only to a verified page onset in that same
+    cue. The caption hold, shot and action sound share this one clock.
+    """
+    for row in audit["timeline"]:
+        if row["role"] != "evidence" or not row.get("page_onsets") or not row.get("subtopics"):
+            continue
+        cues = by_source[row["source_id"]][row["first"]-1:row["last"]]
+        if not _parallel_conditions(row, cues):
+            continue
+        pages = {p["cue"]: p.get("condition_start_ms") for p in row["page_onsets"]}
+        for mark in row["subtopics"]:
+            n = mark["first_cue"]
+            if not pages.get(n):
+                continue
+            text = cues[n-row["first"]]["text"]
+            term = setting_term(text)
+            if not term or not re.match(r"^[\u4e00-\u9fff]{2,6}[，,]" + re.escape(term) + "的时候", text):
+                continue
+            ms = pages[n]
+            onset = row["frames"][0] + round(ms*FPS/1000) - row["source_frames"][0]
+            previous, current = audit["topics"][mark["topic"]-2:mark["topic"]]
+            if mark["frame"] < onset < current["frames"][1]:
+                mark["frame"] = previous["frames"][1] = current["frames"][0] = onset
+    spec["topics"] = audit["topics"]
 
 
 def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
@@ -584,6 +623,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                 cues_by_source[src.source_id] = _retime(src, group, entries, job, folder, inputs)
         auto = (job.overrides.pace is None and audit["modules"]["picture"] == "camera"
                 and all(src.word_timing_path for src in job.source_subtitles if src.source_id in cues_by_source))
+        if job.overrides.illustration_policy == "story":
+            _align_conditions(spec, audit, cues_by_source)
         if job.overrides.pace == "adaptive" or auto:
             if any(not r.get("word_coverage") for r in timeline):
                 audit["notes"].append("部分取段缺少可对应的原片词时码，该段维持原速")

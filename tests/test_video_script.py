@@ -36,6 +36,22 @@ class ScriptWorkflowTests(unittest.TestCase):
         self.camera = str(ROOT / "test_assets/compat_test_video.mp4")
         self.beat = {"kind": "talk", "source": self.camera, "start": 0, "end": 6, "sfx": False}
 
+    def test_trial_and_draft_block_the_same_unreadable_caption_before_rendering(self):
+        srt = self.root / "long.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:06,000\n"
+                       "请先核对这份报价单上每一条记录里的运输时长和对应的计价单位\n", encoding="utf8")
+        spec = {"name": "核报价", "auxiliary_sources": "provided_only", "require_timed_lines": False,
+                "caption_size": 14, "publication": {"title": "如何核对报价", "cover_text": "先核报价"},
+                "beats": [{**self.beat, "caption": {"transcript_srt_path": str(srt)}}]}
+        plan = plan_script(self.settings, "报价审核", spec)
+        with (patch("jianying_ai_mcp.video_script.create_video_graphic", side_effect=AssertionError),
+              patch("jianying_ai_mcp.video_script.publish_episode", side_effect=AssertionError)):
+            trial, draft = [execute_script(self.settings, plan["script_path"], {}, None, dry)
+                            for dry in (True, False)]
+        self.assertEqual(trial["status"], "caption_phrasing_required")
+        self.assertEqual(draft["caption_wrap_review"], trial["caption_wrap_review"])
+        self.assertIsNone(trial["draft_path"])
+
     def test_publication_exports_the_draft_and_keeps_sentence_timed_phrases(self):
         srt = self.root / "reviewed.srt"
         srt.write_text("1\n00:00:00,000 --> 00:00:06,000\n先了解客户的产品有哪些优势\n", encoding="utf-8")
