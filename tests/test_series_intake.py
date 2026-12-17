@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from jianying_ai_mcp.asset_batch import analyze_media_batch
+from jianying_ai_mcp.asset_batch import _allow_library, analyze_media_batch
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.series import _checks, _resolve_batch, assemble
 from jianying_ai_mcp.series_assembly import NeedsReview, read_clips
@@ -73,6 +73,35 @@ class ColdStart(TestCase):
             analyze_media_batch(self.settings, [str(SOURCE)], episode_title="车", transcription="openai")
         with self.assertRaises(ValueError):
             analyze_media_batch(self.settings, [str(SOURCE)], include_jianying=True)
+
+    def test_copy_permissions_without_inferring_an_editing_choice(self):
+        self.assertFalse(_allow_library(None, None))
+        self.assertFalse(_allow_library("provided_only", None))
+        self.assertTrue(_allow_library("workflow", None))
+        for legacy in (True, False):
+            self.assertEqual(_allow_library(None, legacy), legacy)
+        for scope, legacy in (("provided_only", True), ("workflow", False), ("web", None), (None, "false")):
+            with self.subTest(scope=scope, legacy=legacy), self.assertRaises(ValueError):
+                analyze_media_batch(self.settings, [str(SOURCE)], episode_title="是否要买车",
+                                    source_scope=scope, include_jianying=legacy)
+        with self.assertRaises(ValueError):
+            analyze_media_batch(self.settings, [str(SOURCE)], source_scope="workflow")
+        # Ingest records the permitted pool but does not search for illustrations.
+        report = self.catalog["sources"][0]["analysis_report_path"]
+        for scope in ("provided_only", "workflow", None):
+            with (patch("jianying_ai_mcp.asset_batch.parse_media_info", return_value={"media_info": INFO}),
+                  patch("jianying_ai_mcp.asset_batch.analyze_video",
+                        return_value={"analysis_id": "new", "report_path": report, "transcript_status": "ready",
+                                      "transcript_total": 3}),
+                  patch("jianying_ai_mcp.series_stock._acquire", side_effect=AssertionError)):
+                result = analyze_media_batch(self.settings, [str(SOURCE)], episode_title="是否要买车",
+                                             source_scope=scope, max_preview_frames=0)
+            episode = result["episode"]
+            self.assertEqual(episode["source_scope"], scope or "provided_only")
+            intake = Intake.model_validate_json(Path(episode["intake_path"]).read_bytes())
+            self.assertEqual(intake.include_jianying, scope == "workflow")
+            self.assertEqual(json.loads(Path(result["catalog_path"]).read_bytes())["local_edit"],
+                             {"title": "是否要买车", "include_jianying": scope == "workflow"})
 
     def test_reviewed_reading_needs_another_take_and_preserves_word_clocks(self):
         job = _resolve_batch(self.settings, self.job, self.out)

@@ -6,7 +6,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from .config import Settings
@@ -203,6 +203,23 @@ def _overview(sources: list[dict[str, Any]], char_budget: int) -> list[dict[str,
     return evidence
 
 
+MaterialScope = Literal["workflow", "provided_only"]
+
+
+def _allow_library(scope: MaterialScope | None, legacy: bool | None) -> bool:
+    """Source permission is explicit. The editor decides whether any shot is useful later."""
+    if legacy is not None and type(legacy) is not bool:
+        raise ValueError("include_jianying 需要布尔值")
+    if scope is None:
+        return legacy is True
+    if scope not in ("workflow", "provided_only"):
+        raise ValueError("source_scope 只接受 workflow 或 provided_only")
+    allowed = scope == "workflow"
+    if legacy is not None and legacy != allowed:
+        raise ValueError("两项素材范围冲突，请仅按用户授权填 source_scope")
+    return allowed
+
+
 def analyze_media_batch(
     settings: Settings,
     sources: list[str],
@@ -213,13 +230,15 @@ def analyze_media_batch(
     transcript_chars: int = 3500,
     asr_context: str = "",
     episode_title: str | None = None,
-    include_jianying: bool = False,
+    source_scope: MaterialScope | None = None,
+    include_jianying: bool | None = None,
 ) -> dict[str, Any]:
+    include_jianying = _allow_library(source_scope, include_jianying)
     if episode_title is not None:
         episode_title = episode_title.strip()
         if not episode_title or len(episode_title) > 120 or transcription != "local":
             raise ValueError("独立口播进料需提供 1–120 字的原题，并用 local 在本机转写")
-    elif include_jianying:
+    elif include_jianying or source_scope is not None:
         raise ValueError("只有明确要求剪辑本批实拍时才填写 episode_title 和剪映库范围")
     if transcription not in {"local", "none", "groq", "openai"}:
         raise ValueError("批量转写请选择 local、none、groq 或 openai")
