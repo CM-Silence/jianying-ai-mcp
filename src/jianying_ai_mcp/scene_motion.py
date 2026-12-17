@@ -10,7 +10,7 @@ from .caption_faces import _sample
 from .production_graphics import ProductionError
 from .scene_aperture import ink_wipe, paper_motion
 from .scene_fold import unfolding_layer
-from .scene_product import product_layers
+from .scene_product import example_layers, product_layers
 from .scene_swatches import flight, placement
 
 
@@ -185,7 +185,11 @@ def motion_layers(settings, folder, rows, footage, actors):
         scene = row["speaker_scene"]
         move = scene.get("move")
         count = row["end_frame"]-row["start_frame"]
-        if move == "register":
+        if move == "alternatives":
+            base, sample = example_layers(folder, clip, scene, _plate)
+            back["示例底色"].append(base)
+            front["商品示例"].append(sample)
+        elif move == "register":
             front["取景"].append(_register(folder, clip, count))
         elif move == "unfold":
             front["折页"].append(unfolding_layer(settings, folder, clip, scene))

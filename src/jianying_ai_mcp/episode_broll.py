@@ -311,7 +311,7 @@ def broll_tracks(
                 source_crop=source_crop, edge=edge if free_background or cutout else None,
                 corner_radius=round(width * .028) if scene and scene["style"] == "window" else 0,
             ))
-            if scene:
+            if scene and scene["style"] != "example":
                 animate(footage[-1], scene["style"], fps)
                 if scene["style"] == "window":
                     footage[-1]["_caption_outside_panel"] = True

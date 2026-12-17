@@ -81,6 +81,7 @@ def _camera(clip, plan, subject, previous):
     # One gesture per topic. An ordinary take splice neither restarts the push
     # nor receives a transition. Match the prior screen centre and apparent size.
     follow = plan["join"] == "continue"
+    sustain = plan["join"] == "subtopic" and plan.get("continuous_framing")
     face_height = median(b - t for l, t, r, b in faces)
     if follow:
         if not previous:
@@ -94,11 +95,18 @@ def _camera(clip, plan, subject, previous):
         if plan.get("continuous_source"):
             zoom = previous["end_pose"][0]
         keys = [(0, zoom), (length - 1, zoom)]
+    elif sustain:
+        # A chapter mark in a continuous answer is not a new camera angle.
+        if not previous:
+            return None
+        keys = [(0, previous["end_pose"][0]), (length - 1, previous["end_pose"][0])]
     else:
         target_x, target_y = .5, .347
         if plan["join"] == "subtopic":
             prior = previous["scale"][-1] if previous else 1.1
             keys = [(0, 1.105), (length - 1, 1.14)] if prior >= 1.18 else [(0, 1.235), (length - 1, 1.26)]
+        elif plan["join"] == "opening" and plan.get("continuous_framing"):
+            keys = [(0, 1.12), (length - 1, 1.20)]
         elif plan["join"] == "opening":
             keys = [(0, 1.12), (6, 1.213), (12, 1.20), (length - 1, 1.235)]
         elif plan["role"] == "claim":
@@ -113,14 +121,15 @@ def _camera(clip, plan, subject, previous):
         return None
     poses = []
     for frame, z in keys:
-        z = min(ceiling, z)
-        margin = max(0., z - 1.012)
-        dx = min(margin, max(-margin, 2 * (target_x - .5 - (cx - .5) * z)))
-        dy = min(margin, max(-margin, 2 * (.5 + (cy - .5) * z - target_y)))
-        if follow and plan.get("continuous_source"):
-            if z != previous["end_pose"][0]:
+        if sustain or (follow and plan.get("continuous_source")):
+            if z > ceiling:
                 return None
-            _, dx, dy = previous["end_pose"]
+            z, dx, dy = previous["end_pose"]
+        else:
+            z = min(ceiling, z)
+            margin = max(0., z - 1.012)
+            dx = min(margin, max(-margin, 2 * (target_x - .5 - (cx - .5) * z)))
+            dy = min(margin, max(-margin, 2 * (.5 + (cy - .5) * z - target_y)))
         for l, t, r, b in faces:
             if (.5 + (l - .5) * z + dx / 2 < .04 or .5 + (r - .5) * z + dx / 2 > .96
                     or .5 + (t - .5) * z - dy / 2 < .155 or .5 + (b - .5) * z - dy / 2 > .56):
@@ -187,6 +196,21 @@ def _choice_headers(tag):
         result.append(layer)
         cursor += width + gap
     return result
+
+
+def _example_headers(scene):
+    """Static reading cues on the example itself. These never overlay the presenter or quote a result."""
+    start, end = scene["frames"]
+    change = start + scene["product"]["at"]
+
+    def heading(a, b, text, y, size, color, font):
+        return {"text": text, "font": font, "start": _clock(a), "duration": _clock(b)-_clock(a),
+                "style": {"size": size, "color": color, "align": 1, "auto_wrapping": False},
+                "clip": {"transform_x": 0., "transform_y": 1-y/960}}
+
+    return [heading(start, end, "同款示例", 169, 10., [1., .87, .61], SPEAKER_FONT),
+            heading(start, change, "看商品本身", 286, 18., [1., .99, .97], SPEAKER_DISPLAY),
+            heading(change, end, "看使用场景", 286, 18., [1., .99, .97], SPEAKER_DISPLAY)]
 
 
 def _style(line, plan, font, display, baseline):
@@ -350,6 +374,8 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
                 pose["visible_exit"] = samples[-1][0] >= .95 and subject[2][-1] in samples[-1][2]
         poses.append(pose)
         move = "matched" if plan["join"] == "continue" else "topic"
+        if plan["join"] == "subtopic" and plan.get("continuous_framing"):
+            move = "sustain"
         if not pose:
             move = "original"
             report["review"].append({"take": i, "at": a / fps, "reason": "构图余量不足或人脸不稳定，保留原构图"})
@@ -391,6 +417,14 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
             end = stop
             report["marks"].append({"kind": tag["kind"], "topic": plan["topic"], "frames": [begin, stop],
                                     "layers": len(layers)})
+    # A comparison has an opaque plate of its own. Its headings never spend the presenter overlay budget.
+    for scene in scenes:
+        if scene["style"] == "example" and body and display:
+            layers = _example_headers(scene)
+            tags.extend(layers)
+            report["marks"].append({"kind": "example", "topic": scene["topic"], "frames": scene["frames"],
+                                    "layers": len(layers)})
+    report["marks"].sort(key=lambda m: m["frames"][0])
     # Fixed baseline for each subject, including across a camera-file splice.
     for plan, clip, pose in zip(plans, main, poses):
         if not body:
@@ -403,8 +437,15 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
             if clip["start"] <= item["start"] < clip["start"] + clip["duration"]:
                 scene = next((s for s in scenes if _clock(s["frames"][0]) <= item["start"] <
                               _clock(s["frames"][1])), None)
-                baseline = {"stacked": .745, "cutout": .754, "push": .772, "pull": .772, "match": .754}.get(
+                baseline = {"stacked": .745, "cutout": .754, "push": .772, "pull": .772, "match": .754,
+                            "example": .756}.get(
                     scene["style"], y) if scene else y
+                if scene and scene["style"] == "example" and not item.get("highlight_ranges"):
+                    context = item["start"] >= _clock(scene["frames"][0]+scene["product"]["at"])
+                    term = scene["labels"][int(context)]
+                    if item["text"].count(term) == 1:
+                        index = item["text"].index(term)
+                        item["highlight_ranges"] = [[index, index+len(term)]]
                 if not _style(item, plan, body, display or body, baseline):
                     report["review"].append({"at": item["start"] / 1e6, "reason": "长句保留原排版，需检查读时与断行"})
                 elif scene and scene["style"] == "window":

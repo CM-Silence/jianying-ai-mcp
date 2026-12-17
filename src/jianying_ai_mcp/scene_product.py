@@ -5,17 +5,48 @@ from math import cos, radians, sin
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from .scene_frames import proxy_frames
+from .production_graphics import ProductionError
 
 
-def subject_planes(frame, outline):
+# The two views share exactly one crop and a single neutral surround. The bottom is kept for speech.
+EXAMPLE_RECT = (0, 394, 1080, 810)
+
+
+def valid_contours(outline, holes, target):
+    """All cut-outs, such as the space in a handle, must be inside the static object."""
+    contour = np.float32(outline)
+    if (not .015 <= cv2.contourArea(contour) <= .5 or np.min(contour) < .02 or np.max(contour) > .98
+            or cv2.pointPolygonTest(contour, tuple(target), False) <= 0):
+        return False
+    if not holes:
+        return True
+    def pixels(ring):
+        return np.rint(np.asarray(ring)*EXAMPLE_RECT[2:]).astype(np.int32)
+    outer = np.zeros((EXAMPLE_RECT[3], EXAMPLE_RECT[2]), np.uint8)
+    cv2.fillPoly(outer, [pixels(outline)], 1)
+    for ring in holes:
+        if cv2.contourArea(np.float32(ring)) < .00008 or cv2.pointPolygonTest(np.float32(ring), tuple(target), False) >= 0:
+            return False
+        inner = np.zeros_like(outer)
+        cv2.fillPoly(inner, [pixels(ring)], 1)
+        if np.any(inner > cv2.erode(outer, np.ones((3, 3), np.uint8))):
+            return False
+        outer[inner > 0] = 0
+    return True
+
+
+def subject_planes(frame, outline, holes=()):
     """Return the untouched still, a neutral sweep, and its actual isolated subject with contact shadow."""
     h, w = frame.shape[:2]
     polygon = np.rint(np.asarray(outline)*[w, h]).astype(np.int32)
     mask = np.zeros((h, w), np.uint8)
     cv2.fillPoly(mask, [polygon], 255, cv2.LINE_AA)
+    for hole in holes:
+        inner = np.rint(np.asarray(hole)*[w, h]).astype(np.int32)
+        cv2.fillPoly(mask, [inner], 0, cv2.LINE_AA)
     mask = cv2.GaussianBlur(mask, (5, 5), .76)
     x, y, width, height = cv2.boundingRect(polygon)
     cx, cy = x+width/2, y+height/2
@@ -34,6 +65,28 @@ def subject_planes(frame, outline):
     paper = 245-14*((xx/w-.48)**2+(yy/h-.54)**2)-5*xx/w
     paper = Image.fromarray((paper[..., None]+[4, 2, -3]).astype(np.uint8))
     return still, paper, subject, (cx-w/2, cy-h/2, width, height)
+
+
+def example_layers(folder, clip, scene, plate):
+    """One still over its own scene. No second take, presenter mask, simulated camera or extra sound."""
+    record = scene["product"]
+    at = record["at"]
+    if tuple(clip["panel_rect"]) != EXAMPLE_RECT:
+        raise ProductionError("单品与使用场景的取景框不一致，需重新核对")
+    with proxy_frames(clip, at) as read:
+        still, paper, subject, _ = subject_planes(read(), record["outline"], record.get("holes", []))
+    # Keep the same warm/cool environment across the match. A static plate absorbs the
+    # horizontal shot's unused space without showing a second, moving copy of the scene.
+    tint = still.resize((8, 6), Image.Resampling.BOX).resize((1080, 1920), Image.Resampling.BICUBIC)
+    tint = tint.filter(ImageFilter.GaussianBlur(90))
+    tint = Image.blend(Image.new("RGB", tint.size, (16, 16, 20)), tint, .19)
+    base = plate(folder, "example", clip, (540, 960), tint.convert("RGBA"))
+    _, top, w, h = EXAMPLE_RECT
+    duration = round((scene["frames"][0]+at)*1e6/30)-clip["start"]
+    first = {**clip, "duration": duration}
+    image = Image.alpha_composite(paper.convert("RGBA"), subject)
+    sample = plate(folder, "sample", first, (w/2, top+h/2), image)
+    return base, sample
 
 
 def _follow(poses, frame):
@@ -71,7 +124,7 @@ def product_layers(folder, clip, scene, poses, plate, pose):
     record = scene["product"]
     stop = record["at"]
     with proxy_frames(clip, stop) as read:
-        still, paper, subject, shape = subject_planes(read(), record["outline"])
+        still, paper, subject, shape = subject_planes(read(), record["outline"], record.get("holes", []))
     x, y, w, h = clip["panel_rect"]
     center = x+w/2, y+h/2
     duration = round((scene["frames"][0]+stop)*1e6/30)-clip["start"]

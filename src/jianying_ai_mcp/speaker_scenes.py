@@ -4,12 +4,14 @@ from __future__ import annotations
 from .portrait_focus import NoPortraitDetected, portrait_layers, portrait_options
 from .production_graphics import ProductionError
 from .scene_aperture import TRACE, REVEAL
+from .scene_product import EXAMPLE_RECT, valid_contours
 
 
 LAYOUTS = {"push": "full", "pull": "full", "stacked": "stacked", "cutout": "stacked", "window": "scene_window",
-           "match": "full"}
+           "match": "full", "example": "scene_window"}
 MOVES = {"push": {"register", "expand", "swatch"}, "pull": {"register", "expand", "swatch"},
-         "stacked": {"unfold"}, "cutout": {"print"}, "window": {"folio", "board"}, "match": {"ink"}}
+         "stacked": {"unfold"}, "cutout": {"print"}, "window": {"folio", "board"}, "match": {"ink"},
+         "example": {"alternatives"}}
 
 
 def _valid_point(point):
@@ -38,6 +40,15 @@ def bind_scenes(plans, placements):
         style = scene.get("style")
         focus = scene.get("focus")
         move = scene.get("move")
+        if plan.get("continuous_framing"):
+            if (style not in ("push", "pull", "stacked", "example")
+                    or scene.get("purpose") not in ("detail", "change", "alternatives")
+                    or (scene["purpose"] == "alternatives") != (style == "example")
+                    or (style != "example" and move is not None)):
+                raise ProductionError("此口播只允许已核对的细节、变化或同款示例，不能替换为人物抠像或装饰动效")
+            if scene["purpose"] == "change" and (
+                    type(scene.get("change_at")) is not int or not 9 <= scene["change_at"] <= b-a-24):
+                raise ProductionError("可见变化没有对齐讲解时码和前后读时")
         paired = (previous == "match" and move == "print" and prior_plan is plan and prior["frames"][1] == a
                   and prior.get("point") == scene.get("entry") and _valid_point(scene.get("target"))
                   and topic == prior["topic"])
@@ -53,14 +64,28 @@ def bind_scenes(plans, placements):
                                           or b-a < 51 or row["speed"] != 1))
                 or not _valid_point(focus)):
             raise ProductionError("口播分镜的主题、时码或构图与补镜冲突，请重新装配")
+        if style == "example":
+            x, y, w, h = EXAMPLE_RECT
+            labels = scene.get("labels")
+            if (move != "alternatives" or "product" not in scene or not _valid_point(scene.get("target"))
+                    or not isinstance(labels, list) or len(labels) != 2
+                    or not all(isinstance(t, str) and 2 <= len(t) <= 24 for t in labels)
+                    or row["layout"].get("rect") != [x/1080, y/1920, w/1080, h/1920]
+                    or row["layout"].get("broll_focus") != focus):
+                raise ProductionError("双选示例需要同一物品、构图和明确的两种呈现")
         if "product" in scene:
             product = scene["product"]
-            if not isinstance(product, dict) or not paired:
+            if not isinstance(product, dict) or not (paired or style == "example"):
                 raise ProductionError("单品展示需要连续且已核对的物件")
             hold, outline = product.get("at"), product.get("outline")
+            holes = product.get("holes", [])
             if (type(hold) is not int or not 28 <= hold <= min(86, b-a-40)
                     or not isinstance(outline, list) or not 3 <= len(outline) <= 160
                     or not all(map(_valid_point, outline)) or row.get("speed") != 1
+                    or not isinstance(holes, list) or len(holes) > 6
+                    or any(not isinstance(ring, list) or not 3 <= len(ring) <= 160
+                           or not all(map(_valid_point, ring)) for ring in holes)
+                    or ((style == "example" or holes) and not valid_contours(outline, holes, scene["target"]))
                     or row.get("source_start") != product.get("source_start")):
                 raise ProductionError("单品展示的原画面、轮廓或停留时长不符")
         if move == "board" or "board" in scene:

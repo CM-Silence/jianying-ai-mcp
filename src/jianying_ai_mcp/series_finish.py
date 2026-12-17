@@ -432,6 +432,22 @@ def _opening_choices(subject: str, options: list[str], texts: list[str]) -> bool
     return bool(re.fullmatch(question, _normalise("".join(texts))))
 
 
+def _parallel_conditions(row: dict, cues: list[dict]) -> list[str]:
+    """Emphasise a repeated spoken construction using only the existing subtitle words."""
+    if row["role"] != "evidence":
+        return []
+    phrases = []
+    for cue in [row["first"], *(p["first_cue"] for p in row.get("subtopics", []))]:
+        line = cues[cue-row["first"]]["text"].strip()
+        match = re.match(r"^([\u4e00-\u9fff]{2,6})的时候", line)
+        if match and not re.search(r"不|未|别|无|没|如果|[？?]", line):
+            phrases.append(match[1])
+    if len(phrases) != 2 or any(x in y for x, y in (phrases, phrases[::-1])):
+        return []
+    text = "".join(c["text"] for c in cues)
+    return phrases if all(text.count(p) == 1 for p in phrases) else []
+
+
 def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
     """Plan accents from the topic and source cue edges, never from the filename."""
     first, last = row["frames"]

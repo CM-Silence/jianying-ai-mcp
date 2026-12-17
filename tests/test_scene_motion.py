@@ -9,7 +9,7 @@ import numpy as np
 
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.scene_fold import OPEN_FRAMES, _board, _creases, _fold, _hinges, unfolding_layer
-from jianying_ai_mcp.scene_product import _isolate, subject_planes
+from jianying_ai_mcp.scene_product import EXAMPLE_RECT, _isolate, example_layers, subject_planes, valid_contours
 from jianying_ai_mcp.scene_swatches import flight, placement
 from jianying_ai_mcp.speaker_scenes import animate, bind_scenes
 
@@ -58,6 +58,30 @@ class FoldTests(TestCase):
 
 
 class ObjectMatchTests(TestCase):
+    def test_example_respects_an_open_handle_and_changes_on_the_first_context_frame(self):
+        from contextlib import nullcontext
+        from jianying_ai_mcp.scene_motion import _plate
+        outline = [[.25, .2], [.7, .2], [.7, .78], [.25, .78]]
+        hole = [[.55, .35], [.65, .35], [.65, .51], [.55, .51]]
+        self.assertTrue(valid_contours(outline, [hole], [.45, .45]))
+        self.assertFalse(valid_contours(outline, [hole, hole], [.45, .45]))
+        self.assertFalse(valid_contours(outline, [hole], [.6, .45]))
+        self.assertFalse(valid_contours(outline, [[*hole[:3], [.72, .49]]], [.45, .45]))
+        pixels = np.full((810, 1080, 3), (21, 56, 99), np.uint8)
+        _, _, layer, _ = subject_planes(pixels, outline, [hole])
+        self.assertEqual(layer.getpixel((648, 324))[-1], 0)
+        self.assertEqual(layer.getpixel((486, 324)), (99, 56, 21, 255))
+        clip = dict(start=33333, duration=4_000_000, panel_rect=list(EXAMPLE_RECT))
+        scene = dict(frames=[1, 121], product=dict(outline=outline, holes=[hole], at=31))
+        with tempfile.TemporaryDirectory() as temp, patch("jianying_ai_mcp.scene_product.proxy_frames",
+                                                         return_value=nullcontext(lambda: pixels)) as proxy:
+            base, sample = example_layers(Path(temp), clip, scene, _plate)
+            proxy.assert_called_once_with(clip, 31)
+            self.assertEqual(base["duration"], clip["duration"])
+            self.assertEqual(sample["start"]+sample["duration"], round(32e6/30))
+            self.assertEqual(sample["panel_rect"], clip["panel_rect"])
+            self.assertTrue(all(not s["volume"] and "keyframes" not in s for s in (sample, base)))
+
     def test_matte_uses_source_pixels_and_returns_to_the_exact_photo_pose(self):
         pixels = np.full((690, 960, 3), (11, 85, 231), np.uint8)
         stamp, paper, obj, shape = subject_planes(pixels, [[.3, .5], [.6, .5], [.5, .8], [.4, .8]])

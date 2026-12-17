@@ -26,6 +26,7 @@ from jianying_ai_mcp.series_finish import (
     _pace,
     _pages,
     _paired_claim,
+    _parallel_conditions,
     _timing_coverage,
     _voice,
     _word_track,
@@ -662,6 +663,28 @@ class DirectionTests(TestCase):
             confirm.return_value = True
             self.assertEqual(_speaker_boxes(None, [face, hand]), [face, hand])
         self.assertIsNone(_subject([(i, (1920, 1080), [face, face]) for i in (0.0, 0.5, 1.0)]))
+
+    def test_parallel_time_conditions_require_two_unique_spoken_phrases(self):
+        row = dict(role="evidence", first=2, subtopics=[dict(first_cue=3), dict(first_cue=5)])
+        cues = [{"text": s} for s in ["怎么安排？", "旺季的时候，", "可以租车。", "淡季的时候就退。"]]
+        self.assertEqual(_parallel_conditions(row, cues), ["旺季", "淡季"])
+        self.assertFalse(_parallel_conditions(dict(row, role="claim"), cues))
+        for ambiguous in ("旺季的时候", "不忙的时候", "淡季的时候吗？", "没有第二个条件"):
+            self.assertFalse(_parallel_conditions(row, [*cues[:-1], {"text": ambiguous}]))
+
+    def test_subtopics_in_a_continuous_answer_share_the_camera_pose(self):
+        clips = [_take("a", 0, 240, 6_000_000)]
+        shots = [{"type": "video", "name": "主画面", "segments": clips}]
+        plan = _direction(0, 240, 1, "new_topic", continuous_framing=True,
+                          subtopics=[{"frame": 70, "topic": 2}, {"frame": 160, "topic": 3}])
+        with patch("jianying_ai_mcp.speaker_edit._sample", side_effect=[_faces(), _faces(.52), _faces(.45)]):
+            _, report = direct([plan], shots, [], {}, 1080, 1920, 30)
+        self.assertEqual([p["action"] for p in report["camera"]], ["topic", "sustain", "sustain"])
+        self.assertEqual([p["topic"] for p in report["camera"]], [1, 2, 3])
+        for a, b in zip(clips, clips[1:]):
+            self.assertEqual([k["value"] for k in a["keyframes"][-3:]],
+                             [k["value"] for k in b["keyframes"][:3]])
+            self.assertEqual(a["source_start"]+a["source_duration"], b["source_start"])
 
     def test_picture_only_subtopic_split_preserves_original_clock_and_duration(self):
         shots = [_take("same", 0, 145, 7_000_000)]
