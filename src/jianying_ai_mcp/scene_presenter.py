@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 import cv2
 import numpy as np
 
-from .caption_faces import _detect
+from .caption_faces import _detect, _speaker_boxes
 from .edit_recipe import _digest
 from .media_info import parse_media_info
 from .portrait_focus import EdgeWatch, NoPortraitDetected, _pipe, program_edges
@@ -43,7 +43,11 @@ def _body_span(primary, first, last):
 
 
 def _check_face(image):
-    faces = [(l, t, r, b) for l, t, r, b in _detect(image[:, :, :3]) if b-t >= .085 and t < .72]
+    rgb = image[:, :, :3]
+    # Apply the same larger-scale eye/face confirmation as caption placement.
+    # Folded arms and shirt sleeves can otherwise veto a whole continuous scene.
+    boxes = [box for box in _detect(rgb) if box[3]-box[1] >= .085 and box[1] < .72]
+    faces = _speaker_boxes(rgb, boxes)
     if len(faces) != 1:
         return False
     l, t, r, b = faces[0]

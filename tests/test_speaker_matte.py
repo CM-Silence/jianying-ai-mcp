@@ -18,6 +18,22 @@ from jianying_ai_mcp.setup_runtime import _presenter
 
 
 class WholePresenterTests(TestCase):
+    def test_confirm_lower_hits_without_accepting_two_faces_or_a_missing_face(self):
+        frame = np.full((1920, 1080, 4), 255, np.uint8)
+        main, low = (.36, .22, .62, .39), (.56, .56, .74, .69)
+        with (patch.object(scene, "_detect", return_value=[main, low]) as detect,
+              patch("jianying_ai_mcp.caption_faces._confirm_lower_box", return_value=False) as check):
+            self.assertTrue(scene._check_face(frame))
+            check.assert_called_once()
+            check.return_value = True
+            self.assertFalse(scene._check_face(frame))
+            detect.return_value = [main, (.64, .22, .86, .39)]
+            check.return_value = False
+            self.assertFalse(scene._check_face(frame))
+            detect.return_value = [main]
+            frame[:, :, 3] = 0
+            self.assertFalse(scene._check_face(frame))
+
     def test_setup_is_opt_in_and_a_failed_download_leaves_the_camera_available(self):
         with patch.object(matte, "available", return_value=False), \
              patch.object(matte, "install_model", side_effect=[OSError("offline"), Path("verified.onnx")]) as fetch:
