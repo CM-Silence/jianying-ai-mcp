@@ -1,4 +1,4 @@
-# 同栏目口播装配 · 1.10.1
+# 同栏目口播装配 · 1.11.1
 
 目标是尽快拿到一份可以按时间码审的首稿。主编先定栏目承诺、可用素材范围和权限。生产 Agent 核对原话，工具确定剪序和模块。每期只编译选中的版本。开场对照、视觉实验及规则更新留在开发期。
 
@@ -6,7 +6,40 @@
 
 [最小事实表](../examples/series/form.json) · [按主题选段](../examples/series/topic_form.json) · [进料示例](../examples/series/intake.json) · [编辑依据](series_research.md) · [开场对照](series_validation.md) · [口播与接话实验](series_speaker.md) · [动态分镜和示意素材](series_scenes.md)
 
+## 从实拍开始
+
+收到明确的本地剪辑委托，只有本期实拍和题目时，用 `analyze_media_batch` 建立本期进料。已有编辑进料的栏目直接使用原清单。
+
+```json
+{
+  "sources": ["D:/拍摄/本期"],
+  "transcription": "local",
+  "episode_title": "通勤买车还是租车",
+  "source_scope": "workflow",
+  "max_preview_frames": 0
+}
+```
+
+- 读本次结果的 `episode`。就绪时，`cue_sheet_path` 给出本批原话、源片时码和首尾编号，`intake_path` 已经可直接装配。原题无法在原声中定位或缺关键事实时，保留复核原因。不要编造原话或自动改题。只盘点素材时省略 `episode_title` 和 `source_scope`。
+- 按原题提取最直接的判断，保留完整前提、具体例子和另一种选择适用的条件。只说“看情况”时，继续在本批原声找可执行的判断。两次重录只选一次。相同小问题可跨文件，同一文件里也可以有多个小问题。
+- 若 `cues.txt` 列出同音异文，先对照它标注的两次录制复听。核准后在该条事实中传 `verified_readings` 数组，内容为表末的异文编号。工具只会在本次编译副本中更换选段内的对应字，原始转写及时间不动。改动可从装配目录中的 `readings.json` 追溯。无法核准的保留原字并报复核。
+- `source_scope` 记录用户许可的素材来源。允许按需从工作流内的剪映库取材时填 `workflow`。仅限自有素材、禁联网或未授权时选 `provided_only`（默认）。兼容旧参数 `include_jianying`，冲突时停止。进料阶段不搜索素材，装配时根据原话决定是否取材。当前自动示意仅覆盖二选一口播中的设计工作分工、多人和单工位的条件对照、配色一致性。仅使用预先登记的通用检索词、官方编号和校验通过的媒体。缺任一侧时整组不用。缺人物模型或画面不稳定时保留实拍。库内示意画面不能代替证据。
+- 试编译也可能访问剪映库并生成本地缓存。无登录时跳过，工作流不弹窗要求登录。查看 `stock.assets` 核实取材，查看 `checks.scene_review` 确认实际呈现，两者可能不同。声音跟随动作，主讲原声优先。明确只用自有素材时关闭剪映库。
+- 此入口只授权本批次本机制作，自动跳过往期签名。使用空工作目录和全新会话可隔离其他项目。按需传 `dry_run=false` 生成新草稿，沿用原有导出和审片流程，发布权另核。回放用锁定文件，不会重新搜库。
+
 ## Agent 每期只交这些
+
+**已有本批候选。** 只在二选一问句明确、两次以上独立录制出现相同分工、原声分别给出对照情形和另一种选择的适用条件时，工具才尝试列出一组 `candidate_facts`。它会列明原话、来源和时间，不会代替编辑确认含义。确认后直接提交 `episode.candidate_form` 中的 `content_type` 和 `candidate_id`，不用抄写四段编号。工具会按本批次、原题、字幕文字及源时码重新核验这个编号。核准的异文也可以通过 `form.verified_readings` 指定。留空就不改字。需要换段或加行动引导时改用下面的手选表单。
+
+在 CLI 中，若 `$episode` 为本次盘点回执的 `episode` 对象，确认候选无须修订后可依次执行下列命令。将 `$config` 指向本次独立的 stdio 配置文件。
+
+```powershell
+& .\runtime\python\Scripts\python.exe -m jianying_ai_mcp call assemble_series_episode --config $config --args-file $episode.trial_args_path
+# 核对试编译的原话、条件、画面、接话和权限，确认无误再建稿
+& .\runtime\python\Scripts\python.exe -m jianying_ai_mcp call assemble_series_episode --config $config --args-file $episode.draft_args_path
+```
+
+**手选事实。** 没有适合的候选时，仍用原表单。两种提交方式只用一种。
 
 ```json
 {
@@ -23,7 +56,8 @@
 
 - `first`、`last` 取源 SRT 中的**条目顺序**，第一条为 1，包含末条。单条可省略 `last`。`get_media_batch_context` 的 `dialogue_evidence[].cue_number` 是过滤前的原始编号。已校对的 SRT 要以该文件为准，不能把原 ASR 的编号直接移过去。工具回查源毫秒和实际原声，按 30 fps 写入帧区间。手填引文 `quote` 可省略，填写时必须与所选各条原文直接拼接完全一致。
 - 只圈具体问题和完整判断。把主语、否定、数量单位和适用条件放在同一条事实里。不要把口令、通用引子、后一段新话题顺带选入。`claim` 恰好一段。`evidence` 给理由或可见事实，`condition` 定边界，`result` 给可核对的结果。`step` 按真实执行顺序提交，涉及关键画面改用 `operation`。`myth` 是要澄清的原话。仅在确实需要行动引导且有原声时设 `needs_cta=true` 并交一段 `cta`，其余情况下省略这两项。
-- 缺项就留缺。不要代填授权、伪造话术或把舞美指令写进事实。`extra=forbid` 拒绝自由文案、HTML、样式、音轨和权限参数。工具从源字幕读取正文；校对文本仍可能误听，自动匹配无法证明口播陈述客观正确。
+- 缺项就留缺。不要代填授权、伪造话术或把舞美指令写进事实。`extra=forbid` 拒绝自由文案、HTML、样式、音轨和权限参数。工具从源字幕读取正文。校对文本仍可能误听，自动匹配无法证明口播陈述客观正确。
+- 二选一题材按 `checks.decision_windows` 复看问题、判断、例子与条件。`action_cue_s` 标记条件里可能开始给出做法的一页。回看完整窗口，避免把前提和结论拆开。`claim_s` 只标记该段开口，无法证明观众已经拿到答案。若 `audio.channel_review` 提示声道电平差较大，需用耳机确认人声位置。
 - 未兑现 `required_terms` 时，`recheck` 最多返回两段经授权原片的命中位置。用 `source_id`、`cue_numbers` 和源时间去复核上下文，不将命中字直接当作完整选段。命中可能横跨多条字幕，禁止跨重录口令拼接。没有合适的原话就停在复核。
 - 单期调用 `assemble_series_episode`，传入本机绝对路径 `intake_path` 和上面的对象 `form`。连续期次用 `assemble_series_batch`，传 `jobs` 数组，每项只放 `intake_path` 和 `form`，`dry_run` 在数组外统一指定。没有两版开场步骤。已明确要可编辑草稿可直接用 `dry_run=false`。默认 `true` 会试编译、写本地规划与记录，可能生成缓存或图卡，不写草稿或历史。
 

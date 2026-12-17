@@ -18,9 +18,9 @@ from ..video_script import execute_script, plan_script
 async def plan_video_script(brief: str, spec: dict[str, Any] | None = None, ctx: Context = None, media_root: str | None = None,
                             open_login_if_needed: bool = True, spec_path: str | None = None,
                             rough_cut_only: bool = False) -> dict[str, Any]:
-    """通读本期完整带时码台词后写视听脚本。保存带时码表和可执行分镜，并主动搜索剪映库存候选。
+    """自由剪辑专用。只有实拍和题目的口播用 analyze_media_batch(episode_title=用户原题) → assemble_series_episode。通读本期完整带时码台词后写视听脚本。保存带时码表和可执行分镜，并主动搜索剪映库存候选。
 
-    新口播先传 rough_cut_only=true 和主讲取段，按 cleanup_candidates 复听长气口、重录口令和犹豫词，
+    自由剪辑口播先传 rough_cut_only=true 和主讲取段，按 cleanup_candidates 复听长气口、重录口令和犹豫词，
     按 cuts 与 joins 保住完整句尾和换题停顿。删掉无关重复后，用定剪时码确定主讲美颜、配 BGM，最后排补画面。
     粗剪检查只返回原片区间。正常规划时，内联 spec 或本地 JSON 的 spec_path 二选一，均生成 script_table_path。
     转写未完成先存 source/start/end 骨架，省略 text。用 export_media_batch_transcript 的 source_subtitles
@@ -203,9 +203,9 @@ async def deliver_video_edit(
 
 async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Context,
                                   dry_run: bool = True) -> dict[str, Any]:
-    """同栏目口播的默认入口。传本期本地进料 JSON 路径，表单只填 content_type、facts、needs_cta。
+    """单期口播默认入口。只有实拍时先用 analyze_media_batch(episode_title=用户原题)，传回的 episode.intake_path 或编辑提供的进料 JSON 路径，核准 episode.candidate_facts 后用 candidate_form（content_type、candidate_id）原样提交，CLI 直接用 trial_args_path 和 draft_args_path。没有合适候选时手填 content_type、facts、needs_cta。
 
-    facts 每项用 role、source_id 和源 SRT 的 first、last（从 1 开始，含末条），单条省 last。
+    facts 每项用 role、source_id 和源 SRT 的 first、last（从 1 开始，含末条），单条省 last。复听核对异文后可选填 verified_readings 编号。
     topic 是正在回答的具体问题编号。同一小问题跨录次填同一正整数，只取互补原话，不重复整段。
     同一取段内出现新的子主题时，subtopics 填各新子主题首句的源字幕原编号，如 first=5,last=10,subtopics=[8]。
     换文件不另设分镜。先看 topics 的内容顺序，再按 checks.listen 和 speaker_review.splices 复听同题拼接。

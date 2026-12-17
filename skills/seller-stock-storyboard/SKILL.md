@@ -9,11 +9,17 @@ metadata:
 
 # 卖家口播的库存分镜剪辑
 
+只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+
+**有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
+
+**只有缺候选或需要换段时才手选 facts。** 遇到复核按回执修正事实，不改草稿清单，不绕到 build_draft。
+
 同栏目按配方装配时走 `assemble_series_episode` 或 `assemble_series_batch`。证据和关键操作须绑定源句。默认保留完整主讲，不自动抠人。编辑在 `illustrations` 或 `illustration_catalog_path` 中用 `explains` 标明新增信息，示意不能替代举证。按 `checks.scene_review.watch` 复看。缺少补镜就留主讲，缺关键演示就交复核。以下库存工作只用于明确需要自由选镜的任务。
 
 输入为本期主讲、对应台词和目标剪辑草稿。交付一份可继续编辑的时间线，以及实际采用的素材、轨道、源选段和成片起止时间。
 
-这是口播第四步的配画工作。新片先用 `plan_video_script(rough_cut_only=true)` 理气口、删废弃录次和无用内容。锁定原声，完成主讲美颜和 BGM 后，按成片时码进入下面的库存分镜流程。已有定剪稿直接按其对白选镜。
+这是口播第四步的配画工作。用户明确要求自由剪辑时先用 `plan_video_script(rough_cut_only=true)` 理气口、删废弃录次和无用内容。锁定原声，完成主讲美颜和 BGM 后，按成片时码进入下面的库存分镜流程。已有定剪稿直接按其对白选镜。
 
 先按成片时码写出视听脚本，每镜记录台词、画面目的、实拍或库存来源和构图。正文用 `point_overlay` 将透明 HTML 论点叠在全屏实拍上，整组避开人脸并按原话逐项淡入。全屏 HTML 只用于片尾总结。普通陈述保留单句。长句有自然分句、递进或列举时，每项整句淡入。预排最终字号和位置，横排留约半字宽，放不下改为纵排。
 

@@ -4,6 +4,14 @@
 
 ## 同栏目装配的生产指令
 
+只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+
+**有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
+
+**只有缺候选或需要换段时才手选 facts。** 遇到复核按回执修正事实，不改草稿清单，不绕到 build_draft。
+
+选择题用 `decision`。从原话找出具体问句、可马上执行的判断、直接支持它的实例、另一种情况何时成立。把“取决于情况”继续追问到具体做法。只留回答原题所需的完整原话，侧题另存。不要按文件顺序各留一遍，避免独立保留列表中的第二、第三项。对照条件属于一组 evidence，每个条件出现时按源字幕编号标子题。
+
 按期序读取本期授权进料。提取 `content_type`、`facts` 和 `needs_cta`。事实填 `role, source_id, first, last`。编号是原片 SRT 的一基闭区间。只圈具体问句，保留完整判断的主体、条件和对应结果，避免引子、无关后话和重录。无依据就缺项，不补词，不填授权。
 
 用 `topic` 按观众此刻的小问题分组。换文件仍在回答同一问题时沿用原编号。若 `first=3,last=8` 的取段从第 6 条开始转入子主题，填 `subtopics=[6]`。批量调 `assemble_series_batch`，单期调 `assemble_series_episode`。按要求试编译或新建草稿，核对 `topics` 和 `checks.listen`，报告证据时点、降级和复核项。不要比较开场、选动画、写 HTML、排版、搜库或混音。已有栏目清单时，按 `checks.scene_review.watch` 复看动作时点与遮挡。不因 `longest_camera_only` 较长就塞图。

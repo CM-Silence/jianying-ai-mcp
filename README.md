@@ -4,9 +4,9 @@
 
 ## 一句话交给 Agent
 
-在 **Windows x64** 上，把下面这段发给能操作本机终端的 Agent。链接已指定带一键配置的分支。
+在 **Windows x64** 上，把下面这段发给能操作本机终端的 Agent。测试指定版本时，附上对应的分支链接或提交号。
 
-> 请安装 https://github.com/CM-Silence/jianying-ai-mcp/tree/feat/hey-inspired-editing ，按 README「给 AI 的安装指令」直接执行。为当前客户端配置 jianying-ai MCP 和 jianying-ai-editor Skill，保留已有设置。安装时加 -WholePresenter 启用口播人物分层。完成后实际调用能力查询，分别报告本机服务、客户端加载、离线转写和人物模型的验证结果。
+> 请安装 https://github.com/CM-Silence/jianying-ai-mcp ，按 README「给 AI 的安装指令」直接执行。为当前客户端配置 jianying-ai MCP 和 jianying-ai-editor Skill，保留已有设置。安装时加 -WholePresenter 启用口播人物分层。完成后实际调用能力查询，分别报告本机服务、客户端加载、离线转写和人物模型的验证结果。
 
 已在仓库根目录的 Codex 用户只需运行一条 PowerShell 命令。
 
@@ -30,7 +30,7 @@
 
 ```powershell
 $repo = Join-Path $HOME 'jianying-ai-mcp'
-git clone --branch feat/hey-inspired-editing --single-branch https://github.com/CM-Silence/jianying-ai-mcp.git $repo
+git clone https://github.com/CM-Silence/jianying-ai-mcp.git $repo
 if ($LASTEXITCODE -ne 0) { throw '克隆失败，请检查网络、仓库权限和目标目录' }
 Set-Location -LiteralPath $repo
 ```
@@ -89,11 +89,21 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 ## 安装与第一次交付
 
+**只有原片和题目时**，可以直接把下面这条发给全新会话，替换目录和题目即可。
+
+> 用剪映工作流，把 D:\拍摄\本期 中的实拍剪成一条《通勤买车还是租车》的竖屏口播。只用本期实拍和工作流内的剪映库，不看其他项目或历史。交付可编辑的剪映草稿、MP4 和需要复核的时码。
+
+1. 调用 `analyze_media_batch(sources=[实拍目录], transcription="local", episode_title=用户原题, source_scope="workflow")`。用户允许按需使用工作流内的剪映库时才选 `workflow`，仅用实拍、禁联网或未授权选 `provided_only`。普通盘点不传原题和素材范围。
+2. 读取本次返回的 `episode`。就绪时，对照 `cue_sheet_path` 核对 `candidate_facts`，确认后把 `candidate_form` 和 `intake_path` 交给 `assemble_series_episode`。CLI 可直接用 `trial_args_path` 和 `draft_args_path` 两份参数文件。无合适候选时手选[事实表](docs/series_workflow.md#agent-每期只交这些)。
+3. 核对试编译回执，传同一表单和 `dry_run=false` 新建草稿。用 `draft_path` 的末级目录名调用 `export_jianying_mp4`，对返回的 `output_path` 执行 `review_export`。按 `checks.decision_windows`、`checks.listen` 和 `checks.scene_review` 连播核对后交编辑签收。
+
+本地制作权限仅限这批素材。独立口播跳过往期配方记录。剪映库只收到预置通用检索词，文件指纹或适用范围不符就弃用。发布前仍需确认使用权。见[从实拍开始](docs/series_workflow.md#从实拍开始)。
+
 **同栏目批量口播**先读[装配指南](docs/series_workflow.md)，按[最小表单](examples/series/form.json)交原片编号和源字幕起止序号。按期序调用 `assemble_series_batch`，单期用 `assemble_series_episode`。要求出草稿时传 `dry_run=false`，工具会新建可编辑草稿。命令行指定了 `--config` 时，装配和导出沿用同一份配置。
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
-**这段话讲完了吗？** 配方 1.10.1 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。动作声只跟已核准的动作，取消动作也会撤下对应音效。
+**这段话讲完了吗？** 配方 1.11.1 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。动作声只跟已核准的动作，取消动作也会撤下对应音效。
 
 栏目编辑可把[细节与变化](examples/series/illustrations.json)或[分工、条件、配色和动作声](examples/series/continuity.json)登记到 `illustration_catalog_path` 指定的本地清单。没有合适素材也能装配。生产 Agent 仍填同一份事实表，按 `checks.scene_review.watch` 复看新增信息、字幕和声音落点。详见[搭配规则与实测](docs/series_scenes.md)。
 

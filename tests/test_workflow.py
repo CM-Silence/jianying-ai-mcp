@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from mcp.server.fastmcp import FastMCP
 
-from jianying_ai_mcp.mcp_tools.workflow import get_video_workflow
+from jianying_ai_mcp.mcp_tools.media import analyze_media_batch
+from jianying_ai_mcp.mcp_tools.workflow import assemble_series_episode, get_video_workflow
 from jianying_ai_mcp.workflow import WorkflowProfile, load_video_workflow
 
 
@@ -22,7 +23,8 @@ class WorkflowTests(unittest.TestCase):
         ):
             with self.subTest(guide=text[:25]):
                 for field in ("topic", "subtopics", "checks.listen", "checks.scene_review", "explains", "不自动抠人",
-                              "action_sounds", "分工跟到小结", "条件跟到结果"):
+                              "action_sounds", "分工跟到小结", "条件跟到结果", "source_scope", "provided_only",
+                              "candidate_facts", "candidate_form", "trial_args_path", "draft_args_path"):
                     self.assertIn(field, text)
 
     def test_prompts_are_available_as_an_optional_bundled_section(self) -> None:
@@ -73,6 +75,21 @@ class WorkflowTests(unittest.TestCase):
 
 
 class WorkflowToolTests(unittest.TestCase):
+    def test_cold_start_schema_exposes_permissions_and_candidate_without_requiring_manual_facts(self) -> None:
+        mcp = FastMCP("test-cold-start")
+        mcp.add_tool(analyze_media_batch)
+        mcp.add_tool(assemble_series_episode)
+        schema = mcp._tool_manager.get_tool("analyze_media_batch").parameters
+        self.assertEqual(schema["required"], ["sources"])
+        scope = schema["properties"]["source_scope"]
+        self.assertIsNone(scope["default"])
+        self.assertIn(["workflow", "provided_only"], [s.get("enum") for s in scope["anyOf"]])
+        job = mcp._tool_manager.get_tool("assemble_series_episode").parameters
+        form = job["$defs"]["SeriesFacts"]
+        self.assertEqual(form["required"], ["content_type"])
+        self.assertIn("candidate_id", form["properties"])
+        self.assertNotIn("source_scope", form["properties"])
+
     def test_mcp_exposes_scoped_guides_with_compact_default(self) -> None:
         mcp = FastMCP("test-workflow")
         mcp.add_tool(get_video_workflow)

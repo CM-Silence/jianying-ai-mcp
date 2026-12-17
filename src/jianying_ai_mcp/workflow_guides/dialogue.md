@@ -1,5 +1,11 @@
 # 口播与访谈
 
+只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+
+**有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
+
+**只有缺候选或需要换段时才手选 facts。** 遇到复核按回执修正事实，不改草稿清单，不绕到 build_draft。
+
 同栏目口播用 `assemble_series_episode` 或 `assemble_series_batch`。保留问题主体、结论限定和证据的原声范围，用首尾源字幕编号填表，缺项交复核。开发期才比较两版开场。生产期只装配选中的一个版本，核对 `checks`、原生草稿与复听结果。
 
 每个 `topic` 对应正在回答的一个小问题。讲到第 7 条源字幕才换子题时，在包含该条的取段填 `subtopics=[7]`。多次录音互补时，按接话顺序沿用同一个 `topic`。先看 `topics` 的分镜，再按 `checks.listen` 连播同题切点，注意尾音、视线和手势。`aligned` 只表明构图接近。

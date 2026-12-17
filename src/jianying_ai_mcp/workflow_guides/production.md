@@ -5,13 +5,21 @@
 <!-- section: plan -->
 ## 1. 交付与素材规划
 
+只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+
+**有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
+
+**只有缺候选或需要换段时才手选 facts。** 遇到复核按回执修正事实，不改草稿清单，不绕到 build_draft。
+
+选择题用 `decision`。从原话找出具体问句、可马上执行的判断、直接支持它的实例、另一种情况何时成立。把“取决于情况”继续追问到具体做法。只留回答原题所需的完整原话，侧题另存。不要按文件顺序各留一遍，避免独立保留列表中的第二、第三项。对照条件属于一组 evidence，每个条件出现时按源字幕编号标子题。
+
 **同栏目口播**先按期序用 `assemble_series_batch`，单期用 `assemble_series_episode`。Agent 只从进料里选完整事实与源字幕编号。同一小问题跨录次沿用同一 `topic`，取段内转入子题用 `subtopics` 标明首条源字幕号。缺关键证据、演示或使用许可交复核。不要选特效、搜库、写 HTML 或每期制作两版开场。默认试编译，`dry_run=false` 新建草稿。保留 `lock_path`，按 `checks.listen` 复听同题接话，沿用原有审片与正式导出。
 
 编辑在 `illustrations` 或 `illustration_catalog_path` 中用 `explains` 登记新信息，`action_sounds` 登记动作声。生产表单无需额外字段。分工跟到小结，条件跟到结果。缺成对条件或可靠前景时不自动抠人。按 `checks.scene_review.watch` 复看背景交接、手势、字幕和动作声。`longest_camera_only` 只供回看。下文的选型和编排适用于自由剪辑。
 
-- 口播先跑 `plan_video_script(rough_cut_only=true)` 粗剪气口和无用内容，复听重说、空等、句尾和问答。按定剪选段美颜，再给对白配 BGM，最后才把补画面、动效和字幕排到定剪时码。按镜头目的决定哪些停顿保留。
+- 自由剪辑的口播先跑 `plan_video_script(rough_cut_only=true)` 粗剪气口和无用内容，复听重说、空等、句尾和问答。按定剪选段美颜，再给对白配 BGM，最后才把补画面、动效和字幕排到定剪时码。按镜头目的决定哪些停顿保留。
 - 根据目标、受众、画幅、语言和已有素材安排内容。交付可包括可编辑草稿、MP4 和 SRT。实拍、录屏、照片、图卡、对白、音效和配乐都可放进时间线。
-- 新需求先用 `plan_video_script` 生成带时码的口播与画面对照表。工具主动查本地剪映索引，带 `stock.query` 的分镜本地缺镜时自动查剪映网页。先核对候选，再用 `execute_video_script` 按同一脚本取材入轨。已有定剪选段可用 `plan_video_edit` 固定素材与字幕。
+- 明确要求自由剪辑时先用 `plan_video_script` 生成带时码的口播与画面对照表。工具主动查本地剪映索引，带 `stock.query` 的分镜本地缺镜时自动查剪映网页。先核对候选，再用 `execute_video_script` 按同一脚本取材入轨。已有定剪选段可用 `plan_video_edit` 固定素材与字幕。
 - 写简报、分镜、取材、设计或审片指令时，可用 `get_video_workflow(section="prompts")` 取相应模板。说明任务范围、依据和验收证据，再按用户要求的阶段交付。
 
 <!-- section: sources -->

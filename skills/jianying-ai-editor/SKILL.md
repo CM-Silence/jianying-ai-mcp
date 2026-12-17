@@ -5,6 +5,20 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 # 剪映 AI 剪辑
 
+## 从实拍制作口播
+
+只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+
+**有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
+
+**只有缺候选或需要换段时才手选 facts。** 遇到复核按回执修正事实，不改草稿清单，不绕到 build_draft。
+
+1. 新片从空工作区开始，不找其他项目、旧稿、聊天记录、配方回执或历史素材清单。不把纯盘点、范围未确认的素材当作剪辑委托。仅限本机编辑，发布授权另核。
+2. 选择题用 `decision`。从原话找出具体问句、可马上执行的判断、直接支持它的实例、另一种情况何时成立。把“取决于情况”继续追问到具体做法。只留回答原题所需的完整原话，侧题另存。不要按文件顺序各留一遍，避免独立保留列表中的第二、第三项。对照条件属于一组 evidence，每个条件出现时按源字幕编号标子题。
+3. 只填可核对的源句范围。重录里的近音差异会附在 cues.txt 末尾，实际复听核准后可在对应 fact 的 `verified_readings` 填异文编号。不要估时、拆 SRT 或改写原话。不确定就跳过该录次或报告复核。
+4. 看 `episode.status`、`checks`、`notes`。试编译通过后用相同表单和 `dry_run=false` 新建草稿。需要 MP4 时从 `draft_path` 取目录名，调用 `export_jianying_mp4(draft_name=目录名)`，再 `review_export(media_path=导出路径)`。按时码查看实际首段、转折和最后 15 秒。交付注明降级和仍需复听的位置，不把导出通过当成签收。
+5. 有编辑给定的进料时直接用它。缺事实或权限交复核，不能用自由剪辑绕过。明确要求逐镜自由编排、指定脚本或非口播才看下方自由剪辑流程。
+
 ## 同栏目口播优先走装配
 
 已有栏目进料时，单期用 `assemble_series_episode`，连续多期按给定顺序用 `assemble_series_batch`。用 `get_media_batch_context` 的 `source_id`、`cue_number` 或本期校对 SRT 的编号提取完整原话。只填 `content_type`、`facts`、`needs_cta`。一项事实填 `role, source_id, first, last`，首尾均含，单条省略 last。保留主体、数量口径和限定条件，不把通用引子或后续另一个话题带进来。缺证据就省略并交复核。进料授权和人工覆盖留给栏目负责人。
@@ -20,7 +34,7 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 每期只装配一个版本，不现场设计开场、排版、动画、混音，不写 HTML、不搜库。两种开场对照只在研发期做。默认试编译，要求草稿时用 `dry_run=false`。报告 `lock_path`、草稿路径、审片时点和未决项。复刻用 `replay_series_episode`。收到复核结果保留原因和原稿，不绕过检查。编辑签收和正式导出仍按原流程。以下设计步骤只供自由剪辑或编辑接手。
 
-## 从需求到草稿
+## 自由剪辑专用流程
 
 先写一句观众看完能复述的结论。制作发布版时，从全稿和 `opening_candidates` 取两种开头，比对目标观众、原话上下文和可见证据，自动选一版并把源区间放到第一拍。复听 `retake_markers` 前后两遍，剔除口令和废弃的试说，保持原意。给 `spec.publication` 填 `title,cover_text,evidence_scene`，可用 `image_path` 指定已核对的封面照片；交付时带上标题和 `publication.cover_path`。剪辑配方用于已定剪的选段。转写未完成时，把选段暂存为只有 `source/start/end` 的骨架；示例只借结构和已核对的时间码。用 `export_media_batch_transcript` 的 `source_subtitles` 按原片路径绑定各镜的 `caption.transcript_srt_path`。逐拍写明它在证明什么。
 

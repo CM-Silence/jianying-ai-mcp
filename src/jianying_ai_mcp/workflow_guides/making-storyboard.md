@@ -1,5 +1,11 @@
 # 分镜制作指引
 
+只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+
+**有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
+
+**只有缺候选或需要换段时才手选 facts。** 遇到复核按回执修正事实，不改草稿清单，不绕到 build_draft。
+
 先写出观众此刻想弄清的小问题，再按话题或子话题划分内容分镜。一条录音中途换问题，可以只换景别，保留连续原声。多条录音共同答一个问题，换素材时延续原构图和字幕位置，检查视线、姿态与气口。接点不另起标题、推镜或提示音。只在补画面能提供新细节时才切走主讲。同栏目口播用 `assemble_series_episode` 的 `topic`、`subtopics` 表达这两种关系，按 `checks.listen` 的双侧时码复看。
 
 栏目编辑在 `illustrations` 或共用的 `illustration_catalog_path` 中用 `explains` 说明可见的新信息，另可登记 `action_sounds`。分工跟到小结，条件跟到结果。单句细节可以留在主讲旁边。缺成对条件或可靠前景时不自动抠人。按 `checks.scene_review.watch` 的 `reason` 核对原话与画面，`change_s`、`context_s`、`presenter_s`、`sounds` 给出复看位置。
