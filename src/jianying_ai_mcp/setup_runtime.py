@@ -124,6 +124,12 @@ def setup() -> dict:
     desktop = _desktop(root)
     from .managed_fonts import install_fonts
     install_fonts(root)
+    # A missing optional model must not break ordinary talking-head assembly.
+    from .speaker_matte import install_model
+    try:
+        portrait = {"ready": True, "path": str(install_model())}
+    except (OSError, ValueError) as exc:
+        portrait = {"ready": False, "reason": str(exc), "fallback": "保留完整主讲原画"}
     env = {
         "JIANYING_RUNTIME_HOME": str(root),
         "JIANYING_MCP_WORK_ROOT": str(Path(os.environ.get("JIANYING_MCP_WORK_ROOT") or root / "work").resolve()),
@@ -140,5 +146,5 @@ def setup() -> dict:
             env[name] = os.environ[name]
     return {"ready": True, **write_client_configs(root, sys.executable, env),
             "versions": {**versions, "node": _run([node, "--version"]), "openfilm": runtime["version"]},
-            "model": str(model), "desktop_cli": str(desktop) if desktop else None,
+            "model": str(model), "whole_presenter": portrait, "desktop_cli": str(desktop) if desktop else None,
             "jianying_exe": str(settings.jianying_exe) if settings.jianying_exe else None}

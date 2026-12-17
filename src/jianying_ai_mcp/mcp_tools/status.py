@@ -11,6 +11,7 @@ from ..narration import narration_status
 from ..managed_fonts import FONT_REVISION, font_path
 from ..openfilm import openfilm_status
 from ..openfilm_runtime import runtime_home
+from ..speaker_matte import available as presenter_available
 from ..video_observer import observer_status
 from .common import run_tool
 
@@ -36,6 +37,7 @@ def _capabilities(settings: Settings) -> dict[str, Any]:
             "ffprobe": str(settings.ffprobe_exe) if settings.ffprobe_exe else None,
             "yt_dlp": str(settings.yt_dlp_exe) if settings.yt_dlp_exe else None,
             "local_asr": observer["transcription"]["local_whisper"],
+            "whole_presenter": {"ready": presenter_available()},
             "managed_browser": str(browser) if (browser / "ready").is_file() else None,
             "font_revision": FONT_REVISION if all(path.is_file() for path in fonts) else None,
         },
