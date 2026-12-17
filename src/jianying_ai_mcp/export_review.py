@@ -72,6 +72,18 @@ def _channel_levels(log: str) -> dict[str, Any]:
             "single_active_channel": active, **review}
 
 
+def channel_warning(audio: dict[str, Any]) -> str | None:
+    """Do not claim a loudness pass fixes missing or badly panned speech."""
+    if active := audio.get("single_active_channel"):
+        side = "右" if active == "right" else "左"
+        return (f"这段只有{side}声道有明显声音。如为单麦口播，请核对草稿中的原声居中后重导。"
+                "单独调响度无法修复偏声。")
+    if issue := audio.get("channel_review"):
+        return (f"这段左右声道电平相差 {issue['rms_gap_db']} dB，复听对白位置。"
+                "两侧可能都有有效内容，保留原声道。")
+    return None
+
+
 def _audio_review(command: list[str], has_audio: bool, target: float | None) -> dict[str, Any]:
     integrated = peak = None
     log = ""
@@ -277,6 +289,11 @@ def review_export(
         shutil.rmtree(review_dir, ignore_errors=True)
         raise
 
+    warnings = []
+    if alternating:
+        warnings.append("检测到持续隔帧跳动，请勿播放或交付，检查位置关键帧后重新导出。")
+    if warning := channel_warning(audio):
+        warnings.append(warning)
     return {
         **metadata,
         "range": {"start_ms": round(from_s * 1000), "end_ms": round(to_s * 1000)},
@@ -286,8 +303,7 @@ def review_export(
         "green_detection": green_detection,
         "alternating_segments": alternating,
         "alternating_detection": motion_scan,
-        **({"review_required": True, "warnings": ["检测到持续隔帧跳动，请勿播放或交付，检查位置关键帧后重新导出。"]}
-           if alternating else {}),
+        **({"review_required": True, "warnings": warnings} if warnings else {}),
         "black_detection": {"minimum_duration_ms": 200, "pixel_threshold": 0.1, "frame_threshold": 0.98},
         "audio": audio,
         "review_dir": str(review_dir),

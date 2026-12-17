@@ -279,6 +279,16 @@ class SemanticEditingTests(TestCase):
         self.assertEqual([i for i, b in enumerate(spec["beats"]) if b.get("dialogue_fade_out")], [2])
         self.assertEqual([i for i, b in enumerate(spec["beats"]) if b.get("dialogue_fade_in")], [3])
 
+    def test_review_asymmetric_stereo_once_per_run_and_retain_both_channels(self):
+        spec, audit = self.compile()
+        levels = dict(integrated_lufs=-22., true_peak_dbtp=-2., channel_rms_dbfs=[-41., -21.],
+                      single_active_channel=None, channel_review={"rms_gap_db": 20, "louder": "right"})
+        with patch("jianying_ai_mcp.series_finish.dialogue_levels", return_value=levels):
+            _voice(self.settings, spec["beats"], audit["timeline"], speaker=True)
+        flagged = [r["audio"]["takes"] for r in audit["timeline"] if "channel_review" in r["audio"]]
+        self.assertEqual(len(flagged), len({tuple(r["audio"]["takes"]) for r in audit["timeline"]}))
+        self.assertTrue(all("dialogue_channel" not in b and "volume" not in b for b in spec["beats"]))
+
     def test_clock_requires_selected_utterances_not_just_the_sidecar_filename(self):
         cues = [
             {"start_ms": 200, "end_ms": 1200, "text": "临时用车"},

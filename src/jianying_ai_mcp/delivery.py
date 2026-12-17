@@ -16,7 +16,7 @@ from .config import Settings
 from .desktop_export import export_draft_at_canvas, manual_export
 from .draft_ops import build_manifest
 from .edit_recipe import EditRecipe, read_edit_inputs
-from .export_review import GREEN_PERCENT, GREEN_SIMILARITY, MAX_REVIEW_SECONDS, review_export
+from .export_review import GREEN_PERCENT, GREEN_SIMILARITY, MAX_REVIEW_SECONDS, channel_warning, review_export
 from .media_info import count_video_frames, parse_media_info
 from .media_prepare import portable_shot_source
 from .openfilm import look_openfilm
@@ -131,6 +131,9 @@ def _review(settings: Settings, path: str, recipe: EditRecipe, project: str | Ca
         warnings.append("检测到黑场，请根据报告时间码检查是否为预期转场。")
     if expected_sound and not any(part["audio"]["integrated_lufs"] is not None for part in ranges):
         warnings.append("预期有声，未测得有效综合响度，请复听。")
+    for part in ranges:
+        if warning := channel_warning(part["audio"]):
+            warnings.append(f"从 {part['range']['start_ms']/1000:g} 秒起检查。{warning}")
     return {"passed": all(checks.values()), "checks": checks,
             "green_review": {"frames_checked": scanned, "suspect_frames": sum(part["green_detection"]["suspect_frames"] for part in ranges),
                              "segments": suspects, "preview_checks": evidence},

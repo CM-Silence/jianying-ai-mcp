@@ -140,6 +140,6 @@
 - 根据工具的成功状态和草稿回读继续剪辑。`get_jianying_capabilities` 查本机配置。`build_draft` 用 `dry_run=false` 发布。`export_openfilm_draft` 用 `publish=true` 发布到剪映目录。`diagnose_jianying_draft` 可检查草稿结构和素材引用。
 - 遇到导出后端兼容问题时，用 `probe_jianying_desktop` 检查 `headless_export.ready` 和 `desktop_export_ready`。
 - `look_openfilm` 用于抽帧预览。独立动效和入轨素材可用 OpenFilm 渲染。
-- `review_export` 可对实际 MP4 检查媒体信息、画面和响度。若 `alternating_segments` 非空，暂停播放与交付，按分区时码排查反复跳动，修正后重新导出检查。`verify_audio_dialogue` 可复核关键原话。如需调整对白、配乐或音效，改时间线音量后由剪映重新导出。按实际检查说明结果与待确认项。
+- `review_export` 可对实际 MP4 检查媒体信息、画面和响度。若 `alternating_segments` 非空，暂停播放与交付，按分区时码排查反复跳动，修正后重新导出检查。若 `audio.single_active_channel` 有值，说明只有一侧有明显信号。若 `audio.channel_review` 有值，保留两侧并复听人声位置。响度达标不能说明人声居中。`verify_audio_dialogue` 可复核关键原话。如需调整对白、配乐或音效，改时间线音量后由剪映重新导出。按实际检查说明结果与待确认项。
 - 需要复刻上一版时，将第一次的 `review_path` 作为 `reference_review_path` 传给 `deliver_video_edit`。对照结果分别记录在 `same_decoded_video`、`same_decoded_audio` 和 `same_srt`。
 - 考察叙事时，播一遍核对首镜是否交代主题、每个切点是否保留完整意思、要点出现时是否有对应画面。按时间码复听专名、数字和结论，再检查字幕有无遮挡。修改选段或文案后，存一份新配方作为下一版。

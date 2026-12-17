@@ -7,7 +7,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from jianying_ai_mcp.config import Settings
-from jianying_ai_mcp.export_review import GRID, ExportReviewError, _alternating_report, _channel_levels, review_export
+from jianying_ai_mcp.export_review import (GRID, ExportReviewError, _alternating_report, _channel_levels,
+                                           channel_warning, review_export)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,8 @@ class ChannelReviewTests(unittest.TestCase):
         self.assertEqual(marked["channel_review"]["rms_gap_db"], 20)
         self.assertEqual(marked["channel_review"]["louder"], "right")
         self.assertIsNone(marked["single_active_channel"])
+        self.assertIn("保留原声道", channel_warning(marked))
+        self.assertIsNone(channel_warning(levels(-18, -20)))
         self.assertNotIn("channel_review", levels(-18, -20))
         self.assertNotIn("channel_review", levels(-50, -65))
         self.assertEqual(levels("-inf", -20, "-inf")["single_active_channel"], "right")
@@ -37,6 +40,20 @@ class ExportReviewTests(unittest.TestCase):
         build.mkdir(exist_ok=True)
         temporary = self.enterContext(tempfile.TemporaryDirectory(dir=build))
         self.settings = replace(settings, work_root=Path(temporary))
+
+    def test_one_sided_mix_flags_a_listen_even_if_a_loudness_reading_exists(self):
+        path = self.settings.work_root / "one-sided.mp4"
+        subprocess.run([
+            str(self.settings.ffmpeg_exe), "-v", "error", "-nostdin",
+            "-f", "lavfi", "-i", "color=blue:s=96x64:d=2:r=10",
+            "-f", "lavfi", "-i", "sine=f=500:d=2", "-af", "pan=stereo|c0=0*c0|c1=c0",
+            "-c:v", "mpeg4", "-c:a", "aac", str(path),
+        ], check=True, capture_output=True, timeout=20)
+        report = review_export(self.settings, str(path), max_frames=0)
+        self.assertTrue(report["review_required"])
+        self.assertEqual(report["audio"]["single_active_channel"], "right")
+        self.assertIsNotNone(report["audio"]["integrated_lufs"])
+        self.assertIn("右声道", report["warnings"][0])
 
     def test_video_range_audio_metrics_and_local_frame_paths(self) -> None:
         path = ASSETS / "compat_test_video.mp4"

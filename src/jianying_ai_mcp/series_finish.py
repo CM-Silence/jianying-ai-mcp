@@ -272,6 +272,8 @@ def _voice(settings, beats, timeline, *, speaker=False):
             row["audio"] = {k: levels[k] for k in (
                 "channel_rms_dbfs", "single_active_channel", "true_peak_dbtp", "integrated_lufs")}
             row["audio"]["takes"] = [first + 1, last + 1]
+            if i == first and levels.get("channel_review"):
+                row["audio"]["channel_review"] = levels["channel_review"]
             if not active:
                 if separate:
                     beat["dialogue_stem"] = True

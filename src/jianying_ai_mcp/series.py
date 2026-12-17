@@ -127,6 +127,8 @@ def _checks(content: str, job: Intake, plan: dict, timeline: list[dict]) -> dict
         if max(anchors.get("claim", {}).values(), default=claim) > 10:
             flags.append("复核核心判断是否可前移，核对条件是否已先回答问题")
     for row in timeline:
+        if issue := row.get("audio", {}).get("channel_review"):
+            flags.append(f"从 {row['speech_frame']/FPS:.2f} 秒起复听原声。左右相差 {issue['rms_gap_db']} dB，保留两侧")
         if "insert" in row and row["insert"]["duration"] < 1.5:
             flags.append(f"复看取段 {row['scene']} 的短画面，确认能看清新增细节或操作结果")
         elif content == "decision" and row["frames"][1] - row["frames"][0] < 1.5 * FPS:
