@@ -14,7 +14,7 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 - 一条原声从第 4 句讲到第 9 句，第 7 句转讲淡季，填 `first=4,last=9,topic=2,subtopics=[7]`。用源 SRT 的原编号。并列条件、半句话、一个清单中的连续举例都可以保留在一起。
 - 两次录制接着解释同一个条件，交两条互补的 `evidence`，两条写同一 `topic`。同主题接话顺序不变。一个 `claim` 必须在同一取段内讲完，包含必要限定。不要重复选入重录版的同一句话。
 - 看 `topics` 确认每段在解决什么，再按 `checks.listen` 的双侧时码连播。`same_topic_splice` 要复看姿态、视线、手势和气口。`check_word_edge` 要确认有没有切在字上。`speaker_review.splices` 只说明构图检测结果。
-- 编辑可登记 `illustrations` 或 `illustration_catalog_path`。生产 Agent 不代填来源、权限或效果。按 `checks.scene_review.watch` 复看原话、动作和遮挡，`longest_camera_only` 只作提示。导出检查若有 `alternating_segments`，先暂停播放与交付，定位分区和时间再修复。
+- 默认保留完整主讲，不自动抠人。编辑在 `illustrations` 或 `illustration_catalog_path` 中用 `explains` 登记能补充的具体细节、可见变化或同款对照。生产 Agent 不代填来源、权限或效果。按 `checks.scene_review.watch` 复看原话、动作和遮挡，`longest_camera_only` 只作提示。导出检查若有 `alternating_segments`，先暂停播放与交付，定位分区和时间再修复。
 - 先看 `recheck` 给出的源时码再决定是否补选。命中关键词不足以证明句意完整。栏目负责人可在进料中指定 `overrides.pace=original` 保持原速或 `overrides.splice=cut` 保留直切。生产表单不填这些字段。命令行装配和导出共用同一份 `--config`。
 
 每期只装配一个版本，不现场设计开场、排版、动画、混音，不写 HTML、不搜库。两种开场对照只在研发期做。默认试编译，要求草稿时用 `dry_run=false`。报告 `lock_path`、草稿路径、审片时点和未决项。复刻用 `replay_series_episode`。收到复核结果保留原因和原稿，不绕过检查。编辑签收和正式导出仍按原流程。以下设计步骤只供自由剪辑或编辑接手。
@@ -50,13 +50,13 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 - **参考与节奏。** 《不用操心10》《大单8》《复盘11》用于学习分镜、字体和动画。本期素材由当期实拍和库存选出。面向卖家的经验口播用 `style_preset="seller_reference"`（烟波宋），包括知识讲解和案例复盘。用 `list_video_style_presets` 的 `caption_font` 核对各包装的字幕用字。完整动作或意思通常留 5–8 秒，卖家风格默认检查 4 秒下限。用 `get_video_workflow(profile="reference", detail="profile")` 读三稿的时间码和做法。
 - **分屏。** 栏目要求一分钟片固定分屏时设 `require_scene_split=true`，按原话安排相关实景的上下分屏，上栏场景、下栏主讲和原声，场景栏默认按有效画面比例确定，接缝用 `feather=0.05`。优先用 `layout.with.media` 取本期上传的实景，缺镜用 `stock.query` 按可见主体与动作搜剪映库存。同一库存实景用于一处，给动作留出可读时长。
-- **主动取材。** 按 `library_review` 查场景、贴纸、GIF、音效和 BGM。用户只指定主讲素材时仍选辅助素材。明确限定整片来源时才设 `auxiliary_sources="provided_only"`。看到 `login_window_opened` 请用户登录并关窗，随后按 `retry_arguments` 重试。仅返回 `authorization_required` 时主动调用 `authorize_jianying_web_stock`。明确要求无弹窗时传 `open_login_if_needed=false`。
+- **按需取材。** 按 `library_review` 查所需的场景、贴纸、GIF、音效和 BGM。只有话题相关、没有新信息的画面跳过。明确限定整片来源时设 `auxiliary_sources="provided_only"`。看到 `login_window_opened` 请用户登录并关窗，随后按 `retry_arguments` 重试。仅返回 `authorization_required` 时主动调用 `authorize_jianying_web_stock`。明确要求无弹窗时传 `open_login_if_needed=false`。
 - **获取与入轨。** 用 `get_jianying_web_stock` 获取候选，核对实际预览、时长及可用状态。视频与视觉动效用 `index_broll_shots` 后在 `selections` 传所选 `shot_id`。贴纸和 GIF 用 `accents`，检查运动与解码 Alpha。适合滤色的黑底亮效明确选择 `blend="screen"`。遇到 `editor_only`，按库存状态选择可读候选或专用官方采集稿的原生绑定。确认采用项在正式草稿有正确的源区间、目标时码与轨道。
 - **素材长度。** 时长偏长先裁所需动作，完整动作需压缩时可适度加速。略短的场景看 `suggested_speed` 预览放慢效果。默认自动放慢不低于 0.8 倍。回读源区间、目标区间和 `speed`，保留主讲原声时码。
 - **字幕。** 优先按原声词句时码排，回听 `caption_sync_review`。竖屏默认字号 11.5，黑描边和黑阴影择一，默认描边。短句单行，长句可用 `caption.mode="stack"` 在标点、停顿或完整意群处断成两行，词和数字单位保持完整。用分句时码逐行淡入。只有整句时码时先复听第二行开头，再按原声补时码。字号与位置先定好。短项可按语义选 `caption.presentation`，如扇形 `fan`、阶梯 `stairs`、并列 `contrast`、三角 `pyramid` 或交错 `zigzag`。用 `caption_readback` 查实际文字、时码、对比效果及旋转缩放关键帧。
 - **透明分点与总结。** 一两项用多字幕，三到四项可在全屏实拍上用 `point_overlay`，和多字幕分点交替使用，每种卡型每片用一次。并列项默认无序号，步骤有先后顺序才编号。卡片出现期间保留普通对白字幕，多字幕和卡片都可略过脸部边缘，留出面部中心和画面文字。`tone="auto"` 按镜头选明暗。分屏回全屏加短转场。使用双页片尾的栏目设 `require_summary=true`，先用 `ending.recap` 回顾全片，再用 `ending` 收束。用 `ending.voice="last_talk"` 保留末镜原声，回读 `summary_review`。用户明确要求时再附独立 HTML。
 - **声音。** 在剪映分别查 `sound` 和 `music`，试听后填 `sound_cues` 与 `bgm`。提示、动作和转场按用途选不同音效，普通口播留白。配乐默认 32%，对白期约 23%，按对白与音乐叠加的实听调整。
-- **验收。** 重点看剪点、多字幕第二项入场、分点卡末项停留。对白边人物逐段播放，按 `portrait_temporal_review` 的镜内秒数核对变化最大的前后帧，再看转头和抬手时的发梢、指缝、肩线。复听原话、数字和否定词，按成片时码记录实际看到和听到的问题。
+- **验收。** 重点看剪点、多字幕第二项入场、分点卡末项停留。对白边人物逐段播放，按 `portrait_temporal_review` 的 `worst_program_s` 和 `edge_watch` 核对成片变化最大的前后帧，再看转头和抬手时的发梢、指缝、肩线。复听原话、数字和否定词，按成片时码记录实际看到和听到的问题。
 
 ## 按任务查做法
 

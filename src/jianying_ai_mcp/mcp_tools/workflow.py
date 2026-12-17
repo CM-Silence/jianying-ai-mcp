@@ -40,9 +40,9 @@ async def plan_video_script(brief: str, spec: dict[str, Any] | None = None, ctx:
     白边人物、上下分屏和方框类构图之间至少隔两个其他分镜。连续同种构图只计一次，composition_review 按成片时段列出构图及冲突镜号。
     rounded_face_box 将场景动画放上方，下方用 layout.background_image 静态底图和圆角人脸框。
     caption.presentation="rise_stack" 让最低一条按原声先滑入，后续字幕从低到高依次进入。
-    逐拍 portrait_focus=false 可保留普通构图。spec.asr_context 沿用本批转写的主题及术语。
+    默认保留完整主讲，不自动抠人。仅明确指定 portrait_focus 才启用。spec.asr_context 沿用本批转写的主题及术语。
     主讲默认使用剪映磨皮 0.20。scene_preset 可选 story_push、pivot_circle、message_window。
-    两三条短分点主动用旋转缩放多字幕，校对 SRT 的每项仍取原时码。长观点列举可用分点卡并保留普通字幕。
+    两三条短分点可用原话强调，校对 SRT 的每项仍取原时码。长观点列举可用分点卡并保留普通字幕。
     多字幕竖排可用 slant_stack 逐行右错约半个字。单拍只指定 caption.mode="stack" 时短项默认如此排布。
     单块场景用 layout.kind="scene_window"、rect=[左,上,宽,高] 和 with.media；库存用同构图的 stock.layout。
     上下分屏沿用 stacked。白边人物默认取上半身，按镜头固定机位。portrait_focus={height:0.60,x:0.34,y:1.0}
@@ -210,7 +210,8 @@ async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Cont
     同一取段内出现新的子主题时，subtopics 填各新子主题首句的源字幕原编号，如 first=5,last=10,subtopics=[8]。
     换文件不另设分镜。先看 topics 的内容顺序，再按 checks.listen 和 speaker_review.splices 复听同题拼接。
     编辑在进料中登记可选 illustrations 或 illustration_catalog_path。示意画面不作证据，生产表单不填素材、权限或动效。
-    有 checks.scene_review 时按 watch 复看展开、物件接续与遮挡。longest_camera_only 只供复看，不据此硬填画面。
+    默认不抠人。编辑在进料的 explains 里登记示意画面能多说明的细节、变化或同款对照。缺项保留主讲。
+    按 checks.scene_review.watch 的 reason、change_s 或 context_s 复核原话与画面。longest_camera_only 只供复看，不据此硬填画面。
     保留主体和条件，原话由工具读取。需要一个 claim，decision 还要 evidence，tutorial 需 step、result，
     case 需 evidence、result，correction 需 myth、evidence，demo 需 operation、result 和已授权操作画面。
     缺项留缺。recheck 只定位可能命中的句子，必须复核原话再补表。checks.listen 列出切点与两侧源时码。

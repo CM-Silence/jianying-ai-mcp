@@ -91,7 +91,7 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
-**让画面跟着口播走。** 栏目编辑可参照[示例清单](examples/series/illustrations.json)登记已核对的本地素材，将清单路径填入进料的 `illustration_catalog_path`。生产表单不变。工具按原话选择折页、物件接续、实物取色或人物后方的图板。按 `checks.scene_review.watch` 复看，缺合适画面就保留主讲。见[动态分镜搭配与实测](docs/series_scenes.md)。
+**拿掉这处画面，观众会少看懂什么？** 配方 1.9.1 默认保留完整主讲，不自动抠人。只有能看清一个细节、一次变化或同一商品的两种拍法，才考虑插入示意画面。没有合适镜头可以直接装配。栏目编辑可按[示例清单](examples/series/illustrations.json)登记已核对的素材及 `explains`，在进料中指定 `illustration_catalog_path`。生产表单不变。按 `checks.scene_review.watch` 复看每处取舍，详见[搭配规则与同声对照](docs/series_scenes.md)。
 
 以下脚本设计和开场对照用于自由剪辑。
 

@@ -151,7 +151,7 @@ async def compile_episode(
     talk/media 可加 layout={kind:"stacked"|"interview_box", main:"bottom"|"top", split?,
     with:{media:{source,start?,focus?,fit?}}} 分屏，上栏放本期提供的场景，下栏保留主讲。上下分屏可设 feather，默认 0.05。
     spec.min_scene_seconds 设置可见分镜最短停留（seller_reference 默认 4 秒）。
-    白边人物、上下分屏和方框类构图之间至少隔两段其他构图。连续同种构图只计一次。portrait_focus 可调整 height、x、y。
+    默认保留完整主讲。显式指定 portrait_focus 才抠人。白边人物、上下分屏和方框类构图之间至少隔两段其他构图。连续同种构图只计一次。
     rounded_face_box 需要 layout.background_image 静态底图，上栏用 with.media 或 with.graphic。
     beat.scene_preset 支持 story_push 轻推近、pivot_circle 圆形聚焦、message_window 证据画窗。实拍主讲默认剪映磨皮 0.20。
     短并列项默认自动轻转缩放，校对 SRT 与 caption.presentation 可同时使用，可选 wings、diagonal 或 rise_stack（底部先滑入）。

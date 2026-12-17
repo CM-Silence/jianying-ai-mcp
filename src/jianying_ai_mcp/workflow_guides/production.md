@@ -7,7 +7,7 @@
 
 **同栏目口播**先按期序用 `assemble_series_batch`，单期用 `assemble_series_episode`。Agent 只从进料里选完整事实与源字幕编号。同一小问题跨录次沿用同一 `topic`，取段内转入子题用 `subtopics` 标明首条源字幕号。缺关键证据、演示或使用许可交复核。不要选特效、搜库、写 HTML 或每期制作两版开场。默认试编译，`dry_run=false` 新建草稿。保留 `lock_path`，按 `checks.listen` 复听同题接话，沿用原有审片与正式导出。
 
-编辑用 `illustrations` 或 `illustration_catalog_path` 登记可用画面。生产表单无需额外字段。按 `checks.scene_review.watch` 复看动作与字幕，`longest_camera_only` 提供回看区间，没有合适素材就保留主讲。下文的选型和编排适用于自由剪辑。
+默认保留完整主讲，不自动抠人。编辑在 `illustrations` 或 `illustration_catalog_path` 的素材条目中用 `explains` 标出可见的新信息。生产表单无需额外字段。按 `checks.scene_review.watch` 核对原话与细节、变化或同款对照。`longest_camera_only` 只供回看。下文的选型和编排适用于自由剪辑。
 
 - 口播先跑 `plan_video_script(rough_cut_only=true)` 粗剪气口和无用内容，复听重说、空等、句尾和问答。按定剪选段美颜，再给对白配 BGM，最后才把补画面、动效和字幕排到定剪时码。按镜头目的决定哪些停顿保留。
 - 根据目标、受众、画幅、语言和已有素材安排内容。交付可包括可编辑草稿、MP4 和 SRT。实拍、录屏、照片、图卡、对白、音效和配乐都可放进时间线。

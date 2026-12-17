@@ -111,8 +111,8 @@ async def compile_video_timeline(
     openfilm_project=true 额外生成可用 look_openfilm 检查的项目，包含混音、字幕与文字页面。成片用剪映原生导出。
     style_preset 配置字幕与转场，shots[].chapter 记录小节起点。
     min_scene_seconds 设置可见分镜的最短停留，seller_reference 默认为 4 秒。
-    配有场景视频的重点镜头可用 shots[].portrait_focus=true 或 {framing,height,x,y,outline,blur}。
-    该效果默认描实白边，宽为短边的 1.8%。可用于多个相邻的场景镜头，按通用分镜节奏安排。省略原因见 portrait_skipped。
+    默认保留完整主讲。需要抠像时在有场景视频的镜头明确设置 shots[].portrait_focus=true 或 {framing,height,x,y,outline,blur}。
+    手选白边宽度默认为短边的 1.8%。按 portrait_temporal_review 的 edge_watch 复看局部轮廓变化，省略原因见 portrait_skipped。
     framing 默认 upper_body，对准头肩至腰部；height 控制大小，x 定水平中心，y 定下沿。
     上层场景可用 stacked 或 scene_window，后者用 rect=[左,上,宽,高] 指定画框比例。
     rounded_face_box 的 top.source 是场景动画，background_image 是静态底图，主镜头放进下方圆角人脸框。

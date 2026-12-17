@@ -116,6 +116,8 @@
 
 ### 3.2 分屏
 
+默认保留完整人物。主讲旁边出现现场画面，不会触发自动抠像。能看清新增的细节才用分屏，间隔不足先撤掉说明作用较弱的一处。编辑明确选择 `portrait_focus` 时按 `portrait_temporal_review` 下的 `edge_watch` 复看，以成片时码核对发梢、肩线和手指。
+
 ```json
 {"kind": "talk", "source": "D:/素材/口播.mp4", "start": 12.0, "end": 21.6,
  "layout": {"kind": "stacked", "main": "bottom",

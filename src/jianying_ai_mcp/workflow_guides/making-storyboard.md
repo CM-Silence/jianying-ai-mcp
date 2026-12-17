@@ -2,7 +2,7 @@
 
 先写出观众此刻想弄清的小问题，再按话题或子话题划分内容分镜。一条录音中途换问题，可以只换景别，保留连续原声。多条录音共同答一个问题，换素材时延续原构图和字幕位置，检查视线、姿态与气口。接点不另起标题、推镜或提示音。只在补画面能提供新细节时才切走主讲。同栏目口播用 `assemble_series_episode` 的 `topic`、`subtopics` 表达这两种关系，按 `checks.listen` 的双侧时码复看。
 
-栏目编辑可在进料中登记 `illustrations` 或共用的 `illustration_catalog_path`。同一物件从草图到实物可在同一分镜里接续。只有上个问题已谈到相同动作，才提前露出下一镜。按 `checks.scene_review.watch` 复看对应原话、画面和字幕。没有新增信息时保留主讲。
+默认保留完整主讲，不自动抠人。栏目编辑在 `illustrations` 或共用的 `illustration_catalog_path` 里登记 `explains`，说明一个可见细节、一次状态变化或同款商品的两种呈现。没有新增信息就让主讲讲完。按 `checks.scene_review.watch` 的 `reason` 核对原话、画面和字幕，`change_s` 或 `context_s` 标明变化发生的成片时间。
 
 在 `dialogue_cut_review.joins` 中核对上一句的收尾、下一句的开口和画面何时切换。遇到 `dialogue_pause_required`，复听建议的源时码，留住人物的尾音和自然呼吸。在修改后的时间线上重新对齐配画、音效和字幕。核对转折时从上一句开始播放，一直听到下一句。
 
@@ -15,7 +15,7 @@ beat 类型、分屏参数、配方字段和固定的包装取值，见 `skills/
 
 口播先通读本期完整转写，再编排各组。需要跟着语气读的并列短句可用多字幕。讲者会花十几秒逐项解释、观众需要回看前项时，可在同一镜内保留整组透明卡。用每项的 `at` 对准第一次提及的原声，默认留到镜尾，`point_overlay.until` 可指定话题转折的镜内秒数。相邻论点组优先换一种表现。普通长句换行不占一次分点编排。脚本中的 `point_editing` 是给剪辑者的建议，实际采用看上下文。
 
-白边人物合成后，核对回执 `portrait_temporal_review`。其中 `worst_at_seconds` 是镜内时间，加场景起点就是成片时间。播放整段，在该时间附近连续查看发际线、衣袖和手指。轮廓长时间粘到道具时，即使帧间变化很小也要换取段或改回普通场景分屏。
+只有编辑明确指定 `portrait_focus` 才做白边人物。查看 `portrait_temporal_review` 中的 `worst_program_s` 和 `edge_watch`。`loss.program_s` 标局部退缩，`reversal.since_s` 至 `program_s` 标快速反向变化。以上都是成片时间，已经处理变速。播放整段看发际线、衣袖和手指。峰值也可能来自真实手势，长期缺边可能没有峰值。看见闪动时保留完整原画。
 
 按口播所讲的实例，选择能覆盖整拍的用户实拍或剪映库存场景。白边人物、普通上下分屏、独立场景画窗、方框和圆角人脸框都算同类构图，两次之间至少隔两段其他构图，例如全屏口播和有独立内容的全屏实拍。编译按实际显现的分镜检查，连续同种构图按一个间隔计数，换录次或切分字幕仍视作同一段全屏口播。用 `composition_review.runs` 对照成片区间。脚本和草稿回执的 `portrait_review` 会标出白边人物镜号。逐拍写 `portrait_focus` 可手选，写 `false` 可保留普通构图。
 
@@ -23,14 +23,16 @@ beat 类型、分屏参数、配方字段和固定的包装取值，见 `skills/
 
 上栏场景动画、下栏静态底图和圆角人脸框用 `rounded_face_box`。镜头的 `source` 是主讲视频并保留原声，`layout.with.media.source` 是上方场景动画视频，`layout.background_image` 是静态底图。也可在 `layout.with.graphic` 填动画配方和数据。字幕放在上下画面之间的留白处。回执中的 `speaker_box` 和 `face_framing` 分别给出框位置与取景方式，可用 `layout.focus` 手动对齐人脸。
 
-《不用操心10》的三个镜头预设通过主讲拍的 `scene_preset` 选择。讲故事时用 `story_push` 从 1.04 倍缓推到 1.20 倍，问题转折用 `pivot_circle` 在镜头开头短暂圈选主体，展示真实消息或操作过程用 `message_window` 把清晰画窗放在上方、人物放在前景靠左。画窗需提供 `layout.with.media` 或 `stock.query`。圈选可用 `circle_mask.center` 对准主体。
+《不用操心10》的三个镜头预设通过主讲拍的 `scene_preset` 选择。`story_push` 从 1.04 倍缓推到 1.20 倍，`pivot_circle` 在镜头开头短暂圈选主体。展示真实消息可用 `message_window`，提供 `layout.with.media` 或 `stock.query`。默认画窗放在下部，保留完整主讲，自动字幕避让画窗。手动指定字幕位置时要检查遮挡。圈选可用 `circle_mask.center` 对准主体。
 
 主讲拍默认挂剪映原生「磨皮」，沿用参考稿强度 0.20。全片或单拍可写 `beauty: false` 或 0–1 强度。发布时查看 `beauty_review` 中的轨道和强度。若为 `resource_missing`，在剪映美颜中使用一次磨皮以缓存官方资源，再重新生成。
 
-- **独立画窗**　写 `"portrait_focus":{"x":0.34,"height":0.60,"y":1.015}`，同时写 `"layout":{"kind":"scene_window","rect":[0.15,0.11,0.78,0.34],"with":{"media":{"source":"D:/素材/工作室.mp4","start":2}}}`。画框四项依次为左、上、宽、高占画布的比例。
-- **上下分屏**　保留 `portrait_focus`，改用 `"layout":{"kind":"stacked","main":"bottom","with":{"media":{"source":"D:/素材/工作室.mp4"}}}`。上栏展示动作，人物的头肩可以越过接缝。
+- **独立画窗**　用 `"scene_preset":"message_window","layout":{"with":{"media":{"source":"D:/素材/工作室.mp4","start":2}}}`。手设 `layout.rect` 时四项依次为左、上、宽、高占画布的比例。
+- **上下分屏**　用 `"layout":{"kind":"stacked","main":"bottom","with":{"media":{"source":"D:/素材/工作室.mp4"}}}`。上栏展示动作，下栏保留原实拍。
 
-缺本期场景时，把查询和构图一起写入 `stock`，例如 `"stock":{"query":"设计师在工位比对两张打样图","layout":{"kind":"scene_window","rect":[0.15,0.10,0.78,0.31]}}`。
+只有缺少能说明问题的场景时才检索，例如 `"scene_preset":"message_window","stock":{"query":"设计师在工位比对两张打样图"}`。检查预览能否看清两张图的差别，只看到有人办公就跳过。
+
+**手动白边参数**　明确要求时才填写 `"portrait_focus":{"x":0.34,"height":0.60,"y":1.015}`。
 
 `framing` 默认 `upper_body`。工具按人脸估计头顶至腰部的范围，侧身未检出人脸时按轮廓取上段，镜内保持同一构图。原片只拍到胸口时就沿用这段可见范围。`height` 控制上半身的目标高度占比（默认 0.64），`x` 控制脸部的水平中心（默认 0.50），`y` 控制裁切下沿（默认 1.0，贴底）。例如 `y=1.02` 让腰线落在画布下方。独立画窗可将讲者缩小靠左，上下分屏可稍放大居中。需要保留完整轮廓时写 `"framing":"full"`。
 
@@ -48,7 +50,7 @@ beat 类型、分屏参数、配方字段和固定的包装取值，见 `skills/
 
 按动作选择源入出点。镜头偏长时，先用 `source_start` 和成片 `duration` 在原速下截取所需动作。若想完整展示较长动作，可加 `speed` 适度加快。镜头略短时，可用 `suggested_speed` 放慢查看。默认自动放慢的下限是 0.8 倍。5 秒素材配 6 秒分镜约为 0.83 倍。短得更多时，按能看清的动作缩短分屏或换镜。`stock.speed`、`broll[].speed` 和 `layout.with.media.speed` 均用于补充画面，主讲原声保持成片原时码。入轨后回读源时长、成片时长和倍速，预览动作连贯性。
 
-每期用 `library_review` 检查场景、贴纸、GIF 动图、音效和 BGM。可以在 `library_queries` 给贴纸、动图、音效和配乐分别写本期关键词。匹配素材要实际获取、预览并写入正式草稿。口播片源来自同一目录时仍继续选辅助素材。用户明确要求整片素材都来自给定目录时设 `auxiliary_sources="provided_only"`。
+按脚本需要用 `library_review` 检查场景、贴纸、GIF 动图、音效和 BGM。可以在 `library_queries` 给贴纸、动图、音效和配乐分别写本期关键词。确认用途、预览和许可后再入轨。用户明确要求整片素材都来自给定目录时设 `auxiliary_sources="provided_only"`。
 
 规划工具按场景时长和画面意图查剪映素材索引，再查剪映网页。从索引命中但本地文件已清理的素材可用 `get_jianying_web_stock` 按保存的云端定位重新获取。需要登录时打开一次性专用页，请用户登录、关窗，按 `retry_arguments` 重试。逐一核对标题、预览和 `acquisition`，从 `official_download` 或能在编辑器导出的真实场景中选材。收藏和推荐供另行浏览。核对后仍缺场景时标出缺口，保留主讲或另选上传视频。每条库存实景只放一处分屏，涂鸦和模板背景属于装饰素材。
 

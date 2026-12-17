@@ -24,7 +24,7 @@ _ROUTES = {
 _BRIEF = (
     "同栏目口播优先 assemble_series_batch 或 assemble_series_episode，只填可核对事实与源字幕编号，缺证据交复核。"
     "跨录次同题用相同 topic，段内换题用 subtopics 标首句源字幕号。按 checks.listen 复听，按 checks.scene_review 复看。"
-    "示意素材和权限由编辑登记。生产表单不选动效。以下为自由剪辑。"
+    "默认保留完整主讲，不自动抠人。编辑用 explains 登记能看见的新信息。生产表单不选动效。以下为自由剪辑。"
     "口播先用 plan_video_script(rough_cut_only=true) 粗剪气口，去掉废话、重录和多余等待，保留换句呼吸。"
     "按定剪选段先美颜，再配 BGM，最后加素材并对齐字幕。列举可选逐项字幕，三四项持续对照可用分点卡。"
     "栏目指定双页收尾时设 require_summary=true，制作入轨的片尾 HTML。用 spec.ending 填结论卡，voice=last_talk 可沿用末镜原声。发布后看 summary_review。分屏回全屏加短转场。"
@@ -32,7 +32,7 @@ _BRIEF = (
     "出现 repeated_take_review 时按原片区间重选镜头。"
     "有助于解释原话时安排相关实景上下分屏。栏目要求一分钟片必须分屏时设 require_scene_split=true。优先使用用户上传素材，缺镜写 stock.query 查剪映库存。"
     "需要登录就打开一次性授权窗口，请用户登录、关窗，然后重试原搜索和下载，选中后执行脚本入轨。"
-    "按 library_review 主动查场景、贴纸、GIF、音效和 BGM，获取合适素材并写入正式稿。整片来源受限时标记 provided_only。"
+    "按需要用 library_review 核对场景、贴纸、GIF、音效和 BGM。没有新增信息就保留主讲。整片来源受限时标记 provided_only。"
     "已有定剪选段用 plan_video_edit(name, clips) 返回 recipe_path。"
     "整片用 deliver_video_edit 或 export_jianying_mp4 走剪映原生导出。manual_export_required 时直接告知草稿名、路径和原因，请用户在剪映手动导出。"
     "本地转写时在 asr_context 写本期主题和「易混术语」，对 asr_term_review 结合原句和原声校对。"

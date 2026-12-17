@@ -6,7 +6,9 @@
 
 按期序读取本期授权进料。提取 `content_type`、`facts` 和 `needs_cta`。事实填 `role, source_id, first, last`。编号是原片 SRT 的一基闭区间。只圈具体问句，保留完整判断的主体、条件和对应结果，避免引子、无关后话和重录。无依据就缺项，不补词，不填授权。
 
-用 `topic` 按观众此刻的小问题分组。换文件仍在回答同一问题时沿用原编号。若 `first=3,last=8` 的取段从第 6 条开始转入子主题，填 `subtopics=[6]`。批量调 `assemble_series_batch`，单期调 `assemble_series_episode`。按要求试编译或新建草稿，核对 `topics` 和 `checks.listen`，报告证据时点、降级和复核项。不要比较开场、选动画、写 HTML、排版、搜库或混音。已有栏目清单时，按 `checks.scene_review.watch` 复看动作时点与遮挡。不因 `longest_camera_only` 较长就塞图。下列自由创作指令不用于这条路线。
+用 `topic` 按观众此刻的小问题分组。换文件仍在回答同一问题时沿用原编号。若 `first=3,last=8` 的取段从第 6 条开始转入子主题，填 `subtopics=[6]`。批量调 `assemble_series_batch`，单期调 `assemble_series_episode`。按要求试编译或新建草稿，核对 `topics` 和 `checks.listen`，报告证据时点、降级和复核项。不要比较开场、选动画、写 HTML、排版、搜库或混音。已有栏目清单时，按 `checks.scene_review.watch` 复看动作时点与遮挡。不因 `longest_camera_only` 较长就塞图。
+
+默认保留完整主讲，不自动抠人。`explains` 由编辑在素材清单中登记，生产 Agent 不代填。按 `watch` 的 `reason` 看每处具体增量。若拿掉也能看懂，记录撤下建议。缺关键证据或操作镜头时交人工复核。下列自由创作指令不用于这条路线。
 
 ## 1. 立项与编排
 
