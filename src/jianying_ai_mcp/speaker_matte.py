@@ -1,6 +1,8 @@
 """One full-frame, straight-alpha speaker. No stock pixels or simulated body extensions."""
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import hashlib
 from itertools import chain, islice
@@ -126,24 +128,52 @@ def _refine(frame, gray, alpha):
     return cv2.addWeighted(matte, .58, outer, .42, 0)
 
 
+def _windows(predictions):
+    """Run the recurrent network in source order. Workers never share its state."""
+    previous, current = None, next(predictions)
+    for following in chain(predictions, [None]):
+        yield previous, current, following
+        previous, current = current, following
+
+
+def _composite(previous, current, following):
+    frame, gray, alpha = current
+    left = None
+    if previous is not None:
+        left = _aligned_neighbor(current, previous)
+        if following is not None:
+            alpha = _temporal(alpha, left, _aligned_neighbor(current, following))
+    if not .045 < np.count_nonzero(alpha >= 128) / alpha.size < .89:
+        raise NoPortraitDetected("未能分离连续的完整主讲")
+    mask = _refine(frame, gray, alpha)
+    return cv2.merge((*cv2.split(frame), mask)), left, alpha
+
+
+def _ordered(windows, workers):
+    """Only the two optical flows and local refinement are independent between frames."""
+    if workers <= 1:
+        for window in windows:
+            yield _composite(*window)
+        return
+    # Keep at most one extra future. An eager map here would buffer full-resolution video.
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="speaker-edge") as pool:
+        for window in windows:
+            pending.append(pool.submit(_composite, *window))
+            if len(pending) > workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
 def whole_frames(images, *, observe=None):
     """Yield the visible body in the original coordinates. Pass a new stream at every cut."""
     predictions = iter(_infer(_network(), images))
-    previous, current = None, next(predictions)
-    for i, following in enumerate(chain(predictions, [None])):
-        frame, gray, alpha = current
-        if previous is not None:
-            left = _aligned_neighbor(current, previous)
-            if following is not None:
-                alpha = _temporal(alpha, left, _aligned_neighbor(current, following))
-            if observe is not None:
-                observe(i, left, alpha)
-        area = np.count_nonzero(alpha >= 128) / alpha.size
-        if not .045 < area < .89:
-            raise NoPortraitDetected("未能分离连续的完整主讲")
-        mask = _refine(frame, gray, alpha)
-        yield cv2.merge((*cv2.split(frame), mask))
-        previous, current = current, following
+    workers = min(4, (os.cpu_count() or 1)//4)
+    for i, (image, left, alpha) in enumerate(_ordered(_windows(predictions), workers)):
+        if observe is not None and left is not None:
+            observe(i, left, alpha)
+        yield image
 
 
 if __name__ == "__main__":

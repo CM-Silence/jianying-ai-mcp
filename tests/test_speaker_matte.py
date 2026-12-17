@@ -62,6 +62,34 @@ class WholePresenterTests(TestCase):
         stable = matte._temporal(current, left, right)
         self.assertEqual((stable >= 128).tolist(), [[True, True, False, True, False]])
 
+    def test_edge_work_is_bounded_ordered_and_preserves_the_serial_result(self):
+        frames = []
+        for i in range(17):
+            frame = np.full((96, 54, 3), i, np.uint8)
+            alpha = np.zeros((48, 27), np.uint8)
+            alpha[8:, 9+i%3:19+i%3] = 255
+            frames.append((frame, alpha, alpha))
+
+        def run(cores):
+            read, checked = [], []
+
+            def predicted():
+                for i, item in enumerate(frames):
+                    read.append(i)
+                    yield item
+
+            with patch.object(matte.os, "cpu_count", return_value=cores), patch.object(matte, "_network"), \
+                 patch.object(matte, "_infer", return_value=predicted()):
+                layers = matte.whole_frames([], observe=lambda i, *_: checked.append(i))
+                first = next(layers)
+                self.assertLessEqual(len(read), 7)
+                pixels = np.stack([first, *layers])
+            self.assertEqual(checked, list(range(1, len(frames))))
+            self.assertEqual(pixels[:, 0, 0, 0].tolist(), list(range(len(frames))))
+            return pixels
+
+        self.assertTrue(np.array_equal(run(1), run(20)))
+
     def test_lower_edge_and_detached_hand_are_preserved_in_original_coordinates(self):
         image = np.zeros((96, 54, 3), np.uint8)
         image[:, :, 1] = 120
