@@ -210,8 +210,8 @@ async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Cont
     同一取段内出现新的子主题时，subtopics 填各新子主题首句的源字幕原编号，如 first=5,last=10,subtopics=[8]。
     换文件不另设分镜。先看 topics 的内容顺序，再按 checks.listen 和 speaker_review.splices 复听同题拼接。
     编辑在进料中登记可选 illustrations 或 illustration_catalog_path。示意画面不作证据，生产表单不填素材、权限或动效。
-    默认不抠人。编辑在进料的 explains 里登记示意画面能多说明的细节、变化或同款对照。缺项保留主讲。
-    按 checks.scene_review.watch 的 reason、change_s 或 context_s 复核原话与画面。longest_camera_only 只供复看，不据此硬填画面。
+    编辑用 explains 登记能补充的细节、变化、对照或实物色样。分工跟到小结，条件跟到结果。缺成对条件或可靠前景时不自动抠人。
+    动作声用已登记的 action_sounds。按 checks.scene_review.watch 的 reason、presenter_s、sounds 和同级的 checks.scene_review.label_sounds 复核。longest_camera_only 只供复看。
     保留主体和条件，原话由工具读取。需要一个 claim，decision 还要 evidence，tutorial 需 step、result，
     case 需 evidence、result，correction 需 myth、evidence，demo 需 operation、result 和已授权操作画面。
     缺项留缺。recheck 只定位可能命中的句子，必须复核原话再补表。checks.listen 列出切点与两侧源时码。

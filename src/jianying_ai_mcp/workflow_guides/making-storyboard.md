@@ -2,7 +2,7 @@
 
 先写出观众此刻想弄清的小问题，再按话题或子话题划分内容分镜。一条录音中途换问题，可以只换景别，保留连续原声。多条录音共同答一个问题，换素材时延续原构图和字幕位置，检查视线、姿态与气口。接点不另起标题、推镜或提示音。只在补画面能提供新细节时才切走主讲。同栏目口播用 `assemble_series_episode` 的 `topic`、`subtopics` 表达这两种关系，按 `checks.listen` 的双侧时码复看。
 
-默认保留完整主讲，不自动抠人。栏目编辑在 `illustrations` 或共用的 `illustration_catalog_path` 里登记 `explains`，说明一个可见细节、一次状态变化或同款商品的两种呈现。没有新增信息就让主讲讲完。按 `checks.scene_review.watch` 的 `reason` 核对原话、画面和字幕，`change_s` 或 `context_s` 标明变化发生的成片时间。
+栏目编辑在 `illustrations` 或共用的 `illustration_catalog_path` 中用 `explains` 说明可见的新信息，另可登记 `action_sounds`。分工跟到小结，条件跟到结果。单句细节可以留在主讲旁边。缺成对条件或可靠前景时不自动抠人。按 `checks.scene_review.watch` 的 `reason` 核对原话与画面，`change_s`、`context_s`、`presenter_s`、`sounds` 给出复看位置。
 
 在 `dialogue_cut_review.joins` 中核对上一句的收尾、下一句的开口和画面何时切换。遇到 `dialogue_pause_required`，复听建议的源时码，留住人物的尾音和自然呼吸。在修改后的时间线上重新对齐配画、音效和字幕。核对转折时从上一句开始播放，一直听到下一句。
 
