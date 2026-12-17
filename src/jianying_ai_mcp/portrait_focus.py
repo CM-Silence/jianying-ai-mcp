@@ -127,7 +127,68 @@ def _predictions(reader, session, w, h, frames):
             yield pending.popleft().result()
 
 
-def _stable_frames(reader, session, w, h, frames):
+class EdgeWatch:
+    """Locate local losses and quick reversals hidden by a whole-person average.
+
+    Measurements concern the aligned matte, before styling or compositing. A moving
+    hand can also trigger a peak. Use them as seek points, never as a quality score.
+    """
+
+    def __init__(self, *, outline=False):
+        self.outline = outline
+        self.peaks = {}
+        self.recent = deque(maxlen=3)
+
+    def _peak(self, kind, area, frame, since=None):
+        _, score, _, (x, y) = cv2.minMaxLoc(area)
+        if score <= self.peaks.get(kind, {}).get("fraction", 0):
+            return
+        h, w = area.shape
+        self.peaks[kind] = {"frame": frame, "fraction": round(score, 5),
+                            "mask_xy": [round((x+.5)/w, 3), round((y+.5)/h, 3)]}
+        if since is not None:
+            self.peaks[kind]["since_frame"] = since
+
+    @staticmethod
+    def preview(image):
+        h, w = image.shape
+        scale = min(1., 240/min(h, w), 480/max(h, w))
+        size = (max(1, round(w*scale)), max(1, round(h*scale)))
+        return cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+
+    def observe(self, frame, previous, current, coverage=None):
+        if self.outline:
+            # _outlined draws around the 128 contour. Threshold at source resolution:
+            # a one-pixel jump can disappear when the soft matte is averaged first.
+            previous, current = (cv2.threshold(mask, 127, 255, cv2.THRESH_BINARY)[1] for mask in (previous, current))
+        before, after = self.preview(previous), self.preview(current)
+        side = max(7, round(.1*min(after.shape)) | 1)
+        weight = None if coverage is None else cv2.resize(coverage, after.shape[::-1], interpolation=cv2.INTER_AREA)
+
+        def area(a, b):
+            difference = cv2.subtract(a, b)
+            if weight is not None:
+                difference = cv2.multiply(difference, weight, scale=1/255)
+            return cv2.boxFilter(difference, cv2.CV_32F, (side, side), borderType=cv2.BORDER_CONSTANT)/255
+
+        loss, gain = area(before, after), area(after, before)
+        self._peak("loss", loss, frame)
+        for earlier, lost, gained in self.recent:
+            reversal = cv2.max(cv2.min(lost, gain), cv2.min(gained, loss))
+            self._peak("reversal", reversal, frame, earlier)
+        self.recent.append((frame, loss, gain))
+
+
+def program_edges(peaks, start_s, fps, rate=1.):
+    """The same cached matte can be used at different positions and speeds."""
+    def clock(frame):
+        return round(start_s + frame/(fps*rate), 3)
+    return {key: {**event, "program_s": clock(event["frame"]),
+                  **({"since_s": clock(event["since_frame"])} if "since_frame" in event else {})}
+            for key, event in peaks.items()}
+
+
+def _stable_frames(reader, session, w, h, frames, *, watch=None):
     predictions = _predictions(reader, session, w, h, frames)
     previous, current = None, next(predictions, None)
     for index in range(frames):
@@ -142,6 +203,8 @@ def _stable_frames(reader, session, w, h, frames):
                 alpha = np.clip(alpha, np.minimum(left, right), np.maximum(left, right))
             mask, prior = alpha >= 128, left >= 128
             change = np.count_nonzero(mask ^ prior) / max(1, np.count_nonzero(mask | prior))
+            if watch is not None:
+                watch(index, left, alpha)
         yield current[0], alpha, change
         previous, current = (current[0], current[1], alpha), following
 
@@ -228,12 +291,20 @@ def _render(settings, folder, clip, width, height, fps, options):
                "-framerate", str(fps), "-i", "pipe:0", "-an", *ALPHA_MOV, str(folder / "foreground.mov")]
     placement = None
     worst_change, worst_frame = 0., 0
+    watch = EdgeWatch(outline=True)
+
+    def visible_edges(index, previous, current):
+        if placement:
+            limit = placement[2] if options["framing"] == "upper_body" else h
+            watch.observe(index, previous[:limit], current[:limit])
+
     missing = 0
     log_path = folder / "ffmpeg.log"
     try:
         with (log_path.open("wb") as log, _pipe(decoder, log, stdout=subprocess.PIPE) as reader,
               _pipe(encoder, log, stdin=subprocess.PIPE) as writer):
-            for index, (frame, alpha, change) in enumerate(_stable_frames(reader.stdout, session, w, h, frames)):
+            stable = _stable_frames(reader.stdout, session, w, h, frames, watch=visible_edges)
+            for index, (frame, alpha, change) in enumerate(stable):
                 if change > worst_change:
                     worst_change, worst_frame = change, index
                 if np.count_nonzero(alpha >= 128) < .012 * alpha.size:
@@ -259,7 +330,7 @@ def _render(settings, folder, clip, width, height, fps, options):
                                  f"最大轮廓变化 {worst_change:.0%}（镜内 {worst_frame/fps:.2f} 秒）。请换用稳定区间。")
     log_path.unlink()
     (folder / "placement.json").write_text(json.dumps(placement[0]), encoding="utf-8")
-    review = {"frames_checked": frames, "fps": fps, "worst_frame": worst_frame,
+    review = {"frames_checked": frames, "fps": fps, "worst_frame": worst_frame, "edge_watch": watch.peaks,
               "worst_at_seconds": round(worst_frame / fps, 3), "max_aligned_change": round(worst_change, 4)}
     (folder / "temporal.json").write_text(json.dumps(review), encoding="utf-8")
 
@@ -271,7 +342,7 @@ def portrait_layers(settings, clip, width, height, fps, options):
     stat = source.stat()
     # A change of screen position only moves the editable track. Reuse the same matte and plate.
     centered = {**options, "x": .5, "y": 1.}
-    key = [5, str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
+    key = ["contour-v1", str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
            clip["source_duration"], width, height, fps, centered]
     digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:32]
     root = settings.work_root / "portrait_focus"
@@ -293,9 +364,14 @@ def portrait_layers(settings, clip, width, height, fps, options):
     x, y, w, h = rect
     scale = max(w / width, h / height)
     background = {**clip, "source": str(folder / "background.mp4"), "source_start": 0}
+    review = json.loads((folder / "temporal.json").read_text(encoding="utf-8"))
+    rate = clip["source_duration"]/clip["duration"]
+    start = clip["start"]/1e6
+    review["worst_program_s"] = round(start + review["worst_frame"]/(fps*rate), 3)
+    review["edge_watch"] = program_edges(review["edge_watch"], start, fps, rate)
     foreground = {"source": str(folder / "foreground.mov"), "start": clip["start"], "duration": clip["duration"],
                   "source_start": 0, "source_duration": clip["source_duration"], "volume": 0, "_overlay_alpha": True,
-                  "_temporal_review": json.loads((folder / "temporal.json").read_text(encoding="utf-8")),
+                  "_temporal_review": review,
                   "panel_rect": rect, "clip": {"scale_x": scale, "scale_y": scale,
                   "transform_x": (2 * x + w) / width - 1, "transform_y": 1 - (2 * y + h) / height}}
     return background, foreground

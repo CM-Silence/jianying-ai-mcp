@@ -102,7 +102,8 @@ class BoardIntegrationTests(TestCase):
             path = folder/"board.mov"
             path.write_bytes(b"verified")
             (folder/"layer.json").write_text(json.dumps(
-                dict(sha256=_digest(path), side="left", frames_checked=81)), encoding="utf8")
+                dict(sha256=_digest(path), side="left", frames_checked=81,
+                     edge_watch={"loss": {"frame": 10, "program_s": 6.7}})), encoding="utf8")
         with patch("jianying_ai_mcp.scene_depth._create", side_effect=create) as render:
             tracks, report = self.assemble()
             self.assertEqual(tracks[1]["name"], "分镜图板")
@@ -118,6 +119,8 @@ class BoardIntegrationTests(TestCase):
                 self.assertLess(max(k["time"] for k in clip["keyframes"]), clip["duration"])
             watch = report_scenes(report, 272)["watch"][0]
             self.assertEqual((watch["touch_s"], watch["foreground_exit_s"]), (6.367, 7.5))
+            self.assertEqual(watch["edge_watch"]["loss"]["program_s"], 6.7)
+            self.assertNotIn("edge_watch", scene_state(report)[0])
             self.assertEqual(scene_state(report), scene_state(self.assemble()[1]))
             render.assert_called_once()
             Path(rear["source"]).write_bytes(b"changed")

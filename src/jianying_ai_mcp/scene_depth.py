@@ -14,7 +14,7 @@ from .caption_faces import _detect, video_range_frames
 from .draft_ops import native_position_keys
 from .edit_recipe import _digest
 from .media_info import parse_media_info
-from .portrait_focus import NoPortraitDetected, _pipe, _session, _stable_frames
+from .portrait_focus import EdgeWatch, NoPortraitDetected, _pipe, _session, _stable_frames, program_edges
 from .production_graphics import ProductionError
 from .scene_board import HEIGHT, WIDTH, artwork, draw
 from .scene_frames import encode_layer
@@ -50,9 +50,18 @@ def _mattes(settings, folder, actor, first, count):
            "-i", actor["source"], "-map", "0:V:0", "-an", "-vf",
            f"setpts=(PTS-STARTPTS)/{rate:.8f},fps=30,tpad=stop_mode=clone:stop_duration=0.10,scale=540:960:flags=area",
            "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"]
-    masks, drift = [], []
+    masks, drift, previous = [], [], [None]
+
+    def project(alpha, i):
+        return cv2.warpAffine(alpha, _camera(actor, start+i*rate*1e6/30), (WIDTH//2, HEIGHT//2))
+
+    def aligned(i, prior, _):
+        # The panel coverage is known only after choosing the clearer side.
+        previous.append(EdgeWatch.preview(project(prior, i)))
+
     with TemporaryFile(dir=folder) as log, _pipe(cmd, log, stdout=subprocess.PIPE) as decoder:
-        for i, (frame, alpha, change) in enumerate(_stable_frames(decoder.stdout, session, 540, 960, count)):
+        stable = _stable_frames(decoder.stdout, session, 540, 960, count, watch=aligned)
+        for i, (frame, alpha, change) in enumerate(stable):
             if change > .35 or np.count_nonzero(alpha > 128) < .05*alpha.size:
                 raise NoPortraitDetected("人像轮廓不连续")
             if i in (3, count//2, count-4):
@@ -64,13 +73,11 @@ def _mattes(settings, folder, actor, first, count):
                 w, h = (r-l)*160, (b-t)*288
                 if np.mean(alpha[round(y-h):round(y+h), round(x-w):round(x+w)] >= 192) < .98:
                     raise NoPortraitDetected("面部未被轮廓完整保护")
-            matrix = _camera(actor, start+i*rate*1e6/30)
-            mask = cv2.warpAffine(alpha, matrix, (WIDTH//2, HEIGHT//2))
-            masks.append(mask)
+            masks.append(project(alpha, i))
             drift.append(change)
         if decoder.wait():
             raise ProductionError("背景图板未读到完整主讲")
-    return np.stack(masks), float(max(drift))
+    return np.stack(masks), float(max(drift)), previous
 
 
 def _space(masks, notes):
@@ -108,16 +115,25 @@ def _create(settings, folder, actor, row, panel):
     if frame is None:
         raise ProductionError("示意板源帧不可用")
     planes = artwork(frame[1], board)
-    masks, change = _mattes(settings, folder, actor, press, count)
+    masks, change, previous = _mattes(settings, folder, actor, press, count)
     side = _space(masks, len(planes[2]))
     x, y, w, h = panel["panel_rect"]
     u, v = board["contact"]
     origin = (x+w*u, y+h*v)
     path = folder / "board.mov"
-    frames = (_behind(draw(planes, i, count, origin, side), mask) for i, mask in enumerate(masks))
-    encode_layer(settings, path, (WIDTH, HEIGHT), frames, alpha=True)
+    watch = EdgeWatch()
+
+    def frames():
+        for i, mask in enumerate(masks):
+            layer = draw(planes, i, count, origin, side)
+            if i:
+                watch.observe(i, previous[i], mask, coverage=layer[:, :, 3])
+            yield _behind(layer, mask)
+
+    encode_layer(settings, path, (WIDTH, HEIGHT), frames(), alpha=True)
     info = {"sha256": _digest(path), "side": "left" if side == -1 else "right",
-            "frames_checked": count, "max_aligned_change": round(change, 4)}
+            "frames_checked": count, "max_aligned_change": round(change, 4),
+            "edge_watch": program_edges(watch.peaks, press/30, 30)}
     (folder/"layer.json").write_text(json.dumps(info), encoding="utf8")
 
 
@@ -126,7 +142,7 @@ def _render(settings, actor, row, panel):
     scene = row["speaker_scene"]
     first, end = scene["frames"]
     press = first + scene["board"]["at"]
-    key = [1, _digest(Path(actor["source"])), _digest(Path(row["source"])), scene["board"],
+    key = ["contour-v1", _digest(Path(actor["source"])), _digest(Path(row["source"])), scene["board"],
            first, end, panel["panel_rect"],
            {k: actor.get(k) for k in ("source_start", "source_duration", "start", "duration", "clip", "keyframes")}]
     cache = settings.work_root / "scene_board"

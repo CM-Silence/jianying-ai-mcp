@@ -25,13 +25,14 @@ def compact(scene):
     if "board" in scene:
         return {**scene, "board": {"at": scene["board"]["at"]}}
     if "product" in scene:
-        return {**scene, "product": {k: v for k, v in scene["product"].items() if k != "outline"}}
+        return {**scene, "product": {k: v for k, v in scene["product"].items() if k not in ("outline", "holes")}}
     return scene
 
 
-def report_scenes(report, total):
+def report_scenes(report, total, planned=()):
     """Report on the assembled layers, including rendering-time downgrades."""
     scenes = report.get("illustrations", [])
+    purposes = {(s["topic"], tuple(s["frames"])): s["reason"] for s in planned if s.get("reason")}
     occupied = [m["frames"] for m in report.get("marks", [])]
     cues, topics = [], set()
     used = 0
@@ -43,6 +44,13 @@ def report_scenes(report, total):
         actual = scene.get("move") if not scene.get("fallback") else None
         cue = {"topic": scene["topic"], "start_s": _clock(a), "end_s": _clock(b),
                "treatment": actual or scene["style"]}
+        if "purpose" in scene:
+            cue["purpose"] = scene["purpose"]
+            if reason := purposes.get((scene["topic"], (a, b))):
+                cue["reason"] = reason
+        matte = scene.get("temporal") or scene.get("board_review") or {}
+        if matte.get("edge_watch"):
+            cue["edge_watch"] = matte["edge_watch"]
         if scene.get("fallback"):
             cue["review"] = scene["fallback"]
             if scene.get("move") == "board":
@@ -51,8 +59,10 @@ def report_scenes(report, total):
             cue["enter_s"] = _clock(a-scene["lead_frames"])
         elif actual == "ink":
             cue["match_s"] = _clock(b)
-        elif actual == "print" and "product" in scene:
+        elif actual in ("print", "alternatives") and "product" in scene:
             cue["context_s"] = _clock(a+scene["product"]["at"])
+        elif "change_at" in scene:
+            cue["change_s"] = _clock(a+scene["change_at"])
         elif actual == "swatch" and scene.get("chip_starts"):
             cue["color_s"] = _clock(a+min(scene["chip_starts"]))
         elif actual == "board":

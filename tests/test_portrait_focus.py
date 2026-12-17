@@ -78,7 +78,7 @@ class PortraitFocusTests(unittest.TestCase):
 
     def test_temporal_matte_repairs_one_frame_dropout_and_distant_specks(self):
         from io import BytesIO
-        from jianying_ai_mcp.portrait_focus import _stable_frames
+        from jianying_ai_mcp.portrait_focus import EdgeWatch, _stable_frames
         frames = 7
         frame = np.zeros((96, 80, 3), np.uint8)
         healthy = np.zeros(frame.shape[:2], np.uint8)
@@ -86,11 +86,59 @@ class PortraitFocusTests(unittest.TestCase):
         noisy = healthy.copy()
         noisy[2:4, 2:4] = 255
         masks = [noisy, noisy, healthy * 0, noisy, noisy, noisy, noisy]
+        watch = EdgeWatch()
         with patch("jianying_ai_mcp.portrait_focus._matte", side_effect=masks):
-            stable = list(_stable_frames(BytesIO(frame.tobytes()*frames), None, 80, 96, frames))
+            stable = list(_stable_frames(BytesIO(frame.tobytes()*frames), None, 80, 96, frames, watch=watch.observe))
+        self.assertEqual(watch.peaks, {})
         self.assertEqual(len(stable), frames)
         self.assertTrue(all(np.array_equal(matte, healthy) for _, matte, _ in stable))
         self.assertTrue(all(change == 0 for _, _, change in stable))
+
+    def test_local_edge_loss_can_reverse_while_the_global_change_is_small(self):
+        from io import BytesIO
+        from jianying_ai_mcp.portrait_focus import EdgeWatch, _stable_frames, program_edges
+        good = np.zeros((128, 128), np.uint8)
+        good[6:122, 16:112] = 255
+        lost = good.copy()
+        lost[55:65, 16:22] = 0
+        watch = EdgeWatch()
+        with patch("jianying_ai_mcp.portrait_focus._matte", side_effect=[good, good, lost, lost, good, good]):
+            stable = list(_stable_frames(BytesIO(bytes(128*128*3*6)), None, 128, 128, 6, watch=watch.observe))
+        self.assertLess(max(v for _, _, v in stable), .01)
+        self.assertGreater(watch.peaks["loss"]["fraction"], .3)
+        self.assertLess(watch.peaks["loss"]["mask_xy"][0], .2)
+        event = program_edges(watch.peaks, 10., 25, 2.)["reversal"]
+        self.assertEqual((event["since_s"], event["program_s"]), (10.04, 10.08))
+        self.assertEqual(program_edges(watch.peaks, 2., 25)["loss"]["program_s"], 2.08)
+        self.assertNotIn("program_s", watch.peaks["loss"])
+
+    def test_outline_is_measured_at_native_threshold_before_resizing(self):
+        from jianying_ai_mcp.portrait_focus import EdgeWatch
+        watch = EdgeWatch(outline=True)
+        original = np.full((960, 540), 129, np.uint8)
+        changed = original.copy()
+        changed[320:450, 312] = 127
+        watch.observe(1, original, changed)
+        watch.observe(2, changed, original)
+        self.assertGreater(watch.peaks["reversal"]["fraction"], .01)
+        soft = EdgeWatch()
+        soft.observe(1, original, changed)
+        self.assertLess(soft.peaks.get("loss", {}).get("fraction", 0), .001)
+
+    def test_edge_review_excludes_hidden_areas_and_unrelated_motion(self):
+        from jianying_ai_mcp.portrait_focus import EdgeWatch
+        watch = EdgeWatch()
+        mask = np.zeros((120, 90), np.uint8)
+        left, right = mask.copy(), mask.copy()
+        left[40:60, 10:25] = right[40:60, 65:80] = 255
+        watch.observe(1, left, mask, coverage=right)
+        self.assertFalse(watch.peaks)
+        watch.observe(2, left, mask)
+        watch.observe(3, mask, right)
+        watch.observe(4, right, right)
+        watch.observe(5, right, right)
+        watch.observe(6, mask, left)
+        self.assertEqual(set(watch.peaks), {"loss"})
 
     def test_parallel_prediction_is_bounded_and_never_reorders_source_frames(self):
         from io import BytesIO
