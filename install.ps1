@@ -1,5 +1,5 @@
 # One-time Windows x64 installation. The editor environment and client configs live in this checkout.
-param([switch]$Codex, [switch]$ConfigureOnly)
+param([switch]$Codex, [switch]$ConfigureOnly, [switch]$WholePresenter)
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 if (-not $env:UV_PROJECT_ENVIRONMENT) { $env:UV_PROJECT_ENVIRONMENT = Join-Path $repo 'runtime/python' }
@@ -12,6 +12,7 @@ function Register-JianyingCodex {
 }
 if ($ConfigureOnly) {
     if (-not $Codex) { throw 'Use -ConfigureOnly with -Codex.' }
+    if ($WholePresenter) { throw 'Remove -ConfigureOnly to install the optional presenter model.' }
     Register-JianyingCodex
     exit 0
 }
@@ -41,6 +42,8 @@ if (-not $useSystemUv) {
 } else {
     $uvPath = $uv.Source
 }
-& $uvPath run --project $repo --locked --python 3.12 --no-dev jianying-ai-mcp setup
+$setupOptions = @()
+if ($WholePresenter) { $setupOptions += '--whole-presenter' }
+& $uvPath run --project $repo --locked --python 3.12 --no-dev jianying-ai-mcp setup @setupOptions
 if ($LASTEXITCODE -eq 0 -and $Codex) { Register-JianyingCodex }
 exit $LASTEXITCODE

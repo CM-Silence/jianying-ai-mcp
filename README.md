@@ -6,7 +6,7 @@
 
 在 **Windows x64** 上，把下面这段发给能操作本机终端的 Agent。链接已指定带一键配置的分支。
 
-> 请安装 https://github.com/CM-Silence/jianying-ai-mcp/tree/feat/hey-inspired-editing ，按 README「给 AI 的安装指令」直接执行。为当前客户端配置 jianying-ai MCP 和 jianying-ai-editor Skill，保留已有设置。完成后实际调用能力查询，分别报告本机服务、客户端加载和离线转写的验证结果。
+> 请安装 https://github.com/CM-Silence/jianying-ai-mcp/tree/feat/hey-inspired-editing ，按 README「给 AI 的安装指令」直接执行。为当前客户端配置 jianying-ai MCP 和 jianying-ai-editor Skill，保留已有设置。安装时加 -WholePresenter 启用口播人物分层。完成后实际调用能力查询，分别报告本机服务、客户端加载、离线转写和人物模型的验证结果。
 
 已在仓库根目录的 Codex 用户只需运行一条 PowerShell 命令。
 
@@ -15,6 +15,8 @@
 ```
 
 首次安装需联网下载运行时、浏览器、字体和离线模型。脚本会验证本机 stdio 服务，再配置当前用户的 Codex 和 Skill。**保留仓库目录**，客户端依赖其中的绝对路径。已有运行时只需重新接入时，用 `.\install.ps1 -Codex -ConfigureOnly`。
+
+如果栏目需要**换背景时保留完整人物和手势**，首次安装用 `.\install.ps1 -Codex -WholePresenter`。已有运行时只需执行 `.\runtime\python\Scripts\python.exe -B -m jianying_ai_mcp.speaker_matte --install`。该选项从[上游发行页](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)下载约 15 MB 的模型并校验摘要，见[第三方说明](THIRD_PARTY_NOTICES.md)。能力查询中的 `installation.whole_presenter.ready` 标明本机模型是否通过校验。装配时离线处理，缺模型仍能使用原画。
 
 [其他客户端](#其他客户端) · [验证与排错](#验证与排错) · [同栏目批量口播](docs/series_workflow.md) · [完整工具表](#mcp-工具)
 
@@ -35,7 +37,7 @@ Set-Location -LiteralPath $repo
 
 ### 2. 选择当前宿主
 
-**Codex 桌面端或 CLI** 在仓库根目录运行 `.\install.ps1 -Codex`。等进程退出，非零退出码先排错。成功后直接进入[验证与排错](#验证与排错)。
+**Codex 桌面端或 CLI** 在仓库根目录运行 `.\install.ps1 -Codex`。若需要口播人物分层，按上面的一句话指令加 `-WholePresenter`，其他宿主也支持这一参数。等进程退出，非零退出码先排错。成功后直接进入[验证与排错](#验证与排错)。
 
 - 安装器用 `runtime/installed/codex-mcp.toml` 配置 `$CODEX_HOME/config.toml`，未设置 `CODEX_HOME` 时使用 `~/.codex/config.toml`。仅管理 `jianying-ai` 条目，保留其他服务器、注释、环境变量和超时。
 - 完整复制 [jianying-ai-editor](skills/jianying-ai-editor/) 到 `~/.agents/skills/jianying-ai-editor/`。重复运行会跳过相同内容。更新已管理的内容时，输出 `backups` 列出旧版本。发现同名自定义配置或手改 Skill 时停止并保留本地版本。
@@ -63,7 +65,7 @@ if ($LASTEXITCODE -ne 0) { throw '本机 MCP 能力查询失败' }
 ```
 
 2. **客户端加载**。有 Codex CLI 时运行 `codex mcp get jianying-ai` 核对注册。重载宿主或开启新会话，从宿主工具列表实际调用 `get_jianying_capabilities`，并确认 Skill 列表可找到 `jianying-ai-editor`。如需用户批准启动或重开会话，将这一步明确标为待验证。
-3. **交付结果**。返回仓库位置、配置和 Skill 路径、本机查询与宿主验证结果，以及 `paths.draft_root`、`installation.local_asr.ready`。缺少离线模型时单独报告。网页会话无法操作本机时，说明需要本机终端。
+3. **交付结果**。返回仓库位置、配置和 Skill 路径、本机查询与宿主验证结果，以及 `paths.draft_root`、`installation.local_asr.ready`、`installation.whole_presenter.ready`。可选模型下载失败时基础安装仍能完成，按能力查询单独报告。网页会话无法操作本机时，说明需要本机终端。
 
 | 现象 | 处理 |
 | --- | --- |
@@ -91,7 +93,9 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
-**拿掉这处画面，观众会少看懂什么？** 配方 1.9.1 默认保留完整主讲，不自动抠人。只有能看清一个细节、一次变化或同一商品的两种拍法，才考虑插入示意画面。没有合适镜头可以直接装配。栏目编辑可按[示例清单](examples/series/illustrations.json)登记已核对的素材及 `explains`，在进料中指定 `illustration_catalog_path`。生产表单不变。按 `checks.scene_review.watch` 复看每处取舍，详见[搭配规则与同声对照](docs/series_scenes.md)。
+**这段话讲完了吗？** 配方 1.10.1 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。动作声只跟已核准的动作，取消动作也会撤下对应音效。
+
+栏目编辑可把[细节与变化](examples/series/illustrations.json)或[分工、条件、配色和动作声](examples/series/continuity.json)登记到 `illustration_catalog_path` 指定的本地清单。没有合适素材也能装配。生产 Agent 仍填同一份事实表，按 `checks.scene_review.watch` 复看新增信息、字幕和声音落点。详见[搭配规则与实测](docs/series_scenes.md)。
 
 以下脚本设计和开场对照用于自由剪辑。
 

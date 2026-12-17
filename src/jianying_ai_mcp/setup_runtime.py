@@ -103,7 +103,19 @@ def write_client_configs(root: Path, executable: str, env: dict[str, str]) -> di
     return {**paths, "codex_config": str(path)}
 
 
-def setup() -> dict:
+def _presenter(install: bool) -> dict:
+    """Ordinary setup only checks the optional model. Never fetch it at render time."""
+    from .speaker_matte import available, install_model, model_path
+
+    if not install and not available():
+        return {"ready": False, "fallback": "保留完整主讲原画"}
+    try:
+        return {"ready": True, "path": str(install_model() if install else model_path())}
+    except (OSError, ValueError) as exc:
+        return {"ready": False, "reason": str(exc), "fallback": "保留完整主讲原画"}
+
+
+def setup(*, whole_presenter: bool = False) -> dict:
     from ffmpeg import init as init_ffmpeg
 
     root = openfilm_runtime.runtime_home()
@@ -124,12 +136,7 @@ def setup() -> dict:
     desktop = _desktop(root)
     from .managed_fonts import install_fonts
     install_fonts(root)
-    # A missing optional model must not break ordinary talking-head assembly.
-    from .speaker_matte import install_model
-    try:
-        portrait = {"ready": True, "path": str(install_model())}
-    except (OSError, ValueError) as exc:
-        portrait = {"ready": False, "reason": str(exc), "fallback": "保留完整主讲原画"}
+    portrait = _presenter(whole_presenter)
     env = {
         "JIANYING_RUNTIME_HOME": str(root),
         "JIANYING_MCP_WORK_ROOT": str(Path(os.environ.get("JIANYING_MCP_WORK_ROOT") or root / "work").resolve()),

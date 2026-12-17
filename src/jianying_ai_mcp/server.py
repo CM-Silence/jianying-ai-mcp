@@ -18,7 +18,7 @@ mcp = FastMCP(
         "提供视频、图片、带时间码的对白、音乐和音效信息，以及剪辑、渲染与检查工具。"
         "同栏目批量口播优先用 assemble_series_batch，单期用 assemble_series_episode。只填事实和源字幕编号。"
         "按小问题给 topic 编号，同题跨素材沿用同号，段内换子主题用 subtopics 标首句。不要现场设计动效、混音、写 HTML、搜库或做开场对照。"
-        "默认保留完整主讲，不自动抠人。只用编辑登记了 explains 的示意镜头。按 checks.scene_review.watch 复核新增信息。"
+        "用编辑登记了 explains 的画面讲完一组意思。缺成对条件或可靠前景时不自动抠人。按 checks.scene_review.watch 复核动作和声音。"
         "缺事实、权限或关键演示时交复核。MP4 检查与编辑签收分开。以下自由剪辑指引只适用于常规任务。"
         "新口播按粗剪、美颜、配 BGM、加素材的顺序工作。先读完带时码的台词，用 plan_video_script(rough_cut_only=true) 检查气口。"
         "复听 cleanup_candidates，剪掉重录、口误、多余等待和无用铺垫，保留换题呼吸。锁定原声选段后设置主讲 beauty，"
@@ -110,7 +110,7 @@ def main() -> None:
     if command in {"-h", "--help", "help"}:
         print("jianying-ai-mcp [tools [工具名] | call 工具名 [--args JSON | --args-file 文件] | serve-http [--port 端口]]\n"
               "tools 和 call 可传 --url 连接本地 HTTP 服务。无子命令时启动 MCP stdio。\n"
-              "安装与验收命令有 setup、doctor、self-test、openfilm-status、install-openfilm 和 compile-episode。")
+              "安装与验收命令有 setup [--whole-presenter]、doctor、self-test、openfilm-status、install-openfilm 和 compile-episode。")
         return
     if command in {"tools", "call", "serve-http"}:
         from .client_cli import run_client, serve_http
@@ -121,7 +121,7 @@ def main() -> None:
         return
     if command == "setup":
         from .setup_runtime import setup
-        print(json.dumps(setup(), ensure_ascii=False, indent=2))
+        print(json.dumps(setup(whole_presenter="--whole-presenter" in sys.argv[2:]), ensure_ascii=False, indent=2))
         return
     if command == "doctor":
         from .config import Settings, compatibility_notice

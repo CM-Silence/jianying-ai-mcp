@@ -14,9 +14,21 @@ import numpy as np
 from jianying_ai_mcp import scene_presenter as scene
 from jianying_ai_mcp import speaker_matte as matte
 from jianying_ai_mcp.portrait_focus import NoPortraitDetected
+from jianying_ai_mcp.setup_runtime import _presenter
 
 
 class WholePresenterTests(TestCase):
+    def test_setup_is_opt_in_and_a_failed_download_leaves_the_camera_available(self):
+        with patch.object(matte, "available", return_value=False), \
+             patch.object(matte, "install_model", side_effect=[OSError("offline"), Path("verified.onnx")]) as fetch:
+            self.assertFalse(_presenter(False)["ready"])
+            fetch.assert_not_called()
+            issue = _presenter(True)
+            self.assertEqual((issue["ready"], issue["reason"]), (False, "offline"))
+            self.assertIn("主讲", issue["fallback"])
+            self.assertEqual(_presenter(True), {"ready": True, "path": "verified.onnx"})
+            self.assertEqual(fetch.call_count, 2)
+
     def test_only_explicit_setup_downloads_and_it_rejects_wrong_bytes(self):
         home = Path(self.enterContext(TemporaryDirectory()))
         data = b"pinned"
