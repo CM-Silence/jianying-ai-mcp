@@ -363,7 +363,10 @@ class AssemblyTests(TestCase):
         single = manager.get_tool("assemble_series_episode").parameters
         self.assertEqual(set(single["properties"]), {"intake_path", "form", "dry_run"})
         self.assertTrue(single["properties"]["dry_run"]["default"])
-        self.assertEqual(set(single["$defs"]["SeriesFacts"]["properties"]), {"facts", "content_type", "needs_cta"})
+        form = single["$defs"]["SeriesFacts"]
+        self.assertEqual(set(form["properties"]),
+                         {"facts", "content_type", "needs_cta", "candidate_id", "verified_readings"})
+        self.assertFalse(form["additionalProperties"])
         self.assertFalse(single["$defs"]["Fact"]["additionalProperties"])
         self.assertIn("SeriesJob", manager.get_tool("assemble_series_batch").parameters["$defs"])
         self.assertIsNotNone(manager.get_tool("replay_series_episode"))
