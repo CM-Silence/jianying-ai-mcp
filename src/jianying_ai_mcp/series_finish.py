@@ -533,8 +533,8 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
             "options": options, "stress": sorted(set(stress)), "hits": sorted(set(hits)), "tags": tags}
 
 
-def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=()) -> None:
-    """Called once for the winning order. All expensive work stays out of candidate ranking."""
+def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=()) -> list[str]:
+    """Finish the winning order and return the illustration decisions for an optional fallback."""
     timeline = audit["timeline"]
     beats = spec["beats"]
     inputs = set(spec.get("series_dependencies", []))
@@ -580,6 +580,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
             plan = _direct(job, row, cues)
             if audit["modules"]["picture"] == "camera":
                 plan["frame_clock"] = "floor"
+                if job.overrides.illustration_policy == "story":
+                    plan["continuous_framing"] = True
                 if (job.overrides.splice == "auto" and directions and row["join"] == "continue"
                         and not row["continuous_source"] and row.get("splice_audio", {}).get("status") == "quiet"):
                     left = timeline[row["scene"] - 2]
@@ -597,6 +599,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                 anchors = job.required_terms.get("evidence", [])
                 if anchors and any(all(w in c["text"] for w in anchors) for c in cues):
                     beat["caption"]["keywords"] = [w for w in anchors if 1 <= len(w) <= 10][:2]
+                if plan.get("continuous_framing") and (phrases := _parallel_conditions(row, cues)):
+                    beat["caption"]["keywords"] = list(dict.fromkeys([*beat["caption"]["keywords"], *phrases]))
             directions.append(plan)
             if not sound:
                 continue
@@ -614,8 +618,10 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
                 inputs.add(str(receipt))
                 audit["modules"]["accent"] = job.accent.resource_key
         spec["speaker_edit"] = directions
+        note_count = len(audit["notes"])
         illustrate(settings, job, spec, audit, cues_by_source, inputs, recent=recent)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
     if inputs:
         spec["series_dependencies"] = sorted(inputs)
+    return audit["notes"][note_count:] if speaker else []

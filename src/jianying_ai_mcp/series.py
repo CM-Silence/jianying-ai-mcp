@@ -1,6 +1,7 @@
 """One recurring-show entry point over plan_script → execute_script. Never exports or updates a draft."""
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from pathlib import Path
 from time import perf_counter
@@ -213,7 +214,7 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
     report = result.get("speaker_review")
     if ok and (report or "scene_state" in lock) and lock.get("timeline") and lock["modules"]["picture"] == "camera":
         report = report or {}
-        review = report_scenes(report, lock["timeline"][-1]["frames"][1])
+        review = report_scenes(report, lock["timeline"][-1]["frames"][1], lock.get("illustrations", ()))
         lock["checks"]["scene_review"] = review
         actual = scene_state(report)
         if replay and "scene_state" in lock and actual != lock["scene_state"]:
@@ -332,7 +333,20 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         if original_inputs:
             spec["series_dependencies"] = original_inputs
         audit["notes"].extend([*prep_notes, *catalog_notes])
-        finish(settings, resolved, spec, audit, folder, recent=recent)
+        # Outside decision shows a catalogue hit alone can enable the speaker pass.
+        # A rejected illustration must not change timing, emphasis or the mix.
+        fallback = None
+        if (form.content_type != "decision" and audit["modules"]["motion"] == "speaker"
+                and job.overrides.illustration_policy == "story" and not job.overrides.motion
+                and job.overrides.pace != "adaptive"):
+            fallback = deepcopy((spec, audit))
+        scene_notes = finish(settings, resolved, spec, audit, folder, recent=recent)
+        if fallback and not audit.get("illustrations"):
+            spec, audit = fallback
+            audit["notes"].extend(scene_notes)
+            audit["modules"]["motion"] = "still"
+            audit["notes"].append("示意镜头均未采用，恢复本配方的原始语速、字幕和混音")
+            finish(settings, resolved.model_copy(update={"illustrations": []}), spec, audit, folder, recent=recent)
         if scene_history := audit.pop("scene_history", None):
             pick["signature"].update(scene_history)
         plan = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False)
@@ -391,7 +405,7 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
     try:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
-                "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", VERSION):
+                "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

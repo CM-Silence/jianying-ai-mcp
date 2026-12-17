@@ -379,7 +379,7 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         notes.append("对比卡未满足口径、读时或构图条件，保留原话")
     # Merely pointing several shows at the same shelf must not re-time unrelated material.
     reviewed = (not proof and override.picture != "camera"
-                and any(a.rights == "cleared" and c.role in ("claim", "condition", "evidence", "step", "result")
+                and any(a.rights == "cleared" and a.supports(c.role, legacy=override.illustration_policy == "legacy")
                         and (not a.source_id or c.cue(a.source_id, a.cue))
                         and all(term in c.text for term in a.anchors)
                         for a in job.illustrations for c in ordered))

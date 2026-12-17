@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.8"
+VERSION = "1.9"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -83,6 +83,7 @@ class ProductFrame(Record):
     at_ms: int = Field(ge=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     outline: list[list[float]] = Field(min_length=3, max_length=160)
+    holes: list[list[list[float]]] = Field(default_factory=list, max_length=6)
     context_anchor: str = Field(min_length=2, max_length=24)
 
 
@@ -109,6 +110,15 @@ class BoardFrame(Record):
         return self
 
 
+class Explanation(Record):
+    """An editor's observable link between spoken words and a visual. Never displayed as copy."""
+
+    kind: Literal["detail", "change", "alternatives"]
+    anchor: str = Field(min_length=2, max_length=24)
+    detail: str = Field(min_length=3, max_length=100)
+    at_ms: int | None = Field(default=None, ge=0)
+
+
 class Illustration(Record):
     """Editor-reviewed visible action. It can illustrate speech but cannot prove a fact."""
 
@@ -118,6 +128,7 @@ class Illustration(Record):
     rights: Rights = "unknown"
     anchors: list[str] = Field(min_length=1, max_length=4)
     adds: str = Field(min_length=4, max_length=120)
+    explains: Explanation | None = None
     # Bounds of the action throughout the selected range, in the upright source.
     subject_box: list[float] = Field(min_length=4, max_length=4)
     start_ms: int = Field(ge=0, default=0)
@@ -132,6 +143,12 @@ class Illustration(Record):
     product: ProductFrame | None = None
     board: BoardFrame | None = None
 
+    def supports(self, role: str, *, legacy: bool) -> bool:
+        """An incidental keyword in the hook, verdict or qualification never calls for stock."""
+        if legacy:
+            return role in ("claim", "condition", "evidence", "step", "result")
+        return self.explains is not None and role in ("evidence", "step")
+
     @model_validator(mode="after")
     def check_action(self):
         x, y, r, b = self.subject_box
@@ -143,6 +160,21 @@ class Illustration(Record):
             raise ValueError("指定原话位置时须同时填写 source_id 和 cue")
         if self.end_ms is not None and self.end_ms <= self.start_ms:
             raise ValueError("镜头可用区间的终点须晚于起点")
+        if self.explains:
+            use = self.explains
+            if (use.anchor not in self.anchors or use.anchor not in self.adds
+                    or use.detail not in self.adds or use.detail in use.anchor):
+                raise ValueError("解释对象必须同时出现在 anchors 和 adds 中，新增细节须摘自 adds")
+            if use.kind == "change":
+                if use.at_ms is None or not self.end_ms or not self.start_ms < use.at_ms < self.end_ms:
+                    raise ValueError("可见变化需要标出有效区间内的变化时码")
+            elif use.at_ms is not None:
+                raise ValueError("仅变化镜头需要额外的变化时码")
+            if (use.kind == "alternatives") != bool(self.product):
+                raise ValueError("两种呈现需要经核对的同一物件及场景，不能作为普通细节插入")
+            if self.product and (use.anchor == self.product.context_anchor
+                                 or self.product.context_anchor not in self.adds):
+                raise ValueError("需在可见细节中分别标出两种呈现")
         if self.swatches and (len(self.swatches) < 3 or self.end_ms is None or
                               any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in self.swatches)):
             raise ValueError("swatches 需要在指定区间中点标记 3–5 个位于动作框内的实物色块坐标")
@@ -154,7 +186,9 @@ class Illustration(Record):
             if (not self.point or not self.end_ms or not self.start_ms <= obj.at_ms < self.end_ms
                     or len(self.anchors) < 2 or obj.context_anchor not in self.anchors
                     or self.swatches or self.lead_anchor
-                    or any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b) for p in obj.outline)):
+                    or any(not 3 <= len(ring) <= 160 for ring in obj.holes)
+                    or any(len(p) != 2 or not (x <= p[0] <= r and y <= p[1] <= b)
+                           for ring in [obj.outline, *obj.holes] for p in ring)):
                 raise ValueError("产品轮廓必须在已核对的源区间和动作框内，并分别标出物件、场景两处原话")
         if self.board:
             obj = self.board
@@ -211,6 +245,7 @@ class Overrides(Record):
     card: Literal["none", "compare"] | None = None
     motion: Literal["still", "pair_reveal", "speaker"] | None = None
     scene_motion: Literal["auto", "simple"] = "auto"
+    illustration_policy: Literal["story", "legacy"] = "story"
     pace: Literal["original", "adaptive"] | None = None
     splice: Literal["auto", "cut"] = "auto"
     sound: Literal["voice", "ducked"] | None = None

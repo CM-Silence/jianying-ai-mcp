@@ -50,6 +50,8 @@ class ActionSelectionTests(TestCase):
                       "topics": [dict(topic=i+1, frames=[i*150, (i+1)*150]) for i in range(6)]}
 
     def select(self, actions, *, recent=(), **overrides):
+        # These regression cases exercise explicit compatibility with 1.8 art direction.
+        overrides.setdefault("illustration_policy", "legacy")
         job = Intake(**self.data, illustrations=actions, overrides=overrides)
         inputs = set()
         illustrate(self.settings, job, self.spec, self.audit, self.cues, inputs, recent=recent)
@@ -62,6 +64,167 @@ class ActionSelectionTests(TestCase):
         self.assertLessEqual(sum(s["frames"][1]-s["frames"][0] for s in picked), 450)
         self.assertEqual(self.row["frames"], [0, 900])
         self.assertTrue(all(b["speed"] == 1 for b in self.spec["broll"]))
+
+    def story(self, actions):
+        job = Intake(**self.data, illustrations=actions)
+        self.assertEqual(job.overrides.illustration_policy, "story")
+        illustrate(self.settings, job, self.spec, self.audit, self.cues, set())
+
+    def explained(self, i=0, detail="左侧一行红字"):
+        word = self.words[i]
+        return dict(self.actions[i], adds=word + "显示" + detail,
+                    explains=dict(kind="detail", anchor=word, detail=detail))
+
+    def test_old_shelf_does_not_fill_a_story_on_word_hits_or_use_masks(self):
+        self.story(self.actions)
+        self.assertFalse(self.spec["broll"])
+        self.assertEqual(len(self.audit["notes"]), len(self.actions))
+        self.probe.assert_not_called()
+        self.assertFalse(self.audit.get("illustrations"))
+
+    def test_story_preserves_verdict_and_limits_and_rejects_repeated_details(self):
+        for role in ("question", "condition", "claim", "result", "operation"):
+            self.row["role"] = role
+            self.story([self.explained()])
+            self.assertFalse(self.spec["broll"])
+        self.probe.assert_not_called()
+        self.row["role"] = "evidence"
+        self.pages[0][1] = (150, 240, self.words[1]+"上方标签")
+        self.story([self.explained(), self.explained(1, "上方标签"), self.explained(2),
+                    self.explained(3, "相关画面"), self.explained(5, "右下角倒计时")])
+        picked = self.audit["illustrations"]
+        self.assertEqual([p["index"] for p in picked], [1, 5])
+        self.assertTrue(all(s["style"] in ("push", "pull", "stacked") and "move" not in s for s in picked))
+        self.assertIn("左侧一行红字", picked[0]["reason"])
+
+    def test_explanation_links_a_spoken_anchor_to_an_actual_catalogue_detail(self):
+        a = self.explained()
+        for change in [dict(anchor="承诺"), dict(detail="自己编的"), dict(at_ms=900), dict(kind="change")]:
+            with self.assertRaises(ValidationError):
+                Illustration(**dict(a, explains={**a["explains"], **change}))
+        with self.assertRaises(ValidationError):
+            SeriesFacts(content_type="case", facts=[], explains=a["explains"])
+
+    def test_split_negative_and_generic_decorations_do_not_qualify(self):
+        self.row["subtopics"].pop(0)
+        self.cues["a"][0]["text"] = "这一项不需要"
+        self.story([self.explained(1), self.explained(2, "丰富画面节奏"), self.explained(3, "背景氛围")])
+        self.probe.assert_not_called()
+        self.assertEqual(self.spec["broll"], [])
+
+    def test_change_has_to_be_visible_at_the_corresponding_line_with_time_to_read_it(self):
+        import numpy as np
+        def change(t):
+            item = self.explained(detail="红灯变绿")
+            return dict(item, end_ms=4500, explains=dict(item["explains"], kind="change", at_ms=t))
+        self.pages[0][:1] = [(0, 45, self.words[0]), (45, 90, "下一步")]
+        before = np.zeros((100, 150, 3), np.uint8)
+        outside = before.copy()
+        outside[:10] = 255
+        after = outside.copy()
+        after[22:33, 69:79, 1] = 180
+        with patch("jianying_ai_mcp.series_illustrations.video_range_frames",
+                   side_effect=[[], [(0., before), (1., before)], [(0., before), (1., outside)],
+                                [(0., before), (1., after)]]) as frames:
+            self.story([change(110), change(2000), change(2900), self.explained(),
+                        change(600), change(700), change(800), change(1000)])
+        self.assertEqual(frames.call_count, 4)
+        self.assertEqual(frames.call_args.args[0]["source_start"], 800_000)
+        self.assertEqual(len(self.spec["broll"]), 1)
+        chosen = self.audit["illustrations"][0]
+        self.assertEqual((chosen["index"], chosen["change_at"], chosen["purpose"]), (8, 30, "change"))
+
+    def example(self, connector="或者", first_end=33):
+        import hashlib
+
+        action = self.actions[1]
+        first, second = "单品图", "场景图"
+        self.cues["a"][1].update(text=first+connector+second, end_ms=9000)
+        self.pages[0][1:2] = [(150, 150+first_end, first), (150+first_end, 270, connector+second)]
+        return dict(action, anchors=[first, second], adds="单品图看清水壶，场景图显示壶嘴出水",
+                    explains=dict(kind="alternatives", anchor=first, detail="壶嘴出水"),
+                    motif="水壶", point=[.45, .39], end_ms=7100,
+                    product=dict(at_ms=2400, sha256=hashlib.sha256(b"").hexdigest(), context_anchor=second,
+                                 outline=[[.31, .23], [.65, .23], [.65, .57], [.31, .57]],
+                                 holes=[[[.54, .29], [.61, .29], [.61, .48], [.54, .48]]]))
+
+    def test_real_change_is_checked_at_the_source_marker_in_the_reviewed_region(self):
+        import cv2
+        import numpy as np
+        from jianying_ai_mcp.series_illustrations import _visible_change
+        path = self.root / "scan.avi"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 30, (160, 120))
+        if not writer.isOpened():
+            self.skipTest("本机 OpenCV 缺少 MJPG 编码")
+        try:
+            for t in range(90):
+                frame = np.zeros((120, 160, 3), np.uint8)
+                frame[32:56, 72:84, int(t >= 45)] = 220
+                writer.write(frame)
+        finally:
+            writer.release()
+        action = self.explained(detail="灯由蓝转绿")
+        def item(at):
+            return Illustration(**dict(action, source=str(path), start_ms=550, end_ms=2850,
+                                       explains=dict(action["explains"], kind="change", at_ms=at)))
+        self.assertTrue(_visible_change(path, item(1500)))
+        self.assertFalse(_visible_change(path, item(960)))
+        self.assertFalse(_visible_change(path, item(2210)))
+
+    def test_one_stable_product_example_needs_no_other_take_or_person_matte(self):
+        item = self.example()
+        self.story([item, self.explained(3), self.explained(4, "另一个号码")])
+        shot = self.audit["illustrations"][0]
+        self.assertEqual((shot["style"], shot["move"], shot["product"]["at"]), ("example", "alternatives", 33))
+        self.assertAlmostEqual(self.spec["broll"][0]["source_start"], 1.3)
+        self.assertEqual(self.audit["modules"]["illustrations"], ["example", "push"])
+        self.assertEqual(report_scenes(self.audit, 900)["watch"][0]["context_s"], 6.1)
+        self.assertNotIn("holes", compact(shot)["product"])
+        self.assertIn("holes", shot["product"])
+        rows = [dict(start_frame=a, end_frame=b, layout=item["layout"], speed=1, source_start=item["source_start"])
+                for item, (a, b) in zip(self.spec["broll"], [[150, 270], [600, 690]])]
+        bind_scenes(self.spec["speaker_edit"], rows)
+        for change in (dict(speed=2), dict(source_start=0), dict(layout=dict(rows[0]["layout"], rect=[0, 0, 1, 1]))):
+            with self.assertRaises(ProductionError):
+                bind_scenes(self.spec["speaker_edit"], [dict(rows[0], **change), rows[1]])
+
+    def test_wide_detail_cannot_crowd_out_a_later_comparison(self):
+        lesser = dict(self.explained(), subject_box=self.actions[1]["subject_box"])
+        self.story([lesser, self.example()])
+        self.assertEqual(self.audit["modules"]["illustrations"], ["example"])
+        self.assertEqual(self.audit["illustrations"][0]["index"], 2)
+        self.assertTrue(any("构图重复" in n for n in self.audit["notes"]))
+
+    def test_reserving_a_later_comparison_keeps_earlier_valid_detail_in_order(self):
+        self.story([self.example(), self.explained(), self.explained(4, "左边的批号")])
+        self.assertEqual(self.audit["modules"]["illustrations"], ["push", "example", "pull"])
+        self.assertEqual([p["at"] for p in self.spec["broll"]], [0, 5, 20])
+        plan, = self.spec["speaker_edit"]
+        self.assertEqual([s["topic"] for s in plan["illustrations"]], [1, 2, 5])
+        plan["continuous_framing"] = True
+        rows = [dict(start_frame=s["frames"][0], end_frame=s["frames"][1], layout=p["layout"],
+                     speed=1, source_start=p["source_start"]) for s, p in zip(plan["illustrations"], self.spec["broll"])]
+        bind_scenes([plan], rows)
+        plan["illustrations"][0]["move"] = "register"
+        with self.assertRaisesRegex(ProductionError, "装饰动效"):
+            bind_scenes([plan], rows)
+
+    def test_choice_must_be_spoken_with_time_for_both_examples_and_matching_geometry(self):
+        for speech, first_end in [("接着做", 36), ("或者", 12), ("和", 35), ("或许", 30),
+                                  ("还是两者都得做", 30), ("或者同时做", 31), ("或者都要", 46), ("不用做或者", 39)]:
+            with self.subTest(speech=speech, cut=first_end):
+                self.set_example_pages(speech, first_end)
+                self.assertFalse(self.spec["broll"])
+        item = self.example()
+        self.story([dict(item, rights="unknown"), dict(item, product=dict(item["product"], sha256="1"*64)),
+                    dict(item, point=[.58, .33]), dict(item, point=[.72, .23])])
+        self.assertFalse(self.spec["broll"])
+        with self.assertRaises(ValidationError):
+            Illustration(**dict(item, product=dict(item["product"], holes=[[[.23, .25]]])))
+
+    def set_example_pages(self, connector, first_end):
+        self.pages[0] = [(i*150, i*150+90, word) for i, word in enumerate(self.words)]
+        self.story([self.example(connector, first_end)])
 
     def test_example_shelf_is_valid_and_does_not_confer_rights(self):
         path = Path(__file__).resolve().parents[1] / "examples/series/illustrations.json"

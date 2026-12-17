@@ -101,12 +101,13 @@ class AssemblyTests(TestCase):
 
     def test_reviewed_actions_enable_other_speaking_recipes_and_respect_manual_or_real_proof(self):
         action = dict(source=OTHER, origin="provided", rights="cleared", anchors=["日期"],
-                      adds="手指向包装的批号", subject_box=[.42, .15, .60, .75])
+                      adds="包装上日期在批号右侧", subject_box=[.42, .15, .60, .75],
+                      explains=dict(kind="detail", anchor="日期", detail="在批号右侧"))
         for f in [form("claim", "step", "result", content="tutorial"),
                   form("result", "claim", "evidence", content="case"),
                   form("myth", "claim", "evidence", content="correction")]:
             self.assertEqual(self.build(f)[1]["modules"]["motion"], "still")
-            self.assertEqual(self.build(f, illustrations=[dict(action, anchors=["没有提到的细节"])])
+            self.assertEqual(self.build(f, illustrations=[dict(action, anchors=["日期", "没有提到的细节"])])
                              [1]["modules"]["motion"], "still")
             self.assertEqual(self.build(f, illustrations=[action])[1]["modules"]["motion"], "speaker")
             for overrides in ({"motion": "still"}, {"captions": "plain"}, {"picture": "camera"}):
@@ -492,6 +493,24 @@ class AssemblyTests(TestCase):
         inventory = json.loads(Path(result["lock_path"]).read_text(encoding="utf8"))["inputs"]
         self.assertTrue(any(path.endswith(".srt.json") for path in inventory))
 
+    def test_unusable_catalogue_does_not_retime_a_tutorial_or_change_its_mix(self):
+        cfg = self.real_settings()
+        facts = form("claim", "step", "result", content="tutorial")
+        write_srt(self.srt, ["库存要按批次记。", "先看入库单的日期。", "就能对上入库批次。"])
+        item = dict(source=str(self.root/"missing.png"), origin="provided", rights="cleared",
+                    anchors=["入库单", "日期"], adds="入库单日期在右侧第二列", subject_box=[.39, .22, .55, .75],
+                    explains=dict(kind="detail", anchor="日期", detail="右侧第二列"))
+        a = assemble(cfg, self.job_path(), facts)
+        b = assemble(cfg, self.job_path("other.json", illustrations=[item]), facts)
+        self.assertTrue(a["success"], a)
+        self.assertTrue(b["success"], b)
+        self.assertEqual(a["modules"], b["modules"])
+        self.assertEqual(b["modules"]["motion"], "still")
+        self.assertTrue(any("场景 1" in n for n in b["notes"]))
+        original, fallback = [json.loads(Path(r["script_path"]).read_text(encoding="utf8")) for r in (a, b)]
+        for key in ("beats", "broll", "bgm", "speaker_edit"):
+            self.assertEqual(original.get(key), fallback.get(key))
+
     def test_provided_still_catalogue_compiles_and_replays_without_reopening_a_changed_shelf(self):
         from PIL import Image
         cfg = self.real_settings()
@@ -501,13 +520,15 @@ class AssemblyTests(TestCase):
                             "2\n00:00:01,620 --> 00:00:03,900\n先核对库存记录。\n\n"
                             "3\n00:00:04,250 --> 00:00:06,650\n入库单上有一行日期。\n\n", encoding="utf8")
         item = dict(source=str(image), origin="provided", rights="cleared", anchors=["入库单", "日期"],
-                    adds="单据栏位示意", subject_box=[.39, .22, .55, .75])
+                    adds="入库单日期在右侧第二列", subject_box=[.39, .22, .55, .75],
+                    explains=dict(kind="detail", anchor="日期", detail="右侧第二列"))
         shelf = self.root / "shelf.json"
         shelf.write_text(json.dumps(dict(version=1, illustrations=[item])), encoding="utf8")
         location = self.job_path(illustration_catalog_path=str(shelf))
         result = assemble(cfg, location, form("question", "claim", "evidence"), dry_run=False)
         self.assertTrue(result["success"], result)
         self.assertEqual(result["checks"]["scene_review"]["illustrated_topics"], 1)
+        self.assertIn("右侧第二列", result["checks"]["scene_review"]["watch"][0]["reason"])
         lock = json.loads(Path(result["lock_path"]).read_text(encoding="utf8"))
         self.assertIn(str(image), lock["inputs"])
         self.assertEqual(len(lock["scene_state"]), 1)
