@@ -138,9 +138,11 @@ def list_presets(
             ],
         })
 
-    notice = "结果来自本机 pyJianYingDraft 静态目录。剪映内的资源可用性取决于版本、账号和资源加载状态。"
+    notice = "结果来自本机 pyJianYingDraft 静态目录。在线资源以具体素材的加载结果为准。"
+    if category == "font":
+        notice += " 字体目录只提供资源标识。工作流字幕用字请查 list_video_style_presets 的 caption_font，本机可用性以剪映加载和导出结果为准。"
     if category == "mask":
-        notice += "蒙版处于实验状态，请在目标剪映版本检查显示效果。"
+        notice += "蒙版处于实验状态，请在实际草稿中检查显示效果。"
     return {
         "success": True,
         "category": category,

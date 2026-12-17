@@ -43,6 +43,29 @@ class ProductionTest(unittest.TestCase):
             values = [round(8_000 * math.sin(2 * math.pi * hz * i / 48_000)) for i in range(samples)]
             output.writeframes(struct.pack(f"<{samples}h", *values))
 
+    def test_stacked_split_overlaps_pictures_and_feathers_only_the_seam(self):
+        if self.settings.ffprobe_exe is None:
+            self.skipTest("ffprobe unavailable")
+        clip = {"source": str(self.picture), "frames": 30, "layout": {"kind": "stacked",
+                "top": {"source": str(self.picture)}}}
+        result = compile_video_timeline(self.settings, "Feathered split", [clip], width=360, height=640,
+                                        include_manifest=True)
+        tracks = {track["name"]: track["segments"] for track in result["manifest"]["tracks"]}
+        upper, = tracks["分屏上方画面"]
+        lower, = tracks["主画面"]
+        self.assertEqual(upper["panel_rect"][3] - lower["panel_rect"][1], 32)
+        with Image.open(upper["source"]) as photo:
+            alpha = photo.getchannel("A")
+            self.assertEqual(alpha.getpixel((180, 0)), 255)
+            self.assertIn(alpha.getpixel((180, 319)), range(115, 140))
+            self.assertEqual(alpha.getpixel((180, 335)), 0)
+        clip["layout"]["feather"] = 0
+        result = compile_video_timeline(self.settings, "Hard split", [clip], width=360, height=640,
+                                        include_manifest=True)
+        upper = next(track for track in result["manifest"]["tracks"] if track["name"] == "分屏上方画面")["segments"][0]
+        with Image.open(upper["source"]) as photo:
+            self.assertEqual(photo.mode, "RGB")
+
     def test_graphic_crops_source_and_exports_alpha_overlay(self):
         card = create_video_graphic(
             self.settings, "cover", "When to outsource", subtitle="Three checks", image_path=str(self.picture),
@@ -116,7 +139,7 @@ class ProductionTest(unittest.TestCase):
         self.assertEqual(result["design"]["native_transitions"], 1)
         self.assertEqual(result["design"]["portable_transitions"], 1)
         self.assertEqual(result["manifest"]["tracks"][0]["segments"][0]["transition"]["name"], "闪黑")
-        self.assertEqual(result["manifest"]["srt_imports"][0]["decoration"]["font"], "HarmonyOS_Sans_SC_Bold")
+        self.assertEqual(result["manifest"]["srt_imports"][0]["decoration"]["font"], "仓耳舒圆体W02")
         build_manifest(self.settings, result["manifest"], dry_run=True)
         project = Path(result["openfilm_project_path"])
         film = (project / "film.html").read_text(encoding="utf-8")
@@ -164,13 +187,14 @@ class ProductionTest(unittest.TestCase):
         self.assertEqual(tracks["主画面"][0]["source"], str(self.picture))
         self.assertEqual([clip["volume"] for clip in tracks["分屏上方画面"]], [0, 0])
         self.assertEqual(tracks["主画面"][1]["volume"], 1)
-        self.assertEqual(tracks["分屏上方画面"][0]["panel_rect"], [0, 0, 320, 284])
+        self.assertEqual(tracks["分屏上方画面"][0]["panel_rect"], [0, 0, 320, 180])
         lower = tracks["主画面"][2]
         self.assertGreater(lower["panel_rect"][0], 0)
         self.assertEqual(lower["source_start"], 0)
         self.assertEqual(manifest["srt_imports"][0]["highlights"], [{"cue": 1, "ranges": [[5, 7]]}])
         self.assertEqual(manifest["srt_imports"][0]["style"]["color"], [1, 1, 1])
-        self.assertIn("shadow", manifest["srt_imports"][0]["decoration"])
+        self.assertEqual(manifest["srt_imports"][0]["decoration"]["border"]["width"], 50)
+        self.assertNotIn("shadow", manifest["srt_imports"][0]["decoration"])
         built = build_manifest(self.settings, manifest, dry_run=False)
         self.assertEqual(built["summary"]["duration_us"], 3_000_000)
         draft_path = Path(built["draft_path"]) / "draft_content.json"
@@ -180,7 +204,8 @@ class ProductionTest(unittest.TestCase):
         project = Path(result["openfilm_project_path"])
         vtt = (project / "captions.vtt").read_text(encoding="utf-8")
         self.assertIn("<c.jianying-highlight>黄字</c>", vtt)
-        self.assertIn("text-shadow:", vtt)
+        self.assertIn("-webkit-text-stroke:0.10000em", vtt)
+        self.assertNotIn("text-shadow:", vtt)
         titles = [file.read_text(encoding="utf-8") for file in (project / "scenes").glob("*.html")]
         self.assertEqual(sum("jianying-portable-enter" in page and "jianying-portable-exit" in page for page in titles), 3)
 
@@ -206,7 +231,7 @@ class ProductionTest(unittest.TestCase):
         self.assertEqual(subtitle["style"]["color"], [1, 1, 1])
         self.assertEqual(subtitle["style"]["max_line_width"], .82)
         self.assertEqual(subtitle["clip"]["transform_y"], -.5)
-        self.assertEqual(subtitle["decoration"]["font"], "思源中宋")
+        self.assertEqual(subtitle["decoration"]["font"], "烟波宋")
         self.assertNotIn("background", subtitle["decoration"])
         first, second = next(track["segments"] for track in manifest["tracks"] if track["type"] == "text")
         self.assertEqual(first["style"]["size"], 7)

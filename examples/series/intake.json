@@ -1,0 +1,21 @@
+{
+  "series": "运营问答",
+  "episode": "第018期",
+  "title": "库存差异先查入库还是出库",
+  "subject": "库存",
+  "batch_id": "0123456789abcdef0123456789abcdef",
+  "batch_rights": "unknown",
+  "required_terms": {
+    "question": [
+      "库存",
+      "入库",
+      "出库"
+    ],
+    "claim": [
+      "先核对"
+    ],
+    "condition": [
+      "如果"
+    ]
+  }
+}

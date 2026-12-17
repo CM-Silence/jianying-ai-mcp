@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import Settings
-from .jianying_stock import is_draft_media, stock_origin, stock_roots
+from .jianying_stock import is_draft_media, list_stock_videos, stock_origin, stock_roots, web_stock_record
 from .media_info import MediaProbeError, parse_media_info
 from .native_stock import read_stock_selection
 from .production_graphics import absolute_file
@@ -57,6 +57,29 @@ def _terms(text: str, *, indexing: bool = False) -> set[str]:
 def _stamp(path: Path) -> tuple[int, int]:
     stat = path.stat()
     return stat.st_size, stat.st_mtime_ns
+
+
+def stock_inventory(settings: Settings, *, offset: int = 0, limit: int = 50) -> dict:
+    inventory = list_stock_videos(settings, offset=offset, limit=limit)
+    files = {entry["source"]: entry for key in ("videos", "needs_editor_preview") for entry in inventory[key]}
+    for entry in files.values():
+        entry["indexed_shots"] = []
+    if files:
+        slots = ",".join("?" for _ in files)
+        with _library(settings) as db:
+            rows = db.execute(f"""SELECT s.*, n.receipt FROM shots s LEFT JOIN native_stock n ON n.shot_id=s.id
+                WHERE json_extract(s.payload,'$.source_pool')='jianying'
+                AND json_extract(s.payload,'$.source') IN ({slots}) ORDER BY s.id""", tuple(files))
+            for row in rows:
+                try:
+                    shot = _live_shot(settings, row)
+                except (OSError, ValueError):
+                    continue
+                files[shot["source"]]["indexed_shots"].append({key: shot[key] for key in
+                    ("shot_id", "description", "start_ms", "end_ms", "availability", "timeline_ready")})
+    return {**inventory, "scope": "local_stock_files",
+            "next_action": "按动作搜索已索引的剪映镜头。后台渲染选 local_video，剪映入轨可选 timeline_ready。"
+                           "editor_only 镜头已有描述，取得可读取的官方采集记录后可用 bind_jianying_stock_selection 绑定。"}
 
 
 def _analysis_shots(settings: Settings, analysis_id: str) -> list[dict]:
@@ -198,16 +221,112 @@ def index_broll_shots(
                                    (shot_id,)).fetchone()
                 if bound and bound[0] != entry["asset_id"]:
                     raise ValueError("该镜头已绑定其他剪映资源 ID，请核对素材")
-            payload = json.dumps(entry, ensure_ascii=False)
-            db.execute("INSERT OR REPLACE INTO shots VALUES (?, ?, ?, ?, ?)",
-                       (shot_id, payload, entry["end_ms"] - entry["start_ms"], *stamp))
-            weights = dict.fromkeys(_terms(entry["description"], indexing=True), 1)
-            weights.update(dict.fromkeys(_terms(entry.get("asset_title", ""), indexing=True), 2))
-            weights.update(dict.fromkeys(_terms(entry.get("use_case", ""), indexing=True), 2))
-            weights.update(dict.fromkeys(_terms(" ".join(entry["tags"]), indexing=True), 3))
-            db.executemany("INSERT INTO terms VALUES (?, ?, ?)",
-                           ((term, shot_id, weight) for term, weight in weights.items()))
+            _write_shot(db, entry, stamp)
     return {"success": True, "indexed_count": len(prepared), "shot_ids": list(prepared)}
+
+
+def _write_shot(db: sqlite3.Connection, entry: dict, stamp: tuple[int, int]) -> None:
+    shot_id = entry["shot_id"]
+    payload = json.dumps(entry, ensure_ascii=False)
+    db.execute("INSERT OR REPLACE INTO shots VALUES (?, ?, ?, ?, ?)",
+               (shot_id, payload, entry["end_ms"] - entry["start_ms"], *stamp))
+    weights = dict.fromkeys(_terms(entry["description"], indexing=True), 1)
+    weights.update(dict.fromkeys(_terms(entry.get("asset_title", ""), indexing=True), 2))
+    use_cases = entry.get("use_cases", [entry.get("use_case", "")])
+    weights.update(dict.fromkeys(_terms(" ".join(use_cases), indexing=True), 2))
+    weights.update(dict.fromkeys(_terms(" ".join(entry["tags"]), indexing=True), 3))
+    cloud = entry.get("cloud", {})
+    for name in ("resource_key", "cover_key"):
+        if key := cloud.get(name):
+            weights.update(dict.fromkeys(_terms(str(key), indexing=True), 4))
+    db.executemany("INSERT INTO terms VALUES (?, ?, ?)", ((term, shot_id, weight) for term, weight in weights.items()))
+
+
+def downloaded_stock_id(candidate: dict) -> str:
+    identity = ("jianying_download", candidate.get("asset_type", "video"),
+                candidate.get("resource_key") or candidate.get("cover_key") or candidate["candidate_id"])
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+
+
+def read_downloaded_stock(settings: Settings, index_id: str, *, allow_cloud_id: bool = False) -> dict | None:
+    if not (settings.work_root / "broll_library" / "shots.sqlite3").is_file():
+        return None
+    with _library(settings) as db:
+        row = db.execute("SELECT * FROM shots WHERE id=? AND json_type(payload, '$.cloud')='object'", (index_id,)).fetchone()
+        if row is None and allow_cloud_id:
+            row = db.execute("SELECT * FROM shots WHERE json_extract(payload, '$.cloud.candidate_id')=?",
+                             (index_id,)).fetchone()
+        return _downloaded_stock(row) if row else None
+
+
+def index_downloaded_stock(settings: Settings, candidate: dict, receipt: dict,
+                           description: str, use_case: str) -> str:
+    index_id = downloaded_stock_id(candidate)
+    path = Path(receipt["source"]).resolve()
+    cloud = {key: candidate[key] for key in ("candidate_id", "resource_key", "cover_key", "asset_type", "collection",
+             "query", "title", "description", "display_seconds", "acquisition", "stock_provider", "author",
+             "commercial_marked", "commercial_scope", "business_scope", "provider") if key in candidate}
+    asset_type = receipt["asset_type"]
+    title = str(candidate.get("title") or "").strip()
+    catalog_description = str(candidate.get("description") or title).strip()
+    query = str(candidate.get("query") or "").strip()
+    with _library(settings) as db:
+        db.execute("BEGIN IMMEDIATE")
+        saved = db.execute("SELECT payload FROM shots WHERE id=?", (index_id,)).fetchone()
+        older = json.loads(saved["payload"]) if saved else {}
+        if cloud.get("acquisition") == "desktop_cache" and older.get("cloud", {}).get("acquisition") == "official_audio_cdn":
+            cloud = older["cloud"]
+        if not description and older.get("description_origin") == "observed":
+            description, origin = older["description"], "observed"
+        elif description:
+            origin = "observed"
+        else:
+            description = catalog_description or older.get("description") or "剪映库存素材，待核对内容"
+            origin = "catalog" if catalog_description else older.get("description_origin", "pending")
+        uses = list(dict.fromkeys([*older.get("use_cases", []), *(text for text in (use_case, query) if text)]))
+        entry = {"shot_id": index_id, "source_pool": "jianying", "source": str(path), "start_ms": 0,
+                 "end_ms": receipt["end_ms"], "description": description, "description_origin": origin,
+                 "asset_title": title or older.get("asset_title", ""), "tags": [], "use_cases": uses,
+                 "use_case": use_case or older.get("use_case") or query, "cloud": cloud,
+                 "availability": "local_audio" if asset_type in {"music", "sound"} else "local_video"}
+        entry.update({k: receipt[k] for k in ("asset_type", "origin", "source_url", "compositing", "overlay_ready",
+                     "timeline_field", "resource_key", "cover_key", "commercial_marked", "motion_verified") if k in receipt})
+        entry["display_seconds"] = receipt["end_ms"] / 1000
+        _write_shot(db, entry, _stamp(path))
+    return index_id
+
+
+def _downloaded_stock(row: sqlite3.Row) -> dict:
+    entry = json.loads(row["payload"])
+    path = Path(entry["source"])
+    try:
+        local = _stamp(path) == (row["file_size"], row["mtime_ns"])
+    except OSError:
+        local = False
+    entry["candidate_id"] = entry.pop("shot_id")
+    entry["local_available"] = local
+    entry["source"] = str(path) if local else None
+    if not local:
+        entry["availability"] = "cloud_lookup"
+    return entry
+
+
+def search_downloaded_stock(settings: Settings, query: str, asset_type: str, limit: int) -> dict:
+    terms = _terms(query)
+    if query and not terms:
+        raise ValueError("素材索引搜索词需要包含文字或数字。")
+    kind = "json_type(s.payload, '$.cloud')='object' AND json_extract(s.payload, '$.asset_type')=?"
+    with _library(settings) as db:
+        if terms:
+            slots = ",".join("?" for _ in terms)
+            rows = db.execute(f"""SELECT s.*, SUM(t.weight) AS score FROM terms t JOIN shots s ON s.id=t.shot_id
+                WHERE t.term IN ({slots}) AND {kind} GROUP BY s.id ORDER BY score DESC, s.rowid DESC LIMIT ?""",
+                              (*terms, asset_type, limit))
+        else:
+            rows = db.execute(f"SELECT s.* FROM shots s WHERE {kind} ORDER BY s.rowid DESC LIMIT ?", (asset_type, limit))
+        candidates = [_downloaded_stock(row) for row in rows]
+    return {"status": "listed", "collection": "indexed", "query": query, "asset_type": asset_type,
+            "candidates": candidates, "next_tool": "get_jianying_web_stock" if candidates else None}
 
 
 def bind_stock_selection(settings: Settings, selection: str, shot_ids: list[str]) -> dict:
@@ -243,6 +362,9 @@ def _live_shot(settings: Settings, row: sqlite3.Row, *, with_receipt: bool = Fal
         raise ValueError("该旧索引来自草稿，请从剪映素材库重选")
     if _stamp(Path(shot["source"])) != (row["file_size"], row["mtime_ns"]):
         raise ValueError(f"B-roll 素材已变动，请重新入库: {shot['source']}")
+    if shot.get("origin") == "jianying_web_stock_export" and "cloud" not in shot:
+        web = web_stock_record(settings, Path(shot["source"]))
+        shot.update({key: web[key] for key in ("asset_type", "resource_key", "cover_key", "title") if key in web})
     preview = shot.get("preview_frame")
     if preview and not Path(preview["path"]).is_file():
         del shot["preview_frame"]
@@ -253,6 +375,7 @@ def _live_shot(settings: Settings, row: sqlite3.Row, *, with_receipt: bool = Fal
                     width=data["video"]["width"], height=data["video"]["height"], duration_us=data["video"]["duration"])
         if with_receipt:
             shot["receipt"] = data
+    shot["timeline_ready"] = shot["availability"] in ("local_video", "native_draft")
     return shot
 
 
@@ -279,7 +402,7 @@ def get_broll_shot(settings: Settings, shot_id: str) -> dict:
         media = {"kind": kind, "asset_id": shot["asset_id"], "shot_id": shot_id}
     else:
         media = None
-    return {**shot, "media": media, "timeline_ready": media is not None,
+    return {**shot, "media": media,
             "source_range_ms": {"start": shot["start_ms"], "end": shot["end_ms"]},
             "next_action": "place_broll_shots" if media else "bind_jianying_stock_selection"}
 
@@ -288,6 +411,7 @@ def search_broll_shots(
     settings: Settings, query: str, *, min_duration_ms: int = 0, limit: int = 10,
     source_pool: SourcePool = "jianying",
     availability: Availability = "any",
+    asset_type: str | None = None,
 ) -> dict[str, Any]:
     if availability not in ("any", "local_video", "editor_only", "native_draft", "timeline_ready"):
         raise ValueError("未知的素材可用状态 availability")
@@ -308,6 +432,8 @@ def search_broll_shots(
               LEFT JOIN native_stock n ON n.shot_id=s.id
               WHERE t.term IN ({placeholders}) AND s.duration_ms >= ?
               AND COALESCE(json_extract(s.payload, '$.source_pool'), 'personal') = ?
+              AND COALESCE(json_extract(s.payload, '$.asset_type'), 'video') NOT IN ('music','sound')
+              AND json_extract(s.payload, '$.compositing') IS NOT 'opaque'
               GROUP BY s.id)
               SELECT * FROM ranked WHERE ?='any' OR availability=?
               OR (?='timeline_ready' AND availability IN ('native_draft','local_video'))
@@ -320,6 +446,9 @@ def search_broll_shots(
                 shot = _live_shot(settings, row)
             except (OSError, ValueError):
                 skipped += 1
+                continue
+            # Legacy manually indexed overlays have no asset type and were eligible as stickers.
+            if asset_type and shot.get("asset_type", "sticker") != asset_type:
                 continue
             matches.append({**shot, "score": row["score"]})
             if len(matches) == limit:

@@ -3,18 +3,15 @@
 按题材选分镜：
 
 - `packaged-talk-template.json`：**骨架模板**。把 `media/` 换成自己的素材目录，把 `text` 和 `data` 换成新题材，就能产出同一包装风格的另一期。结构、字幕、分屏、转场、总结都已经按 `references/packaging-rules.md` 写好，不要删字段。
-- `meigong-outsource-vs-inhouse.json`：**成片级示例**（23 拍，约 194 秒）。看真实项目里小节怎么切、要点怎么分布、总结卡怎么配原声。
+- `seller-shooting-script.json` 是 24 秒的卖家口播选材示例。
+- `meigong-outsource-vs-inhouse.json` 保留了历史成片的剪点和总结结构，部分画面写法属于旧版。
 
 ## 跑一遍模板
 
-卖家分镜样例约 32 秒。把本期口播放入 `media/seller-talk.mp4`，按新原话更新字幕和入出点。用 `search_broll_shots` 搜剪映库中至少 6 秒的装箱和扫码画面，将两条真实的 `shot_id` 填入样例。第 18–26 秒在同一幅分屏里逐项显示三项核对内容。
-
-```powershell
-jianying-ai-mcp compile-episode examples/episodes/seller-project-review.json --mixdown
-```
+卖家分镜样例的第 6–12 秒在全屏实拍上淡入三条透明论点，第 12–18 秒用上下分屏交代封箱动作。按本期原话更新素材路径和入出点，再用 `plan_video_script` 规划。用户上传视频有封箱画面时填 `layout.with.media`，缺镜时用示例里的 `stock.query`。网页库需要登录时打开一次性授权页，完成后继续取材。
 
 ```bash
-# 1. 素材放进 media/：talk.mp4（口播）、broll.mp4（空镜）
+# 1. 放入口播 media/talk.mp4 与至少 5 秒的场景 media/broll.mp4
 # 2. 编译成分镜清单
 jianying-ai-mcp compile-episode examples/episodes/packaged-talk-template.json \
   --media-root examples/episodes --mixdown --openfilm
@@ -28,14 +25,14 @@ jianying-ai-mcp compile-episode examples/episodes/packaged-talk-template.json \
 
 | 规则 | 对应的拍 | 关键字段 |
 | --- | --- | --- |
-| 片头只放一个问题卡 | 第 1 拍 | `recipe: "hook"`，`seconds: 3.0` |
+| 用实拍提出问题 | 第 1 拍 | `kind: "talk"` |
 | 小节作为剪点标记 | 第 2、8 拍 | `chapter: "01 …"` |
-| 数量、规模用数字卡分屏 | 第 2 拍 | `layout.with.graphic.recipe: "number"` |
+| 上传场景做上下分屏 | 第 2 拍 | `layout.with.media` |
 | 两个递进分句上下呈现 | 第 3 拍 | `caption: {"mode": "stack"}` |
-| 要点清单随讲随出 | 第 4、8 拍 | `layout.with.graphic.recipe: "list"` + `items[].at` |
-| 换画面避免整片同一构图 | 第 5 拍、第 6 拍 `main: "top"` | `media` beat，`layout.main` |
+| 全屏实拍上的透明分点 | 第 4 拍 | `point_overlay.items[].at` |
+| 用全屏实景交代动作 | 第 5 拍 | `media` beat |
 | 长句分块出现 | 第 6 拍 | `caption: {"mode": "blocks"}` |
-| 整句结论用 `single` 并压到下方 | 第 7 拍 | `caption: {"mode": "single", "zone": "lower"}` |
+| 整句结论自动用普通单句并放到下方 | 第 7 拍 | `caption: {"zone": "lower"}` |
 | 总结卡片配原声 | 第 9 拍 | `role: "summary"` + `voice` |
 | 片尾署名 | 第 10 拍 | `recipe: "end"` |
 
@@ -44,7 +41,7 @@ jianying-ai-mcp compile-episode examples/episodes/packaged-talk-template.json \
 | 写法 | 为什么不对 | 改成 |
 | --- | --- | --- |
 | 每个小节前插一张全屏 `chapter` 卡 | 只是把主讲的第一句话再说一遍，节奏被打断 | 在口播 beat 上写 `chapter` 字段 |
-| 小节中途插全屏 `list` 卡 | 复述刚讲过的内容；编译会报错 | 放进口播分屏 `layout.with.graphic` |
+| 小节中途插全屏 `list` 卡 | 主讲被打断 | 全屏实拍加 `point_overlay` |
 | 字幕缩小后难读 | 手机屏上分辨不清 | 保持字号，回听分句停顿 |
 | 字幕固定 `transform_y: -0.43` | 压住主讲人的脸 | `caption_zone: "auto"` 或按拍指定 `zone` |
 | 每两个切点都加转场 | 连续口播被转场打断 | `transitions: "auto"`，同机位硬切 |

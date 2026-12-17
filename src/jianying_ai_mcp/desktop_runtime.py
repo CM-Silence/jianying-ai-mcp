@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -17,6 +18,11 @@ from .jianying_audio_assets import JianyingAudioAssetError, _audio_rows, _entry
 
 JIANYING_CLI_VERSION = "0.5.0"
 DESKTOP_VERSION_BASELINES = {"win32": "11.4.2.14459", "darwin": "5.5.0"}
+HEADLESS_ENGINE_VERSION = "11.6.0.14552"
+_HEADLESS_FILES = {
+    "jy-draftc.exe": "3f60a95c30977b7deb10e0c282d8e4e9669318380c469be9055dd9282f0bac7e",
+    "engine/videoeditor.dll": "8cfcbb612ccd946df974428977b1902736c1de0ae561e20c26cbd4ea86099cb1",
+}
 VERSION_TIMEOUT_SECONDS = 10
 PROBE_TIMEOUT_SECONDS = 20
 DIAGNOSIS_TIMEOUT_SECONDS = 120
@@ -76,13 +82,15 @@ def _capture(
     *,
     timeout: float,
     allowed_returncodes: tuple[int, ...] = (0,),
+    cwd: Path | None = None,
+    output_tail_only: bool = False,
 ) -> str:
     options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
     # Log files let a timeout return even if a descendant still has its stdout open.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         try:
             process = subprocess.Popen(
-                [str(executable), *args], env=environment, shell=False,
+                [str(executable), *args], env=environment, shell=False, cwd=cwd,
                 stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, **options,
             )
             try:
@@ -93,10 +101,11 @@ def _capture(
         except OSError as exc:
             raise DesktopToolError(f"无法启动剪映 CLI: {exc}") from exc
 
-        stdout.seek(0)
+        # The headless engine writes verbose per-frame diagnostics even on success.
+        stdout.seek(max(0, stdout.tell() - 8192) if output_tail_only else 0)
         output = stdout.read().decode("utf-8-sig", errors="replace")
         if code not in allowed_returncodes:
-            stderr.seek(0)
+            stderr.seek(max(0, stderr.tell() - 8192) if output_tail_only else 0)
             detail = stderr.read().decode("utf-8-sig", errors="replace").strip() or output.strip()
             raise DesktopToolError(f"剪映 CLI {args[0]} 失败（退出码 {code}）\n{detail[-2000:]}".rstrip())
         return output
@@ -171,9 +180,29 @@ def export_adapter(platform: str | None, version: str | None) -> str | None:
     return None
 
 
+def headless_export_status(settings: Settings) -> dict[str, Any]:
+    home = settings.headless_export_home
+    status = {"configured": home is not None, "ready": False, "engine_version": HEADLESS_ENGINE_VERSION,
+              "home": str(home) if home else None, "reason": None}
+    if home is None:
+        return status
+    for name, expected in _HEADLESS_FILES.items():
+        try:
+            with (home / name).open("rb") as file:
+                matches = hashlib.file_digest(file, "sha256").hexdigest() == expected
+        except OSError as exc:
+            return {**status, "reason": f"后台导出组件不可读：{exc}"}
+        if not matches:
+            return {**status, "reason": f"后台导出组件 {name} 与已验证的 {HEADLESS_ENGINE_VERSION} 发行包不匹配。"}
+    if not settings.jianying_tool_exe or not settings.ffprobe_exe:
+        return {**status, "reason": "请配置 jianying-tool 草稿诊断工具和 ffprobe 成片校验工具。"}
+    return {**status, "ready": True}
+
+
 def probe_desktop(settings: Settings) -> dict[str, Any]:
     """Probe the local CLI and version baseline without interacting with the editor."""
     status: dict[str, Any] = {
+        "headless_export": headless_export_status(settings),
         "configured": settings.jianying_tool_exe is not None,
         "available": False,
         "cli_version": None,

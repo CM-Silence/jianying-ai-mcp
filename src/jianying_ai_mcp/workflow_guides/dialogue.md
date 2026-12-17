@@ -1,5 +1,18 @@
 # 口播与访谈
 
+同栏目口播用 `assemble_series_episode` 或 `assemble_series_batch`。保留问题主体、结论限定和证据的原声范围，用首尾源字幕编号填表，缺项交复核。开发期才比较两版开场。生产期只装配选中的一个版本，核对 `checks`、原生草稿与复听结果。
+
+每个 `topic` 对应正在回答的一个小问题。讲到第 7 条源字幕才换子题时，在包含该条的取段填 `subtopics=[7]`。多次录音互补时，按接话顺序沿用同一个 `topic`。先看 `topics` 的分镜，再按 `checks.listen` 连播同题切点，注意尾音、视线和手势。`aligned` 只表明构图接近。
+
+按 `checks.scene_review.watch` 复看前后两句。分工跟到小结，条件跟到结果，单句细节尽量保留主讲。缺成对条件或可靠前景时不自动抠人。`explains` 和 `action_sounds` 由编辑登记。检查独立人物轨能否保住手势，动作撤下时声音也应消失。示意素材不具备举证作用。`longest_camera_only` 只作复看提示。
+
+自由剪辑口播按四步制作。
+
+1. 粗剪气口。先用 `plan_video_script(rough_cut_only=true)` 看每镜的原声字幕和源时码。复听重录、孤立犹豫词和长停顿，把无关内容的起止从选段中移出。一拍中间删句时拆成前后两段原片，连播确认句意、尾音和换题呼吸。
+2. 给定剪保留的主讲画面做美颜。默认磨皮 0.20，可按镜头调整。
+3. 配 BGM。用定剪对白试听，调整 `volume` 和 `duck_volume`，配乐跟随整条成片时长。
+4. 加素材。按台词把实景、分屏、示意图和动作音效放在需要的位置。字幕用原片词句的实际入点。复核补画面期间仍能听清主讲。
+
 已有 SRT 时，`analyze_video_source` 可用 `subtitle_path`、`detail="transcript"` 和 `transcription="none"` 查原话与时间。选段时可用原话的上下文核对说话人和条件，`verify_audio_dialogue` 可辅助核对混音内的关键句。
 
 原声、反应镜头、补充画面和图卡可按叙事需要组合。只想用补充镜头的画面时可设 `volume=0`。`compile_video_timeline` 可将源字幕随裁切和变速映射到成片时间。

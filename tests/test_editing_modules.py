@@ -12,7 +12,8 @@ class EditingModuleCatalogTests(unittest.TestCase):
     def test_index_lists_compact_entries_for_registered_modules(self) -> None:
         entries = list_editing_modules()["modules"]
         expected = {
-            ("layout", "full"), ("layout", "stacked"), ("layout", "interview_box"),
+            ("layout", "full"), ("layout", "stacked"), ("layout", "interview_box"), ("layout", "scene_window"),
+            ("layout", "rounded_face_box"),
             ("caption", "interview"), ("caption", "highlights"),
             ("callout", "person"), ("callout", "emphasis"), ("callout", "section"),
         }

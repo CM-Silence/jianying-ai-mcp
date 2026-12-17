@@ -1,6 +1,6 @@
 # 能力与兼容边界
 
-上游桌面验证基线为剪映专业版 `10.0.5.13816` 与 pyJianYingDraft `0.3.0`。当前写入依赖为 pyJianYingDraft `0.3.1`。
+按当前工具的可用状态、草稿回读和实际成片推进剪辑。
 
 ## 已验证
 
@@ -28,8 +28,8 @@
 
 ## 实验性或依赖环境
 
-- 蒙版、底层视频轨的背景填充、视频或音频的音量关键帧需要在 `build_draft` 中显式启用 `allow_experimental_effects`。剪映实际效果需在目标版本抽检。
-- `export_jianying_mp4` 需要隔离安装 `jianying-tool 0.5.0` 和可交互的剪映窗口。用 `probe_jianying_desktop` 查看版本和可用性。非基线版本通过基本探测后，可用 `allow_unverified_version=true` 试用。
+- 蒙版、底层视频轨的背景填充、视频或音频的音量关键帧需要在 `build_draft` 中显式启用 `allow_experimental_effects`。发布后检查草稿中的显示效果，试听音量变化。
+- `probe_jianying_desktop` 返回 `headless_export.ready=true` 时，可直接调用 `export_jianying_mp4`。Windows 后台引擎使用草稿副本并校验 MP4。未配置后台引擎时使用桌面窗口适配器，按 `desktop_export_ready` 检查其可用性。
 - 已加密草稿：依赖 Windows、本机剪映 `videoeditor.dll` 和 `jy-draftc` 兼容读取器；版本导出符号变化时会明确失败。
 - 视频语义：只观察抽取的代表帧，不是逐帧读取；快动作需要局部加密采样。
 - 自动转写：可选本地 Faster Whisper 或明确启用的 Groq/OpenAI Whisper，输出语句级时间戳。
@@ -45,6 +45,6 @@
 
 上述功能需要剪映界面自动化、云服务或独立 ASR/视觉/音频模型。不要把代表帧观察描述成完整观看视频，也不要把草稿 JSON 生成能力描述成媒体理解能力。
 
-## 版本兼容性
+## 本机诊断
 
-`get_jianying_capabilities` 返回本机安装和可用能力。剪映版本变化可能影响预设 ID、草稿字段、在线资源和视觉呈现，实际效果可通过目标版本的草稿或成片确认。
+`get_jianying_capabilities` 返回当前可用能力。遇到实际导出问题时，用 `probe_jianying_desktop` 查后端和草稿目录。历史验证基线可在 `doctor` 中查看。

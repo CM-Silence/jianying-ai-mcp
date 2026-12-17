@@ -9,12 +9,13 @@ import wave
 from pathlib import Path
 from unittest.mock import patch
 
+from jianying_ai_mcp.caption_faces import _text_box
 from jianying_ai_mcp.caption_text import caption_entities, emphasis_ranges, split_caption, tidy_caption
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.editing_modules.layouts import read_interview_layout
 from jianying_ai_mcp.media_info import parse_media_info
 from jianying_ai_mcp.media_prepare import editing_clip, needs_upright_copy
-from jianying_ai_mcp.motion_library import RECIPES, _cache_key, render_motion, scene_html
+from jianying_ai_mcp.motion_library import ENDING_PRESETS, RECIPES, _cache_key, list_motion_recipes, render_motion, scene_html
 from jianying_ai_mcp.production_graphics import ProductionError
 from jianying_ai_mcp.sound_design import CUES, plan_sound, synthesize_sfx
 from jianying_ai_mcp.storyboard import check_structure, compile_episode, select_take, text_cues
@@ -33,6 +34,28 @@ class DesignSystemTests(unittest.TestCase):
         scratch = self.enterContext(tempfile.TemporaryDirectory(prefix="design-test-", dir=build))
         self.root = Path(scratch)
         self.settings = Settings(self.root / "drafts", self.root / "work", None)
+
+    def test_all_ending_presets_have_light_dark_palettes_and_readable_text(self) -> None:
+        def luminance(hex_rgb):
+            rgb = [int(hex_rgb[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in rgb]
+            return sum(a * b for a, b in zip(linear, (.2126, .7152, .0722)))
+
+        self.assertEqual(len(list_motion_recipes()["ending_presets"]), 5)
+        for name, (_, tones) in ENDING_PRESETS.items():
+            self.assertEqual(set(tones), {"light", "dark"})
+            for tone, palette in tones.items():
+                with self.subTest(preset=name, tone=tone):
+                    for foreground, background in ((palette.foreground, palette.background), (palette.foreground, palette.panel),
+                                                    (palette.muted, palette.background), (palette.muted, palette.panel),
+                                                    (palette.accent, palette.background), (palette.accent_text, palette.accent)):
+                        low, high = sorted((luminance(foreground), luminance(background)))
+                        self.assertGreaterEqual((high + .05) / (low + .05), 4.5)
+                    page = scene_html("end", {"preset": name, "tone": tone, "brand": "阿蓝", "slogan": "按结果验收",
+                                              "cta": "收藏下次用", "items": ["列好要求", "对照样稿"], "value": 3, "unit": "项"},
+                                      duration=4, caption_band_top=.77)
+                    self.assertIn(f'class="stage preset-end {name}" data-tone="{tone}"', page)
+                    self.assertIn("class=\"summary-content\"", page)
 
     def test_every_recipe_renders_a_scene_page(self) -> None:
         samples = {
@@ -145,10 +168,13 @@ class DesignSystemTests(unittest.TestCase):
         self.assertTrue(Path(result["srt_path"]).is_file())
         self.assertEqual(len(result["episode"]["beats"]), 3)
         self.assertAlmostEqual(result["episode"]["duration_s"], 7.0, places=2)
-        self.assertEqual(result["episode"]["cue_count"], 2)
+        self.assertEqual(result["episode"]["cue_count"], 3)
         self.assertTrue(manifest)
         audio = [track for track in manifest.get("tracks", []) if track.get("type") == "audio"]
         self.assertTrue(audio)
+        cues = [segment for track in audio for segment in track["segments"]]
+        self.assertEqual(sorted(cue["start"] for cue in cues), [0, 2_000_000, 5_000_000])
+        self.assertIn("whoosh", next(cue["source"] for cue in cues if cue["start"] == 2_000_000))
 
     @unittest.skipUnless(VIDEO.is_file(), "compat test video missing")
     def test_compile_episode_rejects_out_of_order_beat(self) -> None:
@@ -240,7 +266,9 @@ class DesignSystemTests(unittest.TestCase):
             "beats": [
                 {"kind": "talk", "source": str(VIDEO), "start": 0.0, "end": 2.0, "text": "先做一个详细的需求表。",
                  "layout": {"kind": "stacked", "with": {"graphic": {"recipe": "headline", "data": {"title": "需求表"}}}}},
-                {"kind": "talk", "source": str(VIDEO), "start": 2.0, "end": 4.0, "text": "再看数据。",
+                {"kind": "talk", "source": str(VIDEO), "start": 2.0, "end": 3.0, "captions": False},
+                {"kind": "talk", "source": str(VIDEO), "start": 3.0, "end": 4.0, "scene_preset": "story_push"},
+                {"kind": "talk", "source": str(VIDEO), "start": 4.0, "end": 6.0, "text": "再看数据。", "portrait_focus": False,
                  "layout": {"kind": "stacked", "main": "top", "split": 0.55,
                             "with": {"media": {"source": str(VIDEO), "start": 4.0}}}},
             ],
@@ -250,9 +278,9 @@ class DesignSystemTests(unittest.TestCase):
         self.assertEqual(calls, [("headline", 540, 480)])
         beats = result["episode"]["beats"]
         self.assertEqual(beats[0]["with"], "graphic:headline")
-        self.assertEqual(beats[1]["main"], "top")
+        self.assertEqual(beats[3]["main"], "top")
         tracks = {track["name"]: track["segments"] for track in result["manifest"]["tracks"]}
-        self.assertEqual(tracks["主画面"][1]["panel_rect"][1], 0)  # speaker panel sits at the top
+        self.assertEqual(tracks["主画面"][3]["panel_rect"][1], 0)  # speaker panel sits at the top
         self.assertGreater(tracks["分屏上方画面"][1]["panel_rect"][1], 0)
 
     @unittest.skipUnless(VIDEO.is_file() and FFMPEG and FFPROBE, "ffmpeg and compat video required")
@@ -354,19 +382,30 @@ class DesignSystemTests(unittest.TestCase):
                 {"kind": "talk", "source": str(VIDEO), "start": 0.0, "end": 2.0, "text": "先说结论。"},
                 {"kind": "graphic", "recipe": "list", "role": "summary",
                  "voice": {"source": str(VIDEO), "start": 2.0, "end": 5.0, "text": "内部定标准，外包做产能。"},
+                 "caption": {"zone": "top"},
                  "data": {"items": [{"title": "内部定标准", "at": 0.2}, {"title": "外包做产能", "at": 1.6}]}},
             ],
         }
         fake = {"mp4_path": str(VIDEO), "project_path": str(self.root)}
-        with patch("jianying_ai_mcp.storyboard.render_motion", return_value=fake):
+        with patch("jianying_ai_mcp.storyboard.render_motion", return_value=fake) as render:
             result = compile_episode(self._tooled(), spec, include_manifest=True)
+        band_top = render.call_args.kwargs["caption_band_top"]
+        card = spec["beats"][1]
+        self.assertIn('class="summary-content"', scene_html(card["recipe"], card["data"], caption_band_top=band_top))
+        self.assertNotIn('class="summary-content"', scene_html(card["recipe"], card["data"]))
         self.assertEqual(result["episode"]["voice_cards"], 1)
         narration = [track for track in result["manifest"]["tracks"] if track["name"].startswith("旁白")]
         self.assertEqual(len(narration), 1)
         self.assertTrue(Path(narration[0]["segments"][0]["source"]).is_file())
         self.assertAlmostEqual(result["episode"]["beats"][1]["end_s"] - result["episode"]["beats"][1]["start_s"], 3.0, places=2)
         captions = [track for track in result["manifest"]["tracks"] if track["name"].startswith("字幕")]
-        self.assertTrue(any("定标准" in segment["text"] for track in captions for segment in track["segments"]))
+        spoken = [s for track in captions for s in track["segments"] if s["start"] >= 2_000_000]
+        self.assertTrue(any("定标准" in s["text"] for s in spoken))
+        self.assertEqual(result["caption_safety"]["review"], [])
+        for segment in spoken:
+            _, top, _, bottom = _text_box(segment, spec["width"], spec["height"])
+            self.assertGreater(top, band_top * spec["height"])
+            self.assertLess(bottom, spec["height"])
 
     @unittest.skipUnless(VIDEO.is_file(), "compat test video missing")
     def test_transitions_connect_picture_changes_not_every_cut(self) -> None:
@@ -393,8 +432,9 @@ class DesignSystemTests(unittest.TestCase):
         check_structure(spec["beats"])                       # no recap card outside the summary
         self.assertTrue(any(beat.get("role") == "summary" for beat in spec["beats"]))
         self.assertTrue(any(beat.get("chapter") for beat in spec["beats"]))
-        self.assertEqual({beat["caption"]["mode"] for beat in spec["beats"] if beat.get("caption")} - {None},
-                         {"stack", "blocks", "single"})
+        self.assertNotIn("caption_mode", spec)
+        self.assertEqual({beat["caption"].get("mode") for beat in spec["beats"] if beat.get("caption")} - {None},
+                         {"stack", "blocks"})
         for beat in spec["beats"]:
             if beat["kind"] == "graphic":
                 self.assertIn(beat["recipe"], RECIPES)

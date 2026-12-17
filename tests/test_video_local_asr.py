@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from jianying_ai_mcp.config import Settings
-from jianying_ai_mcp.video_local_asr import LocalASRError, VAD_PARAMETERS, transcribe_local
+from jianying_ai_mcp.video_local_asr import (BUNDLED_MODEL_FILES, MODEL_ENV, MODEL_REVISION, LocalASRError,
+                                            VAD_PARAMETERS, local_asr_status, model_options, review_context_terms,
+                                            split_timed_sentences, transcribe_local)
 from jianying_ai_mcp.video_observer import analyze_video, get_analysis_context
 
 
@@ -31,6 +34,31 @@ class VideoLocalASRTests(unittest.TestCase):
         self.settings = Settings(self.root, self.root, None, Path(ffmpeg), Path(ffprobe))
         self.speech = ASSETS / "speech_test.wav"
 
+    def test_review_terms_and_split_long_chinese_segment_on_actual_words(self):
+        words = [{"text": text, "start_ms": first, "end_ms": last} for text, first, last in
+                 [("这是", 100, 500), ("一家品牌。", 650, 2700), ("提量", 3200, 3600), ("比较大。", 3800, 8300)]]
+        segment = {"text": "".join(w["text"] for w in words), "start_ms": 100, "end_ms": 8300, "words": words}
+        cues = list(split_timed_sentences([segment]))
+        self.assertEqual([(c["start_ms"], c["end_ms"]) for c in cues], [(100, 2700), (3200, 8300)])
+        self.assertEqual(review_context_terms("品牌「体量」", cues),
+                         [{"heard": "提量", "candidate": "体量", "sentence": "提量比较大。", "start_ms": 3200, "end_ms": 8300}])
+        self.assertEqual(cues[1]["words"], words[2:])
+        self.assertEqual(review_context_terms("品牌规模", cues), [])
+
+    def test_caption_pool_prefers_contextual_source_over_more_old_segments_then_reviewed_subtitles(self):
+        from jianying_ai_mcp.storyboard import caption_transcripts
+        source = str(self.speech.resolve())
+        def add(name, text, count, **fields):
+            folder = self.settings.work_root / "video_analyses" / name
+            folder.mkdir(parents=True)
+            report = {"source": source, "transcript": [{"text": text}] * count, **fields}
+            (folder / "analysis.json").write_text(json.dumps(report), encoding="utf-8")
+        add("old", "提量", 10)
+        add("updated", "体量", 2, audio_evidence={"model":"large-v3-turbo", "asr_context":"品牌规模"})
+        self.assertEqual(caption_transcripts(self.settings, "品牌规模")[source][0]["text"], "体量")
+        add("user", "校对白", 1, transcript_source="sidecar")
+        self.assertEqual(caption_transcripts(self.settings, "品牌规模")[source][0]["text"], "校对白")
+
     def test_local_asr_decodes_real_wav_and_silero_gates_model(self) -> None:
         try:
             import numpy as np
@@ -46,26 +74,31 @@ class VideoLocalASRTests(unittest.TestCase):
         def infer(samples, **kwargs):
             self.assertIsInstance(samples, np.ndarray)
             self.assertTrue(kwargs["vad_filter"])
-            self.assertFalse(kwargs["condition_on_previous_text"])
+            self.assertTrue(kwargs["condition_on_previous_text"])
+            self.assertEqual(kwargs["initial_prompt"], "跨境电商美工，试稿、竞品")
+            self.assertTrue(kwargs["word_timestamps"])
             return iter([
                 SimpleNamespace(text="测试语音", start=0.1, end=0.8, no_speech_prob=0.1,
-                                avg_logprob=-0.3, compression_ratio=1.0),
+                                avg_logprob=-0.3, compression_ratio=1.0,
+                                words=[SimpleNamespace(word="测试", start=0.1, end=0.33),
+                                       SimpleNamespace(word="语音", start=0.51, end=0.8)]),
             ]), SimpleNamespace(language="zh")
 
-        model_options = {"model": "small", "model_revision": (), "allow_download": False, "language": None}
+        options = model_options("跨境电商美工，试稿、竞品")
         vad = SimpleNamespace(VadOptions=dict, get_speech_timestamps=speech_timestamps)
         with patch.dict(sys.modules, {"faster_whisper.vad": vad}), patch(
             "jianying_ai_mcp.video_local_asr._load_model", return_value=SimpleNamespace(transcribe=infer),
         ) as model:
-            result = transcribe_local(self.speech, self.settings.ffmpeg_exe, model_options)
+            result = transcribe_local(self.speech, self.settings.ffmpeg_exe, options)
             self.assertEqual(result["status"], "available")
             self.assertEqual(result["segments"][0]["start_ms"], 100)
+            self.assertEqual(result["segments"][0]["words"][1], {"text": "语音", "start_ms": 510, "end_ms": 800})
             self.assertEqual(result["evidence"]["accepted_segments"], 1)
             model.assert_called_once()
 
             model.reset_mock()
             vad.get_speech_timestamps = lambda samples, options: []
-            result = transcribe_local(self.speech, self.settings.ffmpeg_exe, model_options)
+            result = transcribe_local(self.speech, self.settings.ffmpeg_exe, options)
             self.assertEqual(result["status"], "no_speech_detected")
             self.assertEqual(result["segments"], [])
             model.assert_not_called()
@@ -78,7 +111,7 @@ class VideoLocalASRTests(unittest.TestCase):
             return SimpleNamespace(text="边界语句", start=start, end=end, no_speech_prob=0.1,
                                    avg_logprob=-0.3, compression_ratio=1.0)
 
-        options = {"model": "small", "model_revision": (), "allow_download": False, "language": None}
+        options = model_options()
         vad = SimpleNamespace(VadOptions=dict)
         with patch.dict(sys.modules, {"faster_whisper.vad": vad}), patch.object(
             vad, "get_speech_timestamps", create=True,
@@ -131,6 +164,35 @@ class VideoLocalASRTests(unittest.TestCase):
 
         context = get_analysis_context(self.settings, recovered["analysis_id"])
         self.assertEqual(context["transcript"], recognized["segments"])
+
+    def test_auto_uses_bundled_weights_with_separate_runtime_home(self) -> None:
+        checkout = self.root / "checkout"
+        bundle = checkout / "models" / MODEL_REVISION
+        bundle.mkdir(parents=True)
+        for name in BUNDLED_MODEL_FILES:
+            (bundle / name).write_bytes(b"weight fixture")
+        (self.root / "model-path.txt").write_text("missing-model", encoding="utf-8")
+        recognized = {"segments": [{"start_ms": 100, "end_ms": 700, "text": "测试语音"}],
+                      "status": "available", "evidence": None}
+        with patch.dict(os.environ, {"JIANYING_RUNTIME_HOME": str(self.root), MODEL_ENV: "",
+                                     "JIANYING_WHISPER_ALLOW_DOWNLOAD": "0"}), patch(
+            "jianying_ai_mcp.openfilm_runtime.checkout_runtime_home", return_value=checkout,
+        ), patch("jianying_ai_mcp.video_observer.transcribe_local", return_value=recognized) as transcribe:
+            capability = local_asr_status()
+            result = analyze_video(self.settings, str(self.speech), detail="transcript")
+        self.assertTrue(capability["weights_present"])
+        self.assertFalse(capability["allow_model_download"])
+        self.assertEqual(capability["model_path"], transcribe.call_args.args[2]["model"])
+        self.assertEqual(result["transcript_status"], "available")
+        self.assertEqual(result["transcript_source"], "whisper:local")
+
+    def test_auto_reports_unavailable_if_no_transcriber_can_run(self) -> None:
+        with patch.dict(os.environ, {"GROQ_API_KEY": "", "OPENAI_API_KEY": ""}), patch(
+            "jianying_ai_mcp.video_observer.configured_model", return_value=None,
+        ):
+            report = analyze_video(self.settings, str(self.speech), detail="transcript")
+        self.assertEqual(report["transcript_status"], "unavailable")
+        self.assertIn("没有可用的转写后端", report["transcript_warning"])
 
     def test_asr_only_ignores_sidecar(self) -> None:
         video = self.root / "speech.wav"

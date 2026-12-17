@@ -36,7 +36,7 @@ jianying-ai-mcp = "jianying_ai_mcp.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-jianying_ai_mcp = ["openfilm_av.mjs", "openfilm_draft.mjs", "workflow_guides/*.md", "runtime_spec/*.json", "runtime_spec/desktop/*.toml", "runtime_spec/desktop/*.lock", "runtime_spec/win-x64/*"]
+jianying_ai_mcp = ["openfilm_av.mjs", "openfilm_draft.mjs", "stock_web.mjs", "workflow_guides/*.md", "runtime_spec/*.json", "runtime_spec/desktop/*.toml", "runtime_spec/desktop/*.lock", "runtime_spec/win-x64/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .config import Settings, TESTED_DRAFT_LIBRARY_VERSION, TESTED_JIANYING_VERSION
+from .config import Settings
 from .draft_crypto import crypto_status
 
 
@@ -37,19 +37,19 @@ CAPABILITIES = {
         "production_tools": "图卡、浏览器动画、旁白、配乐、分屏构图、字幕词语高亮和文字进退场",
         "list_video_editing_modules": "按构图、字幕和文字标注查询可复用模块及时间线用法",
         "repair_caption_references": "在副本中移除用户指定的缺失文字片段引用",
-        "list_jianying_presets": "查询本地草稿库预设；实际可用性受剪映版本、资源及账号影响",
+        "list_jianying_presets": "查询本地草稿库预设，在线素材以查询和加载结果为准",
         "list_video_style_presets": "查询并复用编辑感、暖调纪实、新闻包装和清爽极简的图卡与剪辑风格",
         "list_jianying_audio_assets": "读取指定剪映草稿已选的原生音乐与音效；可在编辑时间线中复用",
         "review_export": "用 FFmpeg 检查本地成片的抽样画面、黑场和响度",
         "master_video_audio": "双遍音频响度处理并复测，保留编码视频流",
         "openfilm_tools": "通过可选本地 OpenFilm 运行时提供预览、渲染和剪映草稿导出",
-        "jianying_desktop_tools": "通过独立安装的 jianying-tool 0.5.0 探测剪映、诊断草稿和导出 MP4",
+        "jianying_desktop_tools": "探测导出后端、诊断草稿和调用剪映原生导出",
     },
     "experimental": {
-        "mask": "依赖 pyJianYingDraft 0.3.1 蒙版结构；需在目标剪映版本抽检",
-        "background_filling": "在底层视频轨写入纯色或模糊背景；需在目标剪映版本抽检",
-        "volume_keyframes": "写入视频或音频片段的音量关键帧；需在目标剪映版本试听",
-        "native_subtitles": "SRT mode=native 写入原生字幕轨及任务；需在目标剪映版本抽检",
+        "mask": "写入蒙版结构，在实际草稿中抽检显示效果",
+        "background_filling": "在底层视频轨写入纯色或模糊背景，在实际草稿中抽检显示效果",
+        "volume_keyframes": "写入视频或音频片段的音量关键帧，按实际成片试听",
+        "native_subtitles": "SRT mode=native 写入原生字幕轨及任务，在实际草稿中抽检编辑效果",
     },
     "partial_or_disabled": {
         "mask": "默认禁用；使用 build_draft 的 allow_experimental_effects 参数试用",
@@ -58,16 +58,12 @@ CAPABILITIES = {
         "encrypted_reference_draft": "需要本地 jy-draftc 兼容读取器和剪映 videoeditor.dll；仅处理临时副本",
         "video_semantic_understanding": "已提供代表帧与字幕上下文；准确度取决于所用多模态模型和采样密度",
         "automatic_caption_or_transcript": "支持旁挂或内嵌文本字幕、本地 Faster Whisper 和可选 Groq/OpenAI 语句级转写",
-        "automatic_export": "可选桌面后端；先调用 probe_jianying_desktop 检查版本和本机配置",
+        "automatic_export": "用 export_jianying_mp4 调用并校验剪映原生导出，需要排查导出后端时调用 probe_jianying_desktop",
     },
     "not_in_v1": {
         "jianying_builtin_music_and_sfx": "完整在线目录的浏览和资源下载由剪映管理；已选素材可从参考草稿复用",
         "jianying_tts": "需要剪映 UI 与云端服务",
         "beat_detection_and_auto_cut": "需要剪映 UI 或独立音频分析器",
-    },
-    "tested_versions": {
-        "jianying": TESTED_JIANYING_VERSION,
-        "pyJianYingDraft": TESTED_DRAFT_LIBRARY_VERSION,
     },
 }
 

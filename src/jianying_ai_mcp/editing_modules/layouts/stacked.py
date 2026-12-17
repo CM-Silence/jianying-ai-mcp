@@ -27,7 +27,9 @@ LAYOUT = LayoutDefinition(
     module=EditingModule(
         id=ID,
         summary="上下两屏各铺满一栏，同时呈现补充画面与主镜头。",
-        parameters=split_parameters(ID, TOP_FRACTION, BACKGROUND),
+        parameters={**split_parameters(ID, TOP_FRACTION, BACKGROUND),
+                    "shots[].layout.top_fraction": "选填。视频场景默认按有效画面比例自动分栏，可填 auto；固定上栏可填 0.30–0.65。",
+                    "shots[].layout.feather": "上下画面重叠带占画布高度的比例，默认 0.05，0 关闭。"},
         examples=({"shots": [{"layout": {"kind": ID, "top": {"source": "D:/素材/实拍.mp4"}}}]},),
     ),
     resolve=_resolve,

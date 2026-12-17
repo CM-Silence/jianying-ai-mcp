@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import subprocess
 import wave
 from collections.abc import Iterator
@@ -9,18 +10,28 @@ from functools import lru_cache
 from importlib.util import find_spec
 from itertools import count
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 
 SAMPLE_RATE = 16_000
 WINDOW_MS = 300_000
 OVERLAP_MS = 1_500
-DEFAULT_MODEL = "small"
-MODEL_REVISION = "536b0662742c02347bc0e980a01041f333bce120"
+DEFAULT_MODEL = "large-v3-turbo"
+MODEL_REPO = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+MODEL_REVISION = "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf"
 MODEL_ENV = "JIANYING_WHISPER_MODEL"
 LANGUAGE_ENV = "JIANYING_WHISPER_LANGUAGE"
 DOWNLOAD_ENV = "JIANYING_WHISPER_ALLOW_DOWNLOAD"
+WEIGHT_FILES = ("model.bin", "tokenizer.json", "config.json")
+BUNDLED_MODEL_FILES = (*WEIGHT_FILES, "vocabulary.json", "preprocessor_config.json")
 VAD_PARAMETERS = {"min_silence_duration_ms": 500}
+_MODEL_INIT_LOCK = Lock()
+
+
+def local_asr_workers() -> int:
+    available = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    return 2 if available >= 8 else 1
 
 
 class LocalASRError(RuntimeError):
@@ -29,24 +40,123 @@ class LocalASRError(RuntimeError):
         self.evidence = evidence
 
 
+def review_context_terms(context: str, cues: list[dict]) -> list[dict]:
+    """Return the source cue for a possible sound-alike of a highlighted domain term."""
+    terms = re.findall(r"「([\u3400-\u9fff]{2,16})」", context)
+    if not terms:
+        return []
+    from .audio_production import _normalized, _pronunciation
+
+    # Tone differences can also be recognition errors. Surface alternatives for review only.
+    readings = {}
+    for term in dict.fromkeys(terms):
+        syllables = tuple(p.rstrip("12345") for p in _pronunciation(_normalized(term)))
+        readings.setdefault(syllables, []).append(term)
+    lengths = sorted({len(key) for key in readings})
+    issues = []
+    for cue in cues:
+        found = set()
+        for run in re.findall(r"[\u3400-\u9fff]+", cue["text"]):
+            run = _normalized(run)
+            sounds = tuple(p.rstrip("12345") for p in _pronunciation(run))
+            for n in lengths:
+                for i in range(len(sounds) - n + 1):
+                    heard = run[i:i + n]
+                    for term in readings.get(sounds[i:i + n], ()):
+                        if heard != _normalized(term):
+                            found.add((heard, term))
+        for heard, term in sorted(found):
+            issues.append({"heard": heard, "candidate": term, "sentence": cue["text"],
+                           "start_ms": cue["start_ms"], "end_ms": cue["end_ms"]})
+    return issues
+
+
+def split_timed_sentences(segments: list[dict]) -> Iterator[dict]:
+    """Some multilingual weights emit a single 30-second segment with timed Chinese words."""
+    for segment in segments:
+        words = segment.get("words") or []
+        if (segment["end_ms"] - segment["start_ms"] <= 7000 or not words
+                or not re.search(r"[\u3400-\u9fff]", segment["text"])
+                or words[0]["start_ms"] < segment["start_ms"] or words[-1]["end_ms"] > segment["end_ms"]
+                or any(a["end_ms"] > b["start_ms"] for a, b in zip(words, words[1:]))
+                or "".join(w["text"] for w in words).strip() != segment["text"].strip()):
+            yield segment
+            continue
+        first = 0
+        for i, word in enumerate(words):
+            last = i + 1 == len(words)
+            elapsed = word["end_ms"] - words[first]["start_ms"]
+            boundary = word["text"].rstrip().endswith(tuple("，。！？；,!?;."))
+            pause = not last and words[i + 1]["start_ms"] - word["end_ms"] >= 450
+            if not last and not (elapsed >= 1000 and (boundary or pause)):
+                continue
+            group = words[first:i + 1]
+            yield {**segment, "text": "".join(w["text"] for w in group).strip(), "words": group,
+                   "start_ms": max(segment["start_ms"], group[0]["start_ms"]),
+                   "end_ms": min(segment["end_ms"], word["end_ms"])}
+            first = i + 1
+
+
+def missing_model_files(path: Path, required: tuple[str, ...] = WEIGHT_FILES) -> list[str]:
+    missing = []
+    for name in required:
+        file = path / name
+        try:
+            if file.is_file() and file.stat().st_size > 0:
+                continue
+        except OSError:
+            pass
+        missing.append(name)
+    return missing
+
+
 def configured_model() -> str | None:
     explicit = os.environ.get(MODEL_ENV, "").strip()
     if explicit:
         return explicit
-    from .openfilm_runtime import runtime_home
-    recorded = runtime_home() / "model-path.txt"
-    return recorded.read_text(encoding="utf-8").strip() if recorded.is_file() else None
+    from .openfilm_runtime import checkout_runtime_home, runtime_home
+    root = runtime_home()
+    for home in dict.fromkeys((root, checkout_runtime_home())):
+        bundled = home / "models" / MODEL_REVISION
+        if not missing_model_files(bundled, BUNDLED_MODEL_FILES):
+            return str(bundled.resolve())
+    try:
+        value = (root / "model-path.txt").read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return None
+    return str(root / Path(value).expanduser()) if value else None
 
 
 def local_asr_status() -> dict[str, Any]:
+    installed = find_spec("faster_whisper") is not None
+    model = configured_model()
+    path = None
+    if model:
+        try:
+            candidate = _resolve_model_path(model, allow_download=False)
+            if not missing_model_files(candidate):
+                path = candidate
+        except LocalASRError:
+            pass
     return {
-        "installed": find_spec("faster_whisper") is not None,
-        "model": configured_model(),
+        "installed": installed,
+        "model": model,
+        "model_path": str(path) if path is not None else None,
+        "weights_present": path is not None,
+        "ready": installed and path is not None,
         "allow_model_download": os.environ.get(DOWNLOAD_ENV) == "1",
+        "workers": local_asr_workers(),
     }
 
 
-def model_options() -> dict[str, Any]:
+def clean_asr_context(asr_context: str) -> str:
+    if not isinstance(asr_context, str) or len(asr_context.strip()) > 200:
+        raise ValueError("asr_context 请用 200 字以内写本期主题、品牌和行业词")
+    return asr_context.strip()
+
+
+def model_options(asr_context: str = "") -> dict[str, Any]:
+    context = clean_asr_context(asr_context)
     model = configured_model() or DEFAULT_MODEL
     path = Path(model).expanduser()
     if path.is_dir():
@@ -63,31 +173,39 @@ def model_options() -> dict[str, Any]:
         "model_revision": tuple(revision),
         "language": os.environ.get(LANGUAGE_ENV, "").strip() or None,
         "allow_download": os.environ.get(DOWNLOAD_ENV) == "1",
+        "asr_context": context,
+        "initial_prompt": context.replace("「", "").replace("」", "") or None,
+        "beam_size": 5,
+        "condition_on_previous_text": True,
     }
+
+
+def _resolve_model_path(model: str, *, allow_download: bool) -> Path:
+    path = Path(model).expanduser()
+    if path.is_dir():
+        return path.resolve()
+    if path.is_absolute() or model.startswith((".", "~")) or "\\" in model:
+        raise LocalASRError(f"本地 Whisper 模型目录不存在: {path}")
+    try:
+        from faster_whisper.utils import download_model
+        return Path(download_model(model, local_files_only=not allow_download)).resolve()
+    except Exception as exc:
+        hint = "请检查模型名称和下载网络" if allow_download else (
+            f"请设置 {MODEL_ENV} 指向完整的本地模型目录，或用 {DOWNLOAD_ENV}=1 允许下载权重"
+        )
+        raise LocalASRError(f"无法读取本地 Whisper 模型 {model}。{hint}。") from exc
 
 
 @lru_cache(maxsize=1)
 def _load_model(model: str, model_revision: tuple, allow_download: bool) -> Any:
     from faster_whisper import WhisperModel
-    from faster_whisper.utils import download_model
 
-    path = Path(model).expanduser()
-    if not path.is_dir():
-        if path.is_absolute() or model.startswith((".", "~")) or "\\" in model:
-            raise LocalASRError(f"本地 Whisper 模型目录不存在: {path}")
-        try:
-            path = Path(download_model(model, local_files_only=not allow_download))
-        except Exception as exc:
-            hint = "请检查模型名称和下载网络" if allow_download else (
-                f"请设置 {MODEL_ENV} 指向完整的本地模型目录，或用 {DOWNLOAD_ENV}=1 允许下载权重"
-            )
-            raise LocalASRError(f"无法读取本地 Whisper 模型 {model}。{hint}。") from exc
-
-    # faster-whisper falls back to downloading a tokenizer even for a local model.
-    if not (path / "tokenizer.json").is_file():
-        raise LocalASRError(f"本地 Whisper 模型缺少 tokenizer.json: {path}")
+    path = _resolve_model_path(model, allow_download=allow_download)
+    if missing := missing_model_files(path):
+        raise LocalASRError(f"本地 Whisper 模型缺少 {', '.join(missing)}: {path}")
     try:
-        return WhisperModel(str(path), device="cpu", compute_type="int8", local_files_only=True)
+        return WhisperModel(str(path), device="cpu", compute_type="int8", local_files_only=True,
+                            num_workers=local_asr_workers())
     except Exception as exc:
         raise LocalASRError(f"无法加载本地 Whisper 模型 {model}: {str(exc)[:250]}") from exc
 
@@ -107,7 +225,7 @@ def _decode_audio(video: Path, ffmpeg: Path, start_ms: int, end_ms: int):
     try:
         result = subprocess.run(
             [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-ss", f"{start_ms / 1000:.3f}",
-             "-protocol_whitelist", "file", "-i", str(video), "-map", "0:a:0",
+             "-protocol_whitelist", "file", "-vn", "-sn", "-dn", "-i", str(video), "-map", "0:a:0",
              "-t", f"{(end_ms - start_ms) / 1000:.3f}", "-af", "aresample=async=1:first_pts=0",
              "-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=600,
@@ -137,6 +255,8 @@ def transcribe_local(
 
     evidence = {
         "vad": "silero",
+        "model": options["model"],
+        "asr_context": options["asr_context"],
         "audio_seconds": 0.0,
         "vad_seconds": 0.0,
         "speech_segments": 0,
@@ -173,10 +293,13 @@ def transcribe_local(
                 last_speech_end = max(last_speech_end, speech_end)
             if has_owned_speech:
                 if model is None:
-                    model = _load_model(options["model"], options["model_revision"], options["allow_download"])
+                    # Guard the first cache miss, so workers share one model initialization.
+                    with _MODEL_INIT_LOCK:
+                        model = _load_model(options["model"], options["model_revision"], options["allow_download"])
                 segments, info = model.transcribe(
-                    samples, language=options["language"], beam_size=3, vad_filter=True,
-                    vad_parameters=VAD_PARAMETERS, condition_on_previous_text=False,
+                    samples, language=options["language"], beam_size=options["beam_size"], vad_filter=True,
+                    vad_parameters=VAD_PARAMETERS, condition_on_previous_text=options["condition_on_previous_text"],
+                    initial_prompt=options["initial_prompt"], word_timestamps=True,
                 )
                 languages.add(info.language)
                 for segment in segments:
@@ -198,10 +321,17 @@ def transcribe_local(
                     compression = round(float(segment.compression_ratio), 3)
                     low_confidence = no_speech > 0.6 or logprob < -1 or compression > 2.4
                     evidence["flagged_segments" if low_confidence else "accepted_segments"] += 1
+                    words = []
+                    for word in getattr(segment, "words", None) or []:
+                        word_start = decode_start + round(word.start * 1000)
+                        word_end = min(round(decoded_end), decode_start + round(word.end * 1000))
+                        if word.word and word_end > word_start:
+                            words.append({"text": word.word, "start_ms": word_start, "end_ms": word_end})
                     transcript.append({
                         "text": text, "start_ms": segment_start, "end_ms": segment_end,
                         "quality": "review" if low_confidence else "accepted",
                         "no_speech_prob": no_speech, "avg_logprob": logprob, "compression_ratio": compression,
+                        **({"words": words} if words else {}),
                     })
             if owned_end < end:
                 break

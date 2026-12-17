@@ -7,7 +7,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from jianying_ai_mcp.broll_library import index_broll_shots, resolve_broll_shot, search_broll_shots
+from jianying_ai_mcp.broll_library import index_broll_shots, resolve_broll_shot, search_broll_shots, stock_inventory
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.episode_broll import plan_broll
 from jianying_ai_mcp.jianying_stock import list_stock_videos
@@ -101,6 +101,10 @@ class BrollLibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             index_broll_shots(settings, [row])
         shot_id, = index_broll_shots(settings, [{**row, "editor_verified_ms": 7000}])["shot_ids"]
+        listing = stock_inventory(settings)
+        cached = next(r for r in listing["needs_editor_preview"] if r["source"] == str(native))
+        self.assertEqual(cached["indexed_shots"][0]["shot_id"], shot_id)
+        self.assertFalse(cached["indexed_shots"][0]["timeline_ready"])
         match, = search_broll_shots(settings, "扫码", availability="editor_only")["matches"]
         self.assertEqual((match["shot_id"], match["origin"]), (shot_id, "online_material_cache"))
         self.assertFalse(search_broll_shots(settings, "扫码", availability="local_video")["matches"])

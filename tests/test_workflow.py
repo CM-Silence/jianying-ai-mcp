@@ -12,6 +12,28 @@ from jianying_ai_mcp.workflow import WorkflowProfile, load_video_workflow
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_series_guides_agree_on_topic_markers_and_splice_review(self) -> None:
+        for text in (
+            load_video_workflow(detail="brief")["workflow"],
+            load_video_workflow("dialogue", detail="profile")["profile_notes"],
+            load_video_workflow(section="plan")["workflow"],
+            load_video_workflow(section="edit")["production_guidance"],
+            load_video_workflow(section="prompts")["workflow"],
+        ):
+            with self.subTest(guide=text[:25]):
+                for field in ("topic", "subtopics", "checks.listen", "checks.scene_review", "explains", "不自动抠人",
+                              "action_sounds", "分工跟到小结", "条件跟到结果"):
+                    self.assertIn(field, text)
+
+    def test_prompts_are_available_as_an_optional_bundled_section(self) -> None:
+        guides = files("jianying_ai_mcp").joinpath("workflow_guides")
+        prompts = guides.joinpath("prompts.md").read_text(encoding="utf-8")
+        self.assertTrue(prompts.strip())
+        self.assertEqual(load_video_workflow(section="prompts"), {
+            "profile": "general", "workflow": prompts, "profile_notes": None,
+        })
+        self.assertNotIn(prompts, load_video_workflow(detail="brief")["workflow"])
+
     def test_general_and_specific_profiles_return_the_bundled_text(self) -> None:
         guides = files("jianying_ai_mcp").joinpath("workflow_guides")
         shared = guides.joinpath("production.md").read_text(encoding="utf-8")
@@ -46,6 +68,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("deliver_video_edit", brief["workflow"])
         review = load_video_workflow(section="review")["workflow"]
         self.assertIn("review_export", review)
+        self.assertIn("alternating_segments", review)
         self.assertNotIn("## 4.", review)
 
 

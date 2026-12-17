@@ -8,6 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .config import Settings
 from .media_info import parse_media_info
 from .video_observer import _parse_time
@@ -20,12 +22,14 @@ BLACK_FILTER = "blackdetect=d=0.2:pix_th=0.1:pic_th=0.98"
 GREEN_SIMILARITY = 0.20
 GREEN_PERCENT = 85
 GREEN_GRID = f"scale=32:32:flags=neighbor,format=rgba,colorkey=0x00ff00:{GREEN_SIMILARITY}:0,alphaextract,blackframe=amount=0:threshold=1"
+GRID = 24
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 GREEN_FRAME = re.compile(rf"\[Parsed_blackframe_\d+ @ [^\]]+\]\s+frame:\d+\s+pblack:(\d+)\s+pts:-?\d+\s+t:({NUMBER})")
 BLACK_PATTERN = re.compile(rf"black_start:({NUMBER})\s+black_end:({NUMBER})")
 FRAME_PATTERN = re.compile(rf"^\[Parsed_showinfo_\d+ @ [^\r\n]+?\]\s+n:\s*\d+\s+pts:\s*-?\d+\s+pts_time:({NUMBER})", re.M)
 LOUDNESS_PATTERN = re.compile(rf"^\s*I:\s*({NUMBER})\s+LUFS", re.M)
 PEAK_PATTERN = re.compile(rf"^\s*Peak:\s*({NUMBER})\s+dB(?:FS|TP)", re.M)
+CHANNEL_PATTERN = re.compile(rf"(Peak|RMS) level dB:\s*({NUMBER}|-inf)", re.I)
 
 
 class ExportReviewError(ValueError):
@@ -45,11 +49,31 @@ def _run_ffmpeg(command: list[str], output: list[str], label: str) -> str:
     return result.stderr
 
 
+def _channel_levels(log: str) -> dict[str, Any]:
+    """Only flag an effectively empty microphone input. A stereo mix may be asymmetric."""
+    levels = {"peak": [], "rms": []}
+    for kind, value in CHANNEL_PATTERN.findall(log):
+        level = float(value)
+        levels[kind.lower()].append(round(level, 2) if math.isfinite(level) else None)
+    active = None
+    if len(levels["rms"]) == len(levels["peak"]) == 2:
+        left, right = [-math.inf if v is None else v for v in levels["rms"]]
+        quiet = 0 if left < right else 1
+        peak = levels["peak"][quiet]
+        if (min(left, right) < -65 and max(left, right) > -45 and abs(left - right) > 30
+                and (peak is None or peak < -55)):
+            active = "right" if quiet == 0 else "left"
+    return {"channel_rms_dbfs": levels["rms"], "channel_peak_dbfs": levels["peak"],
+            "single_active_channel": active}
+
+
 def _audio_review(command: list[str], has_audio: bool, target: float | None) -> dict[str, Any]:
     integrated = peak = None
+    log = ""
     if has_audio:
         log = _run_ffmpeg(command, [
-            "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-",
+            "-map", "0:a:0", "-af", "astats=measure_perchannel=RMS_level+Peak_level:measure_overall=none,"
+            "ebur128=peak=true:framelog=verbose", "-f", "null", "-",
         ], "检测响度")
         loudness_match = LOUDNESS_PATTERN.search(log)
         peak_match = PEAK_PATTERN.search(log)
@@ -60,11 +84,22 @@ def _audio_review(command: list[str], has_audio: bool, target: float | None) -> 
             peak = float(peak_match[1])
     return {
         "has_audio": has_audio,
+        **_channel_levels(log),
         "integrated_lufs": integrated,
         "true_peak_dbtp": peak,
         "target_loudness_lufs": target,
         "difference_from_target_lu": round(integrated - target, 1) if integrated is not None and target is not None else None,
     }
+
+
+def dialogue_levels(settings: Settings, source: str, start: float, end: float) -> dict:
+    """Measure the exact selected dialogue range before mixing music or effects."""
+    if not settings.ffmpeg_exe or end <= start:
+        raise ExportReviewError("检查原声需要 FFmpeg 和正时长的选段")
+    return _audio_review([
+        str(settings.ffmpeg_exe), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info",
+        "-protocol_whitelist", "file", "-ss", f"{start:.9f}", "-t", f"{end-start:.9f}", "-i", source,
+    ], True, None)
 
 
 def _green_report(log: str, start: float, end: float, fps: float | None) -> tuple[list[dict], dict]:
@@ -90,6 +125,58 @@ def _green_report(log: str, start: float, end: float, fps: float | None) -> tupl
                       "minimum_green_percent": GREEN_PERCENT}
 
 
+def _alternating_report(grid: Path, times: list[float], start: float, end: float) -> tuple[list[dict], dict]:
+    """Find sustained A/B/A/B position or colour changes. A single cut is never enough."""
+    size = GRID*GRID*3
+    if grid.stat().st_size != len(times)*size:
+        raise ExportReviewError("交替画面检测帧数与视频流时间戳不符")
+    # The rest of the canvas can look stable while one split oscillates every other frame.
+    regions = ("full", "top", "middle", "bottom")
+    thresholds = (16, 24, 24, 24)
+    runs = [0]*len(regions)
+    peaks = [0.]*len(regions)
+    hits = []
+    previous = older = None
+    with grid.open("rb") as fp:
+        for i in range(len(times)+1):
+            current = np.frombuffer(fp.read(size), dtype=np.uint8).astype(np.int16) if i < len(times) else None
+            if older is not None and current is not None:
+                one = np.abs(current-previous).reshape(3, -1).mean(axis=1)
+                two = np.abs(current-older).reshape(3, -1).mean(axis=1)
+                adjacent, alternate = (one.mean(), *one), (two.mean(), *two)
+            else:
+                adjacent = alternate = (0.,)*len(regions)
+            for j, name in enumerate(regions):
+                if adjacent[j] >= thresholds[j] and adjacent[j] >= 3*alternate[j]:
+                    runs[j] += 1
+                    peaks[j] = max(peaks[j], adjacent[j])
+                else:
+                    if runs[j] >= 4:
+                        hits.append((i-runs[j]-2, i, name, float(peaks[j])))
+                    runs[j], peaks[j] = 0, 0.
+            older, previous = previous, current
+
+    # Overlapping reports describe one playback hazard. Keep the affected areas on that interval.
+    merged = []
+    for a, b, name, peak in sorted(hits):
+        if merged and a < merged[-1][1]:
+            row = merged[-1]
+            row[1] = max(b, row[1])
+            row[2].add(name)
+            row[3] = max(peak, row[3])
+        else:
+            merged.append([a, b, {name}, peak])
+    segments = []
+    for a, b, areas, peak in merged:
+        left = max(start, start+times[a])
+        right = min(end, start+times[b]) if b < len(times) else end
+        segments.append({"start_ms": round(left*1000), "end_ms": round(right*1000),
+                         "frames": b-a, "peak_mean_difference": round(peak, 2),
+                         "regions": [name for name in regions if name in areas]})
+    return segments, {"frames_checked": len(times), "minimum_run_frames": 6, "grid": [GRID, GRID],
+                      "minimum_mean_difference": dict(zip(regions, thresholds)), "ratio": 3}
+
+
 def review_export(
     settings: Settings,
     media_path: str,
@@ -97,6 +184,7 @@ def review_export(
     start: str | float | int | None = None,
     end: str | float | int | None = None,
     max_frames: int = 12,
+    focus_times: list[float] | None = None,
     target_loudness: float | None = None,
 ) -> dict[str, Any]:
     """Measure a local finished video's picture and audio, without changing the file."""
@@ -115,6 +203,9 @@ def review_export(
     if not (math.isfinite(from_s) and math.isfinite(to_s) and 0 <= from_s < to_s <= duration):
         raise ExportReviewError("检查范围须位于视频内，且结束时间晚于起始时间")
     length = to_s - from_s
+    focus_times = focus_times or []
+    if any(type(t) not in (int, float) or not from_s <= t < to_s for t in focus_times):
+        raise ExportReviewError("focus_times 须为检查区间内的成片秒数")
     if length > MAX_REVIEW_SECONDS:
         raise ExportReviewError(f"单次最多检查 {MAX_REVIEW_SECONDS} 秒。请给出较短的 start 和 end。")
 
@@ -130,17 +221,15 @@ def review_export(
     root.mkdir(parents=True, exist_ok=True)
     review_dir = Path(tempfile.mkdtemp(prefix="review-", dir=root))
     try:
-        filters = BLACK_FILTER
-        output = ["-f", "null", "-"]
-        if max_frames:
-            interval = length / max_frames
-            filters += (
-                f",select='lt(selected_n,{max_frames})*(isnan(prev_selected_t)+gte(t-prev_selected_t,{interval:.9f}))'"
-                ",scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,showinfo=checksum=0"
-            )
-            output = ["-fps_mode", "vfr", "-q:v", "3", "-f", "image2", str(review_dir / "frame-%03d.jpg")]
-        graph = f"[0:V:0]split[image][green];[green]{GREEN_GRID},nullsink;[image]{filters}[review]"
-        log = _run_ffmpeg(command, ["-filter_complex_threads", "2", "-filter_complex", graph, "-map", "[review]", *output], "检测画面")
+        graph = (f"[0:V:0]split=3[image][green][motion];[green]{GREEN_GRID},nullsink;"
+                 f"[image]{BLACK_FILTER},nullsink;[motion]scale={GRID}:{GRID}:flags=area,format=rgb24[review]")
+        with tempfile.TemporaryDirectory(dir=review_dir) as scratch:
+            grid = Path(scratch) / "motion.rgb"
+            log = _run_ffmpeg(command, ["-filter_complex_threads", "2", "-filter_complex", graph,
+                                        "-map", "[review]", "-fps_mode", "passthrough", "-threads", "1",
+                                        "-f", "rawvideo", str(grid)], "检测画面")
+            times = [float(t) for _, t in GREEN_FRAME.findall(log)]
+            alternating, motion_scan = _alternating_report(grid, times, from_s, to_s)
         green_segments, green_detection = _green_report(log, from_s, to_s, info.get("frame_rate"))
         if not green_detection["frames_checked"] and from_s < (info.get("video_duration") or duration) - 1 / (info.get("frame_rate") or 1):
             raise ExportReviewError("未能读取区间内的逐帧颜色检测结果")
@@ -148,8 +237,28 @@ def review_export(
         def absolute_ms(timestamp: str) -> int:
             return round((from_s + min(length, max(0.0, float(timestamp)))) * 1000)
 
+        frame_log = ""
+        if times and max_frames:
+            indices = {0, len(times)-1} if max_frames >= 2 else {0}
+            def nearest(target):
+                return min(range(len(times)), key=lambda i: abs(times[i] - target))
+            indices.update(nearest(t - from_s) for t in focus_times)
+            if len(indices) > max_frames:
+                raise ExportReviewError("max_frames 不足以覆盖首尾和指定的片尾页，请增加抽帧数")
+            slots = min(max_frames, len(times)) - len(indices)
+            for step in range(1, slots + 1):
+                indices.add(nearest(times[0] + (times[-1] - times[0]) * step / (slots + 1)))
+            while len(indices) < min(max_frames, len(times)):
+                a, b = max(zip(sorted(indices), sorted(indices)[1:]), key=lambda pair: pair[1] - pair[0])
+                indices.add((a + b) // 2)
+            select = "+".join(f"eq(n,{i})" for i in sorted(indices))
+            filters = f"select='{select}',scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,showinfo=checksum=0"
+            frame_log = _run_ffmpeg(command, ["-map", "0:V:0", "-vf", filters, "-fps_mode", "vfr", "-q:v", "3",
+                                             "-f", "image2", str(review_dir / "frame-%03d.jpg")], "抽取审片帧")
+        elif focus_times:
+            raise ExportReviewError("指定的目检时刻缺少可输出的画面或帧预算")
         frame_files = sorted(review_dir.glob("frame-*.jpg"))
-        frame_times = FRAME_PATTERN.findall(log)
+        frame_times = FRAME_PATTERN.findall(frame_log)
         if len(frame_files) != len(frame_times):
             raise ExportReviewError("预览帧数量与报告的时间戳不一致")
         frames = [{"time_ms": absolute_ms(t), "path": str(p)} for t, p in zip(frame_times, frame_files)]
@@ -170,11 +279,16 @@ def review_export(
         "black_segments": black_segments,
         "green_segments": green_segments,
         "green_detection": green_detection,
+        "alternating_segments": alternating,
+        "alternating_detection": motion_scan,
+        **({"review_required": True, "warnings": ["检测到持续隔帧跳动，请勿播放或交付，检查位置关键帧后重新导出。"]}
+           if alternating else {}),
         "black_detection": {"minimum_duration_ms": 200, "pixel_threshold": 0.1, "frame_threshold": 0.98},
         "audio": audio,
         "review_dir": str(review_dir),
         "limitations": [
             "仅检查已导出文件的首个视频流和首个音频流。",
+            "alternating_segments 检查持续的隔帧重复。短闪光、局部小范围变化和其他频率可能漏检。",
             "抽帧供人工或视觉模型核对。黑场可能是有意的转场，时间按检测到的帧计算。",
             "green_segments 列出画面大面积接近纯绿的时段。可用工程预览辨认有意的绿底，deliver_video_edit 会自动核对。",
             "响度结果取决于选定区间。片段太短或没有有效响度时，综合响度为空。",

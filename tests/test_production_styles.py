@@ -34,6 +34,8 @@ class ProductionStylesTests(unittest.TestCase):
     def test_presets_use_known_non_vip_resources_and_distinct_styles(self) -> None:
         profiles = list_video_style_presets()["presets"]
         self.assertEqual([item["id"] for item in profiles], ["editorial", "documentary", "broadcast", "clean", "seller_reference"])
+        self.assertEqual([item["caption_font"] for item in profiles],
+                         ["仓耳舒圆体W02", "烟波宋", "优设标题黑", "仓耳舒圆体W02", "烟波宋"])
         self.assertEqual(len({item["graphic_shape"] for item in profiles}), 4)
         self.assertEqual(len({item["animation_motion"] for item in profiles}), 4)
         self.assertEqual(len({item["transition"] for item in profiles}), 4)
@@ -89,7 +91,11 @@ class ProductionStylesTests(unittest.TestCase):
 
     def test_unstyled_defaults_and_explicit_overrides(self) -> None:
         baseline = compile_video_timeline(self.settings, "Baseline", self.shots, captions=self.captions, include_manifest=True)
-        self.assertNotIn("decoration", baseline["manifest"]["srt_imports"][0])
+        default_decoration = baseline["manifest"]["srt_imports"][0]["decoration"]
+        self.assertEqual(default_decoration["font"], "仓耳舒圆体W02")
+        default_border = default_decoration["border"]
+        self.assertEqual(default_border["color"], [0, 0, 0])
+        self.assertGreater(default_border["width"], 0)
         self.assertNotIn("transition", baseline["manifest"]["tracks"][0]["segments"][0])
         selected = compile_video_timeline(
             self.settings, "Override", self.shots, captions=self.captions, include_manifest=True, style_preset="broadcast",

@@ -46,7 +46,10 @@ async def create_video_animation(
     duration: float = 3, entrance: float = 0.65, scene_html: str | None = None, assets: dict[str, str] | None = None,
     style_preset: StylePreset | None = None,
 ) -> dict[str, Any]:
-    """创建 OpenFilm 浏览器动画。可传原创 scene_html 做镜头衔接、叠层或动态图形。HTML 提供 window.film.frame(t) 供渲染。style_preset 可选。"""
+    """制作可预览的独立 OpenFilm 动画工程。片尾全屏总结用 plan_video_script 的 kind=graphic、role=summary 入轨交付。
+
+    用户明确要求独立工程或自定义动画素材时使用本工具。scene_html 提供 window.film.frame(t) 供渲染。
+    """
     def create(settings: Settings) -> dict[str, Any]:
         result = create_animation(
             settings, title=title, subtitle=subtitle, eyebrow=eyebrow, image_path=image_path, image_focus=image_focus,

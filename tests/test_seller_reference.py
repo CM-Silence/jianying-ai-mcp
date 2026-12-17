@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from jianying_ai_mcp.broll_placement import _caption_readback
 from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.delivery import deliver_edit
 from jianying_ai_mcp.draft_ops import build_manifest
@@ -56,17 +57,77 @@ class SellerReferenceTests(unittest.TestCase):
         self.assertNotIn("animations", captions[-1])
         self.assertEqual(captions[-1]["style"]["size"], 12)
         self.assertEqual(captions[-1]["font"], "烟波宋")
-        self.assertEqual(captions[-1]["shadow"]["color"], [0, 0, 0])
+        self.assertEqual(captions[-1]["border"]["color"], [0, 0, 0])
         self.assertEqual(captions[1]["highlight_color"], list(SELLER_HIGHLIGHT))
         published = build_manifest(self.settings, result["manifest"], dry_run=False)
         content = json.loads((Path(published["draft_path"]) / "draft_content.json").read_text("utf-8"))
         style_runs = [run for mat in content["materials"]["texts"] for run in json.loads(mat["content"])["styles"]]
+        self.assertEqual([row["min_black_outline_width"] for row in _caption_readback(content)], [50] * 4)
         self.assertIn(list(SELLER_HIGHLIGHT), [run["fill"]["content"]["solid"]["color"] for run in style_runs])
+        for run in style_runs:
+            self.assertAlmostEqual(run["strokes"][0]["width"], 0.10)
+            self.assertFalse(run.get("shadows"))
         if result["openfilm_project_path"]:
             scenes = Path(result["openfilm_project_path"]) / "scenes"
             html = "\n".join(page.read_text("utf-8") for page in scenes.glob("*.html"))
-            self.assertIn("text-shadow:", html)
+            self.assertNotIn("text-shadow:", html)
             self.assertIn("255,245,137", html)
+
+    def test_interview_theme_is_written_to_placed_lines_and_highlights(self):
+        result = compile_episode(self.settings, {
+            "name": "访谈字幕", "style_preset": "clean", "caption_theme": "interview",
+            "beats": [{"source": VIDEO, "start": 0, "end": 3, "text": "先看设计", "highlights": ["设计"]}],
+        }, include_manifest=True, openfilm_project=bool(self.settings.ffmpeg_exe))
+        published = build_manifest(self.settings, result["manifest"], dry_run=False)
+        content = json.loads((Path(published["draft_path"]) / "draft_content.json").read_text("utf-8"))
+        self.assertEqual(_caption_readback(content)[0]["min_black_outline_width"], 50)
+        styles = json.loads(content["materials"]["texts"][0]["content"])["styles"]
+        self.assertEqual(len(styles), 2)
+        self.assertTrue(all(not style.get("shadows") for style in styles))
+        if result["openfilm_project_path"]:
+            page, = (Path(result["openfilm_project_path"]) / "scenes").glob("*.html")
+            self.assertIn("-webkit-text-stroke:0.10000em", page.read_text("utf-8"))
+            self.assertNotIn("text-shadow:", page.read_text("utf-8"))
+
+    def test_explicit_shadow_replaces_interview_outline_in_draft_and_openfilm(self):
+        spec = {"name": "黑阴影字幕", "style_preset": "seller_reference", "caption_theme": "interview",
+                "caption_decoration": {"shadow": {"alpha": .85, "color": [0, 0, 0], "distance": 5}},
+                "beats": [{"source": VIDEO, "start": 0, "end": 3, "text": "确认方向"}]}
+        result = compile_episode(self.settings, spec, include_manifest=True, openfilm_project=bool(self.settings.ffmpeg_exe))
+        published = build_manifest(self.settings, result["manifest"], dry_run=False)
+        content = json.loads((Path(published["draft_path"]) / "draft_content.json").read_text("utf-8"))
+        row, = _caption_readback(content)
+        self.assertEqual(row["contrast_effects"], ["shadow"])
+        self.assertEqual(row["min_black_outline_width"], 0)
+        if result["openfilm_project_path"]:
+            page, = (Path(result["openfilm_project_path"]) / "scenes").glob("*.html")
+            html = page.read_text("utf-8")
+            self.assertIn("text-shadow:", html)
+            self.assertNotIn("-webkit-text-stroke:", html)
+
+    def test_collected_music_and_two_caption_sounds_keep_individual_library_ids(self):
+        capture = self.settings.work_root / "试听采集"
+        capture.mkdir()
+        audio = str(ROOT / "test_assets/compat_test_music.wav")
+        (capture / "draft_content.json").write_text(json.dumps({"materials": {"audios": [
+            {"id": "music", "type": "music", "name": "轻快纯音乐", "music_id": "10", "duration": 1_000_000, "path": audio},
+            {"id": "ding", "type": "sound", "name": "轻叮", "effect_id": "20", "duration": 450_000, "path": audio},
+            {"id": "tap", "type": "sound", "name": "确认提示", "effect_id": "30", "duration": 450_000, "path": audio}
+        ]}}), encoding="utf-8")
+        spec = {"name": "素材库分角色", "style_preset": "seller_reference", "width": 360, "height": 640,
+                "audio_library": {"draft_path": str(capture), "bgm_keyword": "轻快"},
+                "music": {"preset": "calm"},
+                "beats": [{"source": VIDEO, "start": 0, "end": 6, "highlights": ["构图", "色彩"],
+                           "caption": {"mode": "stack", "cues": [
+                               {"at": 0, "text": "懂工具"}, {"at": 1.6, "text": "懂构图"},
+                               {"at": 2.53, "text": "懂色彩"}]}}]}
+        result = compile_episode(self.settings, spec, include_manifest=True)
+        tracks = result["manifest"]["tracks"]
+        effects = [s for t in tracks if t["name"].startswith("音效") for s in t["segments"]]
+        self.assertEqual([s["jianying_audio"]["material_id"] for s in effects], ["ding", "tap"])
+        music = next(t["segments"] for t in tracks if t["name"] == "配乐")
+        self.assertTrue(all(s["jianying_audio"]["material_id"] == "music" for s in music))
+        self.assertGreaterEqual(min(s["volume"] for s in music), .22)
 
     def test_item_accents_use_card_frame_clock_even_when_speech_has_no_captions(self):
         if not self.settings.ffmpeg_exe:
@@ -127,7 +188,7 @@ class SellerReferenceTests(unittest.TestCase):
             EditClip(source=VIDEO, start=0, end=2, caption="这是重要的反馈", highlights=["反馈"]),
             EditClip(source=VIDEO, start=2, end=3, caption="谢谢", chapter="结束"),
         ], style_preset="seller_reference")
-        with patch("jianying_ai_mcp.delivery.export_or_handoff", return_value={"success": False}):
+        with patch("jianying_ai_mcp.desktop_export.export_or_handoff", return_value={"success": False}):
             result = deliver_edit(self.settings, plan["recipe_path"])
         self.assertTrue(result["draft_ready"])
         manifest = json.loads(Path(result["manifest_path"]).read_text("utf-8"))

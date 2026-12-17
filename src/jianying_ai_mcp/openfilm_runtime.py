@@ -73,12 +73,20 @@ def install_root() -> Path:
     return runtime_roots()[0]
 
 
+def checkout_runtime_home() -> Path:
+    return Path(__file__).resolve().parents[2] / "runtime/installed"
+
+
 def runtime_home() -> Path:
     if override := os.environ.get("JIANYING_RUNTIME_HOME"):
         return Path(override).expanduser().resolve()
     prefix = Path(sys.prefix)
     if prefix.parent.name == "runtime" and (prefix.parent / "installed/mcp-stdio.json").is_file():
         return prefix.parent / "installed"
+    # Editable installs (including the project's .venv) share the checkout's installed resources.
+    checkout = checkout_runtime_home()
+    if (checkout / "mcp-stdio.json").is_file():
+        return checkout
     location = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME")
     if location:
         return Path(location).resolve() / "jianying-ai-mcp"

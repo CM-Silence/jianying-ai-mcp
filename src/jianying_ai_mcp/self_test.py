@@ -49,7 +49,8 @@ async def run(config_path: Path | None = None) -> dict:
     subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                     "testsrc2=size=640x360:rate=25", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                     "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(media)], stdin=subprocess.DEVNULL, check=True)
-    media.with_suffix(".srt").write_text("1\n00:00:00,200 --> 00:00:01,100\n锁定选段\n", encoding="utf-8")
+    media.with_suffix(".srt").write_text("1\n00:00:00,200 --> 00:00:01,100\n锁定选段\n\n"
+                                         "2\n00:00:01,600 --> 00:00:02,800\n核对画面与声音\n", encoding="utf-8")
     deliveries = []
     for run_number in (1, 2):
         work = job / f"run-{run_number}"
@@ -65,6 +66,7 @@ async def run(config_path: Path | None = None) -> dict:
                     "search_broll_shots", "get_broll_shot", "place_broll_shots"} <= names:
                 raise RuntimeError("已安装的 MCP 缺少脚本、库存或配方工具")
             if run_number == 1:
+                headless = (await _call(session, "probe_jianying_desktop", {}))["headless_export"]["configured"]
                 plan = await _call(session, "plan_video_edit", {
                     "name": "剪辑复刻样片", "media_root": str(sources), "style_preset": "clean", "music": "warm",
                     "width": 640, "height": 360, "fps": 25, "clips": [
@@ -90,13 +92,18 @@ async def run(config_path: Path | None = None) -> dict:
             deliveries.append(result)
     subtitles = [Path(run["srt_path"]).read_bytes() for run in deliveries]
     expected = {"锁定选段", "核对画面与声音"}
+    verified = all(run.get("status") == "exported" and run.get("success") and Path(run["mp4_path"]).is_file()
+                   and run.get("frames") == 60 for run in deliveries)
     checks = {"edit_decisions_and_assets": deliveries[0]["decisions"] == deliveries[1]["decisions"],
               "subtitles": subtitles[0] == subtitles[1] and expected <= set(subtitles[0].decode("utf-8-sig").splitlines()),
               "frames": all(run["total_frames"] == 60 for run in deliveries),
-              "editable_drafts": all(Path(run["draft_path"], "draft_content.json").is_file() for run in deliveries),
-              "native_handoff": all(run.get("status") == "manual_export_required" and "mp4_path" not in run
-                                    and run["draft_name"] in run["user_message"] for run in deliveries)}
-    result = {"passed": all(checks.values()), "checks": checks, "native_mp4_verified": False,
+              "editable_drafts": all(Path(run["draft_path"], "draft_content.json").is_file() for run in deliveries)}
+    if headless:
+        checks["native_export"] = verified
+    else:
+        checks["native_handoff"] = all(run.get("status") == "manual_export_required" and "mp4_path" not in run
+                                       and run["draft_name"] in run["user_message"] for run in deliveries)
+    result = {"passed": all(checks.values()), "checks": checks, "native_mp4_verified": verified,
               "draft_path": deliveries[-1]["draft_path"], "recipe_path": str(relocated_recipe), "media_root": str(moved),
               "report_path": str(job / "self-test.json")}
     Path(result["report_path"]).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

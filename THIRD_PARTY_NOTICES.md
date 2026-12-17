@@ -1,5 +1,7 @@
 # Third-party notices
 
+The optional full-frame speaker layer runs the [Robust Video Matting MobileNetV3 ONNX model](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0) by Shanchuan Lin, Linjie Yang, Imran Saleemi and Soumyadip Sengupta. Setup retrieves the model from its publisher. This repository does not bundle its weights or implementation. See the [upstream project and license](https://github.com/PeterL1n/RobustVideoMatting#license).
+
 Portions of the video-observation and transcription workflow are provided under the MIT license.
 
 Copyright (c) 2026 Bradley Bonanno

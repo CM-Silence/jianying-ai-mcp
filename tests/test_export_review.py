@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from jianying_ai_mcp.config import Settings
-from jianying_ai_mcp.export_review import ExportReviewError, review_export
+from jianying_ai_mcp.export_review import GRID, ExportReviewError, _alternating_report, review_export
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,10 +30,16 @@ class ExportReviewTests(unittest.TestCase):
         result = review_export(self.settings, str(path), start="1s", end="3s", max_frames=4, target_loudness=-14)
 
         self.assertTrue(result["success"])
+        self.assertEqual(result["alternating_segments"], [])
+        self.assertEqual(result["alternating_detection"]["frames_checked"], result["green_detection"]["frames_checked"])
         self.assertEqual(result["range"], {"start_ms": 1000, "end_ms": 3000})
         self.assertEqual(result["black_segments"], [])
         frame_times = [frame["time_ms"] for frame in result["frames"]]
-        self.assertEqual(frame_times, [1000, 1500, 2000, 2500])
+        self.assertEqual(frame_times[0], 1000)
+        self.assertTrue(2950 <= frame_times[-1] < 3000)
+        self.assertEqual(len(frame_times), 4)
+        for i in (1, 2):
+            self.assertAlmostEqual(frame_times[i], 1000 + i * (frame_times[-1] - 1000) / 3, delta=35)
         for sample in result["frames"]:
             frame = Path(sample["path"])
             self.assertTrue(frame.is_relative_to(self.settings.work_root / "export_reviews"))
@@ -45,6 +51,33 @@ class ExportReviewTests(unittest.TestCase):
         self.assertAlmostEqual(audio["true_peak_dbtp"], -17.6, delta=1)
         self.assertAlmostEqual(audio["difference_from_target_lu"], audio["integrated_lufs"] + 14, places=1)
         self.assertEqual(path.stat().st_mtime_ns, modified)
+
+    def test_continuous_alternation_is_distinct_from_cuts_pans_and_one_bad_frame(self):
+        grid = self.settings.work_root / "motion.bin"
+        def analyse(colors):
+            grid.write_bytes(b"".join(bytes(color)*GRID**2 for color in colors))
+            return _alternating_report(grid, [i*.04 for i in range(len(colors))], 11, 11+.04*len(colors))
+        a, b = (126, 67, 39), (66, 95, 161)
+        self.assertEqual(analyse([a]*6+[b]*8+[a, b, a]+[b]*8)[0], [])
+        self.assertEqual(analyse([(v, 60, 90) for v in range(0, 255, 30)])[0], [])
+        changes, scan = analyse([a]*5+[a, b]*6)
+        self.assertEqual((changes[0]["start_ms"], changes[0]["end_ms"], scan["frames_checked"]),
+                         (11200, 11680, 17))
+        with self.assertRaises(ExportReviewError):
+            _alternating_report(grid, [0.0], 0.0, .5)
+
+    def test_one_moving_panel_is_not_diluted_by_static_picture_or_counted_multiple_times(self):
+        grid = self.settings.work_root / "split.bin"
+        for lanes, expected in (([1], ["middle"]), ([0], ["top"]), ([2], ["bottom"]),
+                                ([0, 1, 2], ["full", "top", "middle", "bottom"])):
+            pixels = [bytes([85+(40 if i%2 and j in lanes else 0)])*GRID**2
+                      for i in range(8) for j in range(3)]
+            grid.write_bytes(b"".join(pixels))
+            segments, meta = _alternating_report(grid, [i/25 for i in range(8)], 5, 5.32)
+            self.assertEqual(len(segments), 1)
+            self.assertEqual(segments[0]["regions"], expected)
+            self.assertEqual((segments[0]["start_ms"], segments[0]["end_ms"]), (5000, 5320))
+            self.assertEqual(meta["frames_checked"], 8)
 
     def test_black_segments_include_end_after_thumbnail_cap_without_audio(self) -> None:
         path = self.settings.work_root / "silent black and blue.mp4"
@@ -64,6 +97,20 @@ class ExportReviewTests(unittest.TestCase):
         self.assertFalse(report["audio"]["has_audio"])
         self.assertIsNone(report["audio"]["integrated_lufs"])
         self.assertIsNone(report["audio"]["true_peak_dbtp"])
+
+    def test_188_second_export_includes_both_closing_pages_and_last_frame(self):
+        from PIL import Image
+        path = self.settings.work_root / "two-pages.mp4"
+        args = [str(self.settings.ffmpeg_exe), "-v", "error", "-nostdin"]
+        for color, length in [("black", 180), ("red", 4), ("blue", 4)]:
+            args.extend(["-f", "lavfi", "-i", f"color={color}:s=64x48:r=5:d={length}"])
+        subprocess.run([*args, "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0", "-c:v", "mpeg4", str(path)], check=True)
+        frames = review_export(self.settings, str(path), max_frames=12, focus_times=[182, 186])["frames"]
+        lookup = {s["time_ms"]: s["path"] for s in frames}
+        self.assertEqual((len(frames), min(lookup), max(lookup)), (12, 0, 187800))
+        for ms, channel in [(182000, 0), (186000, 2)]:
+            with Image.open(lookup[ms]) as image:
+                self.assertGreater(image.getpixel((30, 20))[channel], 240)
 
     def test_invalid_range_and_non_video_fail_before_output(self) -> None:
         video = ASSETS / "compat_test_video.mp4"

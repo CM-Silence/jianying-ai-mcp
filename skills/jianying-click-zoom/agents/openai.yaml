@@ -1,0 +1,4 @@
+interface:
+  display_name: "剪映录屏点击变焦"
+  short_description: "把软件操作演示里的关键点击变成可编辑的剪映变焦关键帧"
+  default_prompt: "使用 $jianying-click-zoom 把这段录屏里的关键点击做成剪映变焦关键帧。"

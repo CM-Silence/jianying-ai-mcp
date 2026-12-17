@@ -103,9 +103,39 @@ class MediaFeedbackTests(unittest.TestCase):
         content = Path(result["transcript_path"]).read_text(encoding="utf-8")
         self.assertEqual((result["source_count"], result["transcript_cue_count"], result["unavailable_source_ids"]), (37, 36, ["m0037"]))
         self.assertEqual(content.count(text), 36)
+        from jianying_ai_mcp.storyboard import source_caption_cues, ProductionError
+        subs = result["source_subtitles"]
+        self.assertEqual(len({s["transcript_srt_path"] for s in subs}), 36)
+        cache = {}
+        first = subs[0]
+        cue, = source_caption_cues(cache, first["source"], first["transcript_srt_path"])
+        self.assertEqual((cue["start_ms"], cue["text"], cue["quality"]), (1234, text, "review"))
+        with self.assertRaisesRegex(ProductionError, "原片不符"):
+            source_caption_cues(cache, subs[1]["source"], first["transcript_srt_path"])
         self.assertIn("00:00:01.234 --> 00:00:05.005 [待复听]", content)
         self.assertLess(content.index("m0001"), content.index("m0037"))
         self.assertIn("转写缓存不可读", content)
+
+    def test_batch_subtitles_keep_each_sources_clock_words_and_text(self):
+        from jianying_ai_mcp.storyboard import source_caption_cues
+        batch_id = "b" * 32
+        directory = self.root / "media_batches" / batch_id
+        directory.mkdir(parents=True)
+        sources = []
+        for index, text in enumerate(("先查预算", "再谈工期")):
+            path = self.root / f"take-{index}.mp4"
+            report = self.root / f"take-{index}.json"
+            cues = [{"start_ms": 3000, "end_ms": 4000, "text": text,
+                     "words": [{"start_ms": 3000, "end_ms": 4000, "text": text}]}]
+            report.write_text(json.dumps({"local_video_path": str(path), "transcript": cues}))
+            sources.append({"source_id": str(index), "media_path": str(path), "analysis_report_path": str(report)})
+        sources.append({**sources[0], "source_id": "wrong", "analysis_report_path": sources[1]["analysis_report_path"]})
+        (directory / "batch.json").write_text(json.dumps({"sources": sources}))
+        result = export_media_batch_transcript(self.settings, batch_id)
+        self.assertEqual(result["missing_subtitle_source_ids"], ["wrong"])
+        for entry, text in zip(result["source_subtitles"], ("先查预算", "再谈工期"), strict=True):
+            cue, = source_caption_cues({}, entry["source"], entry["transcript_srt_path"])
+            self.assertEqual((cue["words"][0]["start_ms"], cue["text"]), (3000, text))
 
     def video(self, name, color, *, duration=1):
         if not (self.settings.ffmpeg_exe and self.settings.ffprobe_exe):
@@ -151,7 +181,7 @@ class MediaFeedbackTests(unittest.TestCase):
     def test_unreadable_native_file_hands_off_and_partial_scan_fails(self):
         video = self.video("blue", "navy")
         plan = plan_edit(self.settings, "质检", [EditClip(source=video, caption="")], width=720, height=720, fps=25)
-        with patch("jianying_ai_mcp.delivery.export_or_handoff", return_value={
+        with patch("jianying_ai_mcp.desktop_export.export_or_handoff", return_value={
             "success": True, "output_path": str(self.root / "missing-native.mp4")
         }) as native:
             failed = deliver_edit(self.settings, plan["recipe_path"])

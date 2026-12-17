@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from . import openfilm_runtime
 from .config import MCP_CALL_TIMEOUT_SECONDS, Settings
 from .desktop_runtime import JIANYING_CLI_VERSION
-from .video_local_asr import MODEL_ENV, MODEL_REVISION
+from .video_local_asr import BUNDLED_MODEL_FILES, MODEL_ENV, MODEL_REPO, MODEL_REVISION, missing_model_files
 
 
 def _write(path: Path, text: str) -> None:
@@ -33,24 +33,20 @@ def _run(args: list, *, env: dict | None = None, timeout: int = 900, cwd: Path |
 def _model(root: Path) -> Path:
     from faster_whisper import WhisperModel
     from huggingface_hub import snapshot_download
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    required = ["model.bin", "tokenizer.json", "config.json", "vocabulary.txt"]
     configured = os.environ.get(MODEL_ENV)
     if configured and Path(configured).expanduser().is_dir():
         path = Path(configured).expanduser().resolve()
+        missing = missing_model_files(path)
     else:
-        args = dict(repo_id="Systran/faster-whisper-small", revision=MODEL_REVISION, allow_patterns=required)
-        try:
-            path = Path(snapshot_download(**args, local_files_only=True))
-        except LocalEntryNotFoundError:
-            path = root / "models" / MODEL_REVISION
-        if any(not (path / name).is_file() for name in required):
-            path = Path(snapshot_download(**args, local_dir=root / "models" / MODEL_REVISION))
-    if any(not (path / name).is_file() for name in required):
-        raise RuntimeError(f"本地语音模型不完整: {path}")
+        path = (root / "models" / MODEL_REVISION).resolve()
+        if missing_model_files(path, BUNDLED_MODEL_FILES):
+            snapshot_download(repo_id=MODEL_REPO, revision=MODEL_REVISION,
+                              allow_patterns=BUNDLED_MODEL_FILES, local_dir=path)
+        missing = missing_model_files(path, BUNDLED_MODEL_FILES)
+    if missing:
+        raise RuntimeError(f"本地语音模型缺少 {', '.join(missing)}: {path}")
     WhisperModel(str(path), device="cpu", compute_type="int8", local_files_only=True)
-    _write(root / "model-path.txt", str(path))
+    _write(root / "model-path.txt", str(path.relative_to(root.resolve()) if path.is_relative_to(root.resolve()) else path))
     return path
 
 
@@ -107,7 +103,19 @@ def write_client_configs(root: Path, executable: str, env: dict[str, str]) -> di
     return {**paths, "codex_config": str(path)}
 
 
-def setup() -> dict:
+def _presenter(install: bool) -> dict:
+    """Ordinary setup only checks the optional model. Never fetch it at render time."""
+    from .speaker_matte import available, install_model, model_path
+
+    if not install and not available():
+        return {"ready": False, "fallback": "保留完整主讲原画"}
+    try:
+        return {"ready": True, "path": str(install_model() if install else model_path())}
+    except (OSError, ValueError) as exc:
+        return {"ready": False, "reason": str(exc), "fallback": "保留完整主讲原画"}
+
+
+def setup(*, whole_presenter: bool = False) -> dict:
     from ffmpeg import init as init_ffmpeg
 
     root = openfilm_runtime.runtime_home()
@@ -128,21 +136,22 @@ def setup() -> dict:
     desktop = _desktop(root)
     from .managed_fonts import install_fonts
     install_fonts(root)
+    portrait = _presenter(whole_presenter)
     env = {
         "JIANYING_RUNTIME_HOME": str(root),
         "JIANYING_MCP_WORK_ROOT": str(Path(os.environ.get("JIANYING_MCP_WORK_ROOT") or root / "work").resolve()),
         "JIANYING_OPENFILM_CLI": str(cli), "JIANYING_OPENFILM_EXE": str(node),
         "JIANYING_FFMPEG": str(settings.ffmpeg_exe), "JIANYING_FFPROBE": str(settings.ffprobe_exe),
-        "JIANYING_YT_DLP": str(settings.yt_dlp_exe), MODEL_ENV: str(model), "PLAYWRIGHT_BROWSERS_PATH": str(browsers),
+        "JIANYING_YT_DLP": str(settings.yt_dlp_exe), "PLAYWRIGHT_BROWSERS_PATH": str(browsers),
     }
     if desktop:
         env["JIANYING_TOOL_EXE"] = str(desktop)
     if settings.jianying_exe and settings.jianying_exe.is_file():
         env["JIANYING_EXE"] = str(settings.jianying_exe)
-    for name in ("JIANYING_DRAFT_ROOT", "JIANYING_EXE", "JIANYING_DRAFT_CRYPTO"):
+    for name in ("JIANYING_DRAFT_ROOT", "JIANYING_EXE", "JIANYING_DRAFT_CRYPTO", "JIANYING_HEADLESS_HOME"):
         if os.environ.get(name):
             env[name] = os.environ[name]
     return {"ready": True, **write_client_configs(root, sys.executable, env),
             "versions": {**versions, "node": _run([node, "--version"]), "openfilm": runtime["version"]},
-            "model": str(model), "desktop_cli": str(desktop) if desktop else None,
+            "model": str(model), "whole_presenter": portrait, "desktop_cli": str(desktop) if desktop else None,
             "jianying_exe": str(settings.jianying_exe) if settings.jianying_exe else None}

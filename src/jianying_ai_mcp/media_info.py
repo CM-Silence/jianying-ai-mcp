@@ -123,6 +123,8 @@ def parse_media_info(settings: Settings, media_path: str) -> dict[str, Any]:
             "display_height": width if quarter_turn else height,
             "frame_rate": None if is_image else _frame_rate(visual.get("avg_frame_rate")),
             "video_codec": None if is_image else visual.get("codec_name"),
+            "pixel_format": visual.get("pix_fmt"),
+            "alpha_mode": (visual.get("tags") or {}).get("alpha_mode"),
             "image_codec": visual.get("codec_name") if is_image else None,
             "audio_codec": audio.get("codec_name"),
             "sample_rate": int(sample_rate) if str(sample_rate).isdigit() else None,

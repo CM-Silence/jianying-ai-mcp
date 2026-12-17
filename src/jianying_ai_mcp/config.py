@@ -33,6 +33,7 @@ class Settings:
     openfilm_cli: Path | None = None
     jianying_tool_exe: Path | None = None
     jianying_stock_root: Path | None = None
+    headless_export_home: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -53,6 +54,16 @@ class Settings:
             )
         if os.environ.get("JIANYING_OPENFILM_EXE"):
             openfilm_exe = _find_media_tool("node" if openfilm_cli else "openfilm", "JIANYING_OPENFILM_EXE")
+        headless_home = None
+        if sys.platform == "win32":
+            if configured := os.environ.get("JIANYING_HEADLESS_HOME"):
+                headless_home = Path(configured).expanduser().resolve()
+            else:
+                for root in _runtime_install_roots():
+                    candidate = root / "headless-export"
+                    if (candidate / "jy-draftc.exe").is_file() and (candidate / "engine/videoeditor.dll").is_file():
+                        headless_home = candidate.resolve()
+                        break
         return cls(
             draft_root=draft_root,
             work_root=work_root,
@@ -64,6 +75,7 @@ class Settings:
             openfilm_exe=openfilm_exe,
             openfilm_cli=openfilm_cli,
             jianying_tool_exe=_find_media_tool("jianying", "JIANYING_TOOL_EXE"),
+            headless_export_home=headless_home,
             jianying_stock_root=Path(os.environ["JIANYING_STOCK_ROOT"]).expanduser().resolve()
             if os.environ.get("JIANYING_STOCK_ROOT") else None,
         )
@@ -134,6 +146,11 @@ def _registered_editor_roots() -> tuple[Path, ...]:
     return tuple(dict.fromkeys(roots))
 
 
+def _runtime_install_roots() -> tuple[Path, ...]:
+    return tuple(dict.fromkeys((openfilm_runtime.runtime_home(), Path(__file__).resolve().parents[2] / "runtime/installed",
+                                Path(sys.prefix).parent / "installed")))
+
+
 def _find_media_tool(name: str, env_name: str) -> Path | None:
     configured = os.environ.get(env_name)
     if configured:
@@ -150,9 +167,10 @@ def _find_media_tool(name: str, env_name: str) -> Path | None:
             if bundled and bundled.is_file():
                 return bundled
     if name == "jianying":
-        managed = openfilm_runtime.runtime_home() / "desktop" / ("Scripts/jianying.exe" if os.name == "nt" else "bin/jianying")
-        if managed.is_file():
-            return managed
+        relative = "desktop/Scripts/jianying.exe" if os.name == "nt" else "desktop/bin/jianying"
+        for root in _runtime_install_roots():
+            if (managed := root / relative).is_file():
+                return managed
     found = shutil.which(name, path=sysconfig.get_path("scripts")) or shutil.which(name)
     if found:
         return Path(found).resolve()

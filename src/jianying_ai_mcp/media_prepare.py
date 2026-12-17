@@ -11,6 +11,7 @@ from typing import Any
 from .asset_batch import collect_local_media
 from .config import Settings
 from .media_info import parse_media_info
+from .production_graphics import create_output_folder
 
 
 def run_ffmpeg(settings: Settings, args: list[str], *, timeout: int = 1800) -> None:
@@ -20,6 +21,27 @@ def run_ffmpeg(settings: Settings, args: list[str], *, timeout: int = 1800) -> N
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"FFmpeg 处理失败: {result.stderr.strip()[-1200:]}")
+
+
+def loop_scene_video(settings: Settings, source: Path, start: float, frames: int, fps: int) -> Path:
+    """Repeat the selected secondary footage from its authored in-point, with no source audio."""
+    folder = create_output_folder(settings, "scene_loops")
+    output = folder / "scene.mp4"
+    with TemporaryDirectory(dir=folder) as scratch:
+        part = Path(scratch) / "range.mp4"
+        if start:
+            run_ffmpeg(settings, ["-protocol_whitelist", "file", "-ss", f"{start:.6f}", "-i", str(source),
+                                  "-map", "0:V:0", "-an", "-vf", _visual_filter(None, None, "cover", fps, video=True),
+                                  "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p", str(part)])
+        else:
+            part = source
+        temporary = Path(scratch) / "scene.mp4"
+        run_ffmpeg(settings, ["-protocol_whitelist", "file", "-stream_loop", "-1", "-i", str(part),
+                              "-map", "0:V:0", "-an", "-vf", _visual_filter(None, None, "cover", fps, video=True),
+                              "-frames:v", str(frames), "-c:v", "libx264", "-preset", "fast", "-crf", "17",
+                              "-pix_fmt", "yuv420p", str(temporary)])
+        temporary.replace(output)
+    return output
 
 
 def _visual_filter(width: int | None, height: int | None, fit: str, fps: int | None, *, video: bool) -> str:
@@ -135,6 +157,7 @@ def needs_upright_copy(info: dict[str, Any]) -> bool:
 def editing_clip(
     settings: Settings, source: Path, start: float, end: float, *,
     width: int, height: int, fps: int, handle: float = 1.0, source_sha256: str | None = None,
+    source_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Cut ``start``–``end`` (plus handles) into an upright, canvas-sized copy.
 
@@ -144,7 +167,7 @@ def editing_clip(
     """
     if end <= start:
         raise ValueError("editing_clip 需要 end 大于 start")
-    info = parse_media_info(settings, str(source))["media_info"]
+    info = source_info if source_info is not None else parse_media_info(settings, str(source))["media_info"]
     duration = info.get("duration") or end
     first = max(0.0, start - handle)
     last = min(float(duration), end + handle)
@@ -194,13 +217,16 @@ def portable_shot_source(
     return proxy["path"], round(proxy["offset"] * fps)
 
 
-def extract_audio_range(settings: Settings, source: Path, start: float, end: float) -> dict[str, Any]:
+def extract_audio_range(settings: Settings, source: Path, start: float, end: float, *,
+                        channel: str | None = None) -> dict[str, Any]:
     """Cut the audio of ``start``–``end`` into a standalone WAV for a voice-over card."""
     if end <= start:
         raise ValueError("extract_audio_range 需要 end 大于 start")
+    if channel not in (None, "left", "right"):
+        raise ValueError("原声通道只支持 left 或 right")
     stat = source.stat()
     key = hashlib.sha256(json.dumps([
-        1, str(source), stat.st_size, stat.st_mtime_ns, round(start, 3), round(end, 3),
+        2, str(source), stat.st_size, stat.st_mtime_ns, round(start, 6), round(end, 6), channel,
     ]).encode()).hexdigest()[:24]
     folder = settings.work_root / "prepared_media" / "voice"
     folder.mkdir(parents=True, exist_ok=True)
@@ -210,10 +236,12 @@ def extract_audio_range(settings: Settings, source: Path, start: float, end: flo
         first, last = start, end
         with TemporaryDirectory(dir=folder, prefix="working-") as tmp:
             target = Path(tmp) / output.name
+            active = "c1" if channel == "right" else "c0"
+            pan = ["-af", f"pan=stereo|c0={active}|c1={active}"] if channel else []
             run_ffmpeg(settings, [
                 "-protocol_whitelist", "file", "-ss", f"{first:.6f}", "-t", f"{last - first:.6f}",
                 "-i", str(source), "-map", "0:a:0", "-vn", "-sn", "-dn",
-                "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(target),
+                *pan, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(target),
             ])
             os.replace(target, output)
     return {"path": str(output), "offset": 0.0, "seconds": end - start}

@@ -1,11 +1,14 @@
 """Discover playable video from the editor's shared online material cache or a designated stock folder."""
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 
 from .config import Settings, default_draft_root
 from .media_info import MediaProbeError, parse_media_info
+from .production_graphics import ProductionError
 
 
 def is_draft_media(settings: Settings, path: Path) -> bool:
@@ -19,7 +22,7 @@ def is_draft_media(settings: Settings, path: Path) -> bool:
 
 
 def stock_roots(settings: Settings) -> dict[Path, str]:
-    roots = {}
+    roots = {(settings.work_root / "stock_web/downloads").resolve(): "jianying_web_stock_export"}
     # A moved projects folder can coexist with the default application cache.
     for draft_root in (settings.draft_root, default_draft_root()):
         if draft_root.parent.name.casefold() == "projects":
@@ -36,6 +39,40 @@ def stock_roots(settings: Settings) -> dict[Path, str]:
 
 def stock_origin(roots: dict[Path, str], path: Path) -> str | None:
     return next((origin for root, origin in roots.items() if path.is_relative_to(root)), None)
+
+
+def web_stock_record(settings: Settings, path: Path) -> dict:
+    root = (settings.work_root / "stock_web").resolve()
+    if path.parent != root / "downloads" or not re.fullmatch(r"[0-9a-f]{32}", path.stem):
+        return {}
+    record = root / "candidates" / f"{path.stem}.json"
+    return json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+
+
+def is_stock_scene(entry: dict) -> bool:
+    if entry.get("asset_type") in {"sticker", "gif"}:
+        return False
+    label = " ".join((entry.get("title") or "", entry.get("asset_title") or "", entry.get("description") or ""))
+    return not re.search(r"涂鸦背景|卡通背景|动画背景|抽象背景|模板片头|片头模板|彩色图形|动态底板", label)
+
+
+def stock_scene_keys(entry: dict, path: Path | None = None) -> set[tuple[str, str]]:
+    keys = {(field, str(entry[field])) for field in ("asset_id", "resource_key", "cover_key", "shot_id", "candidate_id")
+            if entry.get(field)}
+    if path is None and entry.get("source"):
+        path = Path(entry["source"])
+    if path is not None:
+        keys.add(("path", str(path.resolve()).casefold()))
+    return keys
+
+
+def register_stock_scene(path: Path, entry: dict, seen: set, label: str) -> None:
+    if not is_stock_scene(entry):
+        raise ProductionError(f"{label} 是图形或模板背景。场景分屏请选择和台词相关的实景。")
+    keys = stock_scene_keys(entry, path)
+    if keys & seen:
+        raise ProductionError(f"{label} 的库存源已用于另一处分屏。请选择不同实景或保留主讲画面。")
+    seen.update(keys)
 
 
 def _video_candidate(file: Path) -> bool:

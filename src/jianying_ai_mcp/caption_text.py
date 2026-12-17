@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable, Set
+from itertools import groupby
 from typing import Any, Literal
 
 from .production_graphics import ProductionError
@@ -31,7 +33,7 @@ _NO_LEADING = "，。！？；：、,.!?;:…）)」』”’》〉】]—·"
 _PAUSE = "，。；：、,.;:…—"
 # Tone marks survive "spaced" mode.
 _TONE = "！？!?"
-_CLAUSE_RE = re.compile(rf"[^{re.escape(_CLAUSE_END)}]+[{re.escape(_CLAUSE_END)}]*|[{re.escape(_CLAUSE_END)}]+")
+_BREAK = re.compile(r"(?:[。！？!?；;：\n，、…—]|(?<!\d)[.,:]|[.,:](?!\d))+")
 
 
 def visible_length(text: str) -> int:
@@ -39,17 +41,48 @@ def visible_length(text: str) -> int:
     return sum(1 for char in text if not char.isspace() and char not in _NO_LEADING and char not in _PAUSE)
 
 
-# Without a word segmenter, function words are the safest places to cut a long
-# clause: break *before* these ...
-_CUT_BEFORE = set("就也都才还而但却又和跟与及并把被让给对向从在是要会能可如果因为所以")
-# ... or *after* these structural particles.
-_CUT_AFTER = set("的了着过得地")
+def compact_caption_points(texts: Iterable[str]) -> bool:
+    lengths = [visible_length(text) for text in texts]
+    return all(length <= 7 for length in lengths) and sum(lengths) <= 18
+
+
+def limit_caption_groups(rows: list[dict[str, Any]], max_chars: int) -> list[dict[str, Any]]:
+    """Keep at most two ordinary dialogue phrases on a page and limit on-screen text."""
+    for group, members in groupby(rows, key=lambda row: row.get("caption_group")):
+        if group is None:
+            continue
+        page = list(members)
+        if 2 <= len(page) <= 3 and compact_caption_points(row["text"] for row in page):
+            continue
+        first = None
+        for row in page:
+            row.pop("caption_group")
+            length = visible_length(row["text"])
+            fits = length <= max_chars and "\n" not in row["text"]
+            if first is not None and fits and visible_length(first["text"]) + length <= max_chars * 3 // 2:
+                first["caption_group"] = row["caption_group"] = first["start_frame"]
+                first = None
+            else:
+                first = row if fits else None
+    return rows
+
+
+def ends_caption_sentence(text: str) -> bool:
+    return text.rstrip().endswith(("。", "！", "？", ".", "!", "?"))
+
+
+# Fixed expressions can introduce a clause. Individual characters from them
+# (果 in 成果, 为 in 行为) are not Chinese word boundaries.
+_CLAUSE_START = re.compile(r"但是|而且|并且|然后|因此|所以|如果|否则|与此同时|接下来|也懂|再确认|再安排")
 
 
 def _clauses(text: str) -> list[str]:
     parts: list[str] = []
-    for match in _CLAUSE_RE.finditer(text):
-        chunk = match.group(0)
+    stops = [match.end() for match in _BREAK.finditer(text)]
+    begin = 0
+    for end in [*stops, len(text)]:
+        chunk = text[begin:end]
+        begin = end
         if not chunk.strip():
             continue
         if parts and (chunk.strip()[0] in _NO_LEADING or (parts[-1].endswith("、") and visible_length(parts[-1]) <= 4)):
@@ -62,11 +95,9 @@ def _clauses(text: str) -> list[str]:
 
 
 def _cut_points(body: str) -> list[int]:
-    points = []
-    for index in range(2, len(body) - 1):
-        if body[index] in _CUT_BEFORE or body[index - 1] in _CUT_AFTER:
-            points.append(index)
-    return points
+    points = {match.start() for match in _CLAUSE_START.finditer(body)}
+    points.update(match.end() for match in re.finditer(r"\s+", body))
+    return sorted(_readable_breaks(body, points))
 
 
 def _split_long(clause: str, max_chars: int, min_chars: int) -> list[str]:
@@ -81,7 +112,9 @@ def _split_long(clause: str, max_chars: int, min_chars: int) -> list[str]:
     for part in range(1, count):
         ideal = round(len(body) * part / count)
         usable = [p for p in candidates if begin + min_chars <= p <= begin + max_chars and len(body) - p >= min_chars]
-        cut = min(usable, key=lambda p: abs(p - ideal)) if usable else min(ideal, begin + max_chars)
+        if not usable:
+            break
+        cut = min(usable, key=lambda p: abs(p - ideal))
         pieces.append(body[begin:cut])
         begin = cut
     pieces.append(body[begin:])
@@ -121,10 +154,9 @@ def split_caption(text: str, *, max_chars: int = 14, min_chars: int = 4) -> list
     """Split spoken text into caption cues at clause boundaries.
 
     Sentences (and clauses closed by ；：) always end a cue. Inside a sentence,
-    clauses are grouped into the fewest cues of at most ``max_chars`` visible
-    characters, as evenly as possible. A clause longer than that is cut at a
-    function-word boundary. Punctuation stays with the clause it closes, so
-    no cue starts with a mark.
+    Aim for ``max_chars`` and keep punctuation with the clause it closes.
+    If a long phrase has no reliable internal boundary, keep it intact so
+    the editor can choose a break in context.
     """
     if type(max_chars) is not int or not 6 <= max_chars <= 40:
         raise ProductionError("字幕每条字数上限需为 6–40")
@@ -233,14 +265,88 @@ def _read_chunks(line: str, count: int) -> list[str]:
     for index in range(1, count):
         ideal = round(len(body) * index / count)
         usable = [p for p in cuts if begin + 3 <= p <= len(body) - 3 and p > begin]
-        cut = min(usable, key=lambda p: abs(p - ideal)) if usable else ideal
+        if not usable:
+            break
+        cut = min(usable, key=lambda p: abs(p - ideal))
         parts.append(body[begin:cut])
         begin = cut
     parts.append(body[begin:] + line[len(body):])
     return [part.strip() for part in parts if part.strip()]
 
 
-_BREAK = re.compile(r"(?:[。！？!?；;：\n]|[，、]|(?<!\d)[.,:]|[.,:](?!\d))+")
+_SENTENCE_END = re.compile(r"[。！？!?]|(?<!\d)\.|\.(?!\d)")
+_LINE_SPACES = re.compile(r"[^\S\n]+")
+_PROTECTED_TEXT = re.compile(
+    r"[A-Za-z]+(?:[._+\-][A-Za-z0-9]+|[0-9]+)*"
+    r"|\d+(?:[.,:．，：]\d+)*(?:\s*(?:万亿元|亿元|万元|千元|元|%|％|公斤|小时|分钟|秒))?"
+    r"|《[^》]+》|「[^」]+」|“[^”]+”"
+)
+
+
+def _readable_breaks(text: str, positions: Set[int]) -> dict[int, tuple[str, str]]:
+    protected = [(match.start(), match.end()) for match in _PROTECTED_TEXT.finditer(text)]
+    breaks = {}
+    glued = ("因为", "如果", "虽然", "以及", "不能", "不得", "不超过", "不低于", "至少")
+    for index in positions:
+        if any(a < index < b for a, b in protected):
+            continue
+        first, second = text[:index].rstrip(), text[index:].lstrip()
+        if (first and second and first[-1] not in "（(【[“‘《〈「『" and second[0] not in _NO_LEADING
+                and not first.endswith(glued)):
+            breaks[index] = first, second
+    return breaks
+
+
+def two_caption_lines(text: str, max_chars: int, *, word_boundaries: Set[int] | None = None,
+                      spoken_pauses: Set[int] = frozenset()) -> tuple[str, str] | None:
+    """Break one long sentence at an authored pause, a space, or an aligned word boundary."""
+    text = text.strip()
+    length = visible_length(text)
+    if not max_chars < length <= 2 * (max_chars + 2) or _SENTENCE_END.search(text.rstrip(_NO_LEADING)):
+        return None
+
+    pauses = {match.end() for match in _BREAK.finditer(text)}
+    spaces = {match.end() for match in _LINE_SPACES.finditer(text)}
+    candidates = pauses | spaces if word_boundaries is None else word_boundaries
+    choices = []
+    for index, (first, second) in _readable_breaks(text, candidates).items():
+        left, right = visible_length(first), visible_length(second)
+        punctuation = index in pauses or first[-1] in _CLAUSE_END
+        limit = max_chars + 2 if punctuation else max_chars
+        if 3 <= left <= limit and 3 <= right <= limit:
+            # Prefer a natural pause, then a balanced pair with the shorter line on top.
+            rank = (not punctuation, index not in spoken_pauses, left > right, abs(left - right), index)
+            choices.append((rank, (first, second)))
+    return min(choices)[1] if choices else None
+
+
+def aligned_caption_lines(text: str, max_chars: int, *, word_boundaries: Set[int],
+                          spoken_pauses: Set[int]) -> list[str]:
+    """Paginate an overlong timed cue using source-aligned breaks only."""
+    breaks = _readable_breaks(text, word_boundaries)
+    length = len(text)
+    stops = sorted([*breaks, length])
+    pages, begin = [], 0
+    while begin < length:
+        available = [at for at in stops if at > begin]
+        if visible_length(text[begin:]) <= max_chars:
+            pages.append(text[begin:])
+            break
+        fitting = [at for at in available if 3 <= visible_length(text[begin:at]) <= max_chars]
+        punctuation = [at for at in available if max_chars // 2 <= visible_length(text[begin:at]) <= max_chars + 2
+                       and at in breaks and breaks[at][0][-1] in _CLAUSE_END]
+        natural = [at for at in fitting if at in spoken_pauses and visible_length(text[begin:at]) >= max_chars // 2]
+        choices = punctuation or natural or fitting
+        stop = max(choices) if choices else available[0]
+        pages.append(text[begin:stop])
+        begin = stop
+    return pages
+
+
+def wrap_timed_caption(text: str, max_chars: int, punctuation: CaptionPunctuation) -> str:
+    """Keep a cue's times and render a deliberately authored two-line wrap."""
+    lines = two_caption_lines(text, max_chars) if "\n" not in text else None
+    return tidy_caption("\n".join(lines) if lines else text, punctuation)
 
 
 def follows_caption_step(previous: str, current: str) -> bool:
@@ -255,6 +361,31 @@ def follows_caption_step(previous: str, current: str) -> bool:
                 and re.match(r"^(?:其次|然后|接着|再(?!见)|最后)", current))
 
 
+_INLINE_LIST = re.compile(r"^[^，。！？、；：]*(?:包括|写清|附上|包含|填上)[^，。！？、；：]{1,5}(?:、[^，。！？、；：]{1,5})+[。！？]?$")
+
+
+def point_passage(text: str) -> str | None:
+    """Recognize explicit list or parallel structures as suggestions for the editor."""
+    clauses = [s for s in re.split(r"[，。！？、；：,;!?\s]+", text) if s]
+    if len(clauses) < 3 or _INLINE_LIST.fullmatch(text):
+        return None
+    if text.count("、") >= 2 or len(set(re.findall(r"第[一二三四五六七八九十\d]+", text))) >= 3:
+        return "列举"
+    if all(any(s.startswith(prefix) for s in clauses) for prefix in ("首先", "其次", "最后")):
+        return "步骤"
+    for first, second, third in zip(clauses, clauses[1:], clauses[2:]):
+        if parallel_clauses((first, second, third)):
+            return "排比"
+    return None
+
+
+def parallel_clauses(parts: tuple[str, str, str]) -> bool:
+    first, second, third = parts
+    return min(map(visible_length, parts)) >= 3 and (
+        first[:2] == second[:2] == third[:2] or
+        first[0] == second[0] == third[0] and first[0] in "要看让把从为用懂学会选")
+
+
 def semantic_caption_runs(text: str, max_chars: int) -> list[list[str]]:
     """Group only authored clauses or explicit list/step markers, before stripping punctuation."""
     runs: list[list[str]] = []
@@ -265,6 +396,20 @@ def semantic_caption_runs(text: str, max_chars: int) -> list[list[str]]:
             return
         lengths = [visible_length(part) for part in sentence]
         parts = [part.strip().rstrip(_CLAUSE_END) for part in sentence]
+        if len(parts) == 4 and parallel_clauses(tuple(parts[1:])) and compact_caption_points(parts[1:]):
+            runs.extend([[sentence[0]], sentence[1:]])
+            sentence.clear()
+            return
+        # A lead-in can share the first ASR clause with item one. Preserve
+        # every spoken character and let the source clocks decide the reveals.
+        if len(parts) == 3 and parts[1] and parts[2] and parts[1][0] == parts[2][0]:
+            head = parts[1][0]
+            pivot = parts[0].rfind(head)
+            items = [sentence[0][pivot:], *sentence[1:]]
+            if pivot >= 2 and parallel_clauses(tuple(items)) and compact_caption_points(items):
+                runs.extend([[sentence[0][:pivot]], items])
+                sentence.clear()
+                return
         fillers = {"其实", "但是", "如果", "因为", "所以", "比如", "也就是说", "换句话说"}
         incomplete = ("不能", "不得", "不超过", "不低于", "不高于", "至少", "包括", "以及", "对于", "的", "和", "与")
         enumeration = any("、" in p for p in sentence)
@@ -273,14 +418,15 @@ def semantic_caption_runs(text: str, max_chars: int) -> list[list[str]]:
         framing = re.fullmatch(r"(?:今天|昨天|明天|当天|本周|上周|这天)(?:上午|下午|早上|晚上|中午)?|"
                                r"(?:在|从).{1,12}(?:之前|之后|的时候|期间|来看|来说)", parts[0])
         clauses = not framing and min(lengths) >= 4 and sum(lengths) >= 12
+        inline = sum(lengths) <= max_chars and _INLINE_LIST.fullmatch("".join(sentence))
         eligible = (len(parts) >= 2 and max(lengths) <= 2 * max_chars and min(lengths) >= 1
                     and not any(p in fillers or p.endswith(incomplete) for p in parts[:-1])
-                    and (enumeration or progression or clauses))
+                    and not inline and (enumeration or progression or clauses))
         if eligible:
-            # A fresh page starts after at most three fixed slots; avoid an isolated fourth item.
+            per_page = 3 if enumeration or progression or point_passage("".join(sentence)) else 2
             pos = 0
             while pos < len(sentence):
-                count = 2 if len(sentence) - pos == 4 else 3
+                count = 2 if len(sentence) - pos == 4 else per_page
                 runs.append(sentence[pos:pos + count])
                 pos += count
         else:
@@ -303,11 +449,30 @@ def semantic_caption_runs(text: str, max_chars: int) -> list[list[str]]:
     if tail := text[start:].strip():
         sentence.append(tail)
     flush()
-    return runs
+    # Oral parallelism can span short sentences, including ASR-inserted full stops.
+    pages = []
+    pos = 0
+    while pos < len(runs):
+        triple = runs[pos:pos + 3]
+        if len(triple) == 3 and all(len(run) == 1 for run in triple):
+            parts = tuple(run[0] for run in triple)
+            if compact_caption_points(parts) and parallel_clauses(parts):
+                pages.append(list(parts))
+                pos += 3
+                continue
+        pages.append(runs[pos])
+        pos += 1
+    return pages
+
+
+def caption_word_times(rows: list[dict[str, Any]], fps: int) -> list[list[tuple[float, int]] | None]:
+    return [None if row.get("word_reveals") is None else [(at / fps, length) for at, length in row["word_reveals"]]
+            for row in rows]
 
 
 def caption_entities(
     cues: list[tuple[float, float, str]], *, mode: str = "single", groups: list[int | None] | None = None,
+    word_reveals: list[list[tuple[float, int]] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """A multi-caption group owns its slots from the first reveal until the group ends."""
     if mode not in CAPTION_MODES:
@@ -315,6 +480,9 @@ def caption_entities(
     groups = groups if groups is not None else [None] * len(cues)
     if len(groups) != len(cues):
         raise ProductionError("字幕分组与时码数目不符")
+    word_reveals = word_reveals if word_reveals is not None else [None] * len(cues)
+    if len(word_reveals) != len(cues):
+        raise ProductionError("逐词字幕与字幕条数不符")
     entities = []
     pos = 0
     while pos < len(cues):
@@ -327,8 +495,17 @@ def caption_entities(
             siblings = [c[2] for c in cues[pos:stop]]
             for slot, (at, cue_end, phrase) in enumerate(cues[pos:stop]):
                 entities.append({"start": at, "end": cues[stop - 1][1], "text": phrase, "slot": slot,
-                                 "siblings": siblings, "cue_end": cue_end, "anim": mode})
-        elif mode == "words":
+                                 "siblings": siblings, "group_start": start, "cue_end": cue_end, "anim": mode})
+        elif mode == "words" and (reveals := word_reveals[pos]):
+            reveals = [(at, length) for at, length in reveals if start <= at < end]
+            if len(reveals) > 1 and reveals[0][0] == start and reveals[-1][1] == len(text):
+                ends = [at for at, _ in reveals[1:]] + [end]
+                for (at, length), last in zip(reveals, ends, strict=True):
+                    entities.append({"start": at, "end": last, "text": text[:length], "anim": "words",
+                                     "revealed_line": text, "group_start": start, "group_end": end})
+            else:
+                entities.append({"start": start, "end": end, "text": text, "anim": "single"})
+        elif mode == "words" and word_reveals[pos] is None:
             chunks = _read_chunks(text, 3)
             span = (end - start) / len(chunks)
             for i in range(len(chunks)):
@@ -340,11 +517,22 @@ def caption_entities(
     return entities
 
 
-def emphasis_ranges(text: str, terms: list[str] | None) -> list[tuple[int, int]]:
-    """Character ranges of the emphasised words present in one caption box."""
-    ranges: list[tuple[int, int]] = []
-    for term in terms or []:
-        if not term:
-            continue
-        ranges.extend((match.start(), match.end()) for match in re.finditer(re.escape(term), text))
-    return ranges
+def emphasis_ranges(text: str, terms: list[str] | None, *, siblings=(), slot: int = 0,
+                    presentation: str = "auto") -> list[tuple[int, int]]:
+    """Keep authored emphasis across a group, with a default accent for compact lists."""
+    terms = terms or []
+    ranges = [m.span() for term in terms if term for m in re.finditer(re.escape(term), text)]
+    if ranges or not 2 <= len(siblings) <= 3 or not compact_caption_points(siblings):
+        return ranges
+    if any(term and term in phrase for phrase in siblings for term in terms):
+        return []  # Another item already carries the editor's chosen emphasis.
+    points = [phrase.strip().rstrip(_CLAUSE_END).rstrip() for phrase in siblings]
+    for verb in ("确认", "关注", "检查", "核对", "比较", "懂", "看", "选"):
+        if all(p.startswith(verb) and visible_length(p[len(verb):]) >= 2 for p in points):
+            start = text.index(points[slot])
+            return [(start + len(verb), start + len(points[slot]))]
+    accent_slot = slot > 0 if presentation in ("wings", "staggered", "rise_stack") else slot == len(points) - 1
+    if accent_slot and points[slot]:
+        start = text.index(points[slot])
+        return [(start, start + len(points[slot]))]
+    return []

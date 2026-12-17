@@ -6,14 +6,14 @@ from typing import Literal, get_args
 
 WorkflowProfile = Literal["general", "dialogue", "tutorial", "promo", "reference", "template", "animation"]
 WorkflowDetail = Literal["brief", "profile", "full"]
-WorkflowSection = Literal["plan", "sources", "edit", "finish", "review"]
+WorkflowSection = Literal["plan", "sources", "edit", "finish", "review", "prompts"]
 
 
 def making_guide(topic: Literal["storyboard", "captions", "motion"]) -> str:
     return files("jianying_ai_mcp").joinpath("workflow_guides", f"making-{topic}.md").read_text(encoding="utf-8").strip()
 
 _ROUTES = {
-    "dialogue": "可查原声和重复口播，并从实际成片复核关键句。",
+    "dialogue": "口播粗剪先处理气口和冗余，再美颜、配 BGM、加素材。可从成片复核关键句。",
     "tutorial": "可局部抽帧查看按钮、代码、步骤和画面结果。",
     "promo": "可组合实拍、图卡、旁白、配乐和自定义动效。",
     "reference": "用 detail=profile 查看三个卖家口播草稿的带时码拆解、字体动画和分镜停留方式。",
@@ -22,10 +22,22 @@ _ROUTES = {
 }
 
 _BRIEF = (
-    "先据实拍原话把需求写成带时码的视听脚本，用 plan_video_script 保存。每镜写原话、意图和来源：实拍讲主体，HTML 列举观点，"
-    "需要场景画面就写 stock.query 主动检索。Agent 选镜后用 execute_video_script 按脚本生成并回读新草稿。"
+    "同栏目口播优先 assemble_series_batch 或 assemble_series_episode，只填可核对事实与源字幕编号，缺证据交复核。"
+    "跨录次同题用相同 topic，段内换题用 subtopics 标首句源字幕号。按 checks.listen 复听，按 checks.scene_review 复看。"
+    "编辑用 explains 登记新增信息。分工跟到小结，条件跟到结果。缺成对条件或可靠前景时不自动抠人。"
+    "动作声取自编辑的 action_sounds。生产表单不选动效或音效。以下为自由剪辑。"
+    "口播先用 plan_video_script(rough_cut_only=true) 粗剪气口，去掉废话、重录和多余等待，保留换句呼吸。"
+    "按定剪选段先美颜，再配 BGM，最后加素材并对齐字幕。列举可选逐项字幕，三四项持续对照可用分点卡。"
+    "栏目指定双页收尾时设 require_summary=true，制作入轨的片尾 HTML。用 spec.ending 填结论卡，voice=last_talk 可沿用末镜原声。发布后看 summary_review。分屏回全屏加短转场。"
+    "字幕沿用原声时码，能对齐的脚本校对同步落字。先处理 caption_sync_calls，回听 caption_sync_review 标出的镜头。"
+    "出现 repeated_take_review 时按原片区间重选镜头。"
+    "有助于解释原话时安排相关实景上下分屏。栏目要求一分钟片必须分屏时设 require_scene_split=true。优先使用用户上传素材，缺镜写 stock.query 查剪映库存。"
+    "需要登录就打开一次性授权窗口，请用户登录、关窗，然后重试原搜索和下载，选中后执行脚本入轨。"
+    "按需要用 library_review 核对场景、贴纸、GIF、音效和 BGM。没有新增信息就保留主讲。整片来源受限时标记 provided_only。"
     "已有定剪选段用 plan_video_edit(name, clips) 返回 recipe_path。"
-    "deliver_video_edit(recipe_path) 保存剪映草稿并尝试原生导出。遇到 manual_export_required，向用户转达草稿名、路径和原因。复刻时可传 media_root。"
+    "整片用 deliver_video_edit 或 export_jianying_mp4 走剪映原生导出。manual_export_required 时直接告知草稿名、路径和原因，请用户在剪映手动导出。"
+    "本地转写时在 asr_context 写本期主题和「易混术语」，对 asr_term_review 结合原句和原声校对。"
+    "白边人物、上下分屏和方框之间至少隔两段其他构图。连续同种构图只算一次，见 composition_review.runs。"
     "用 analyze_media_batch 查原话，search_broll_shots 查画面。卖家口播用 seller_reference。动效、全屏补画面和分屏查 section=edit。"
 )
 
@@ -42,6 +54,9 @@ def load_video_workflow(
         return {"profile": profile, "workflow": _BRIEF, "profile_notes": _ROUTES.get(profile)}
 
     guides = files("jianying_ai_mcp").joinpath("workflow_guides")
+    if section == "prompts":
+        return {"profile": profile, "workflow": guides.joinpath("prompts.md").read_text(encoding="utf-8"),
+                "profile_notes": None}
     if section is not None:
         shared = guides.joinpath("production.md").read_text(encoding="utf-8")
         marker = f"<!-- section: {section} -->"

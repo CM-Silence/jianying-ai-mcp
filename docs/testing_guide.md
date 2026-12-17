@@ -3,7 +3,7 @@
 ## 测试前
 
 1. Windows x64 运行 `./install.ps1`，导入生成的 stdio 或 OpenCode 服务条目。
-2. 运行 `runtime/python/Scripts/jianying-ai-mcp.exe self-test runtime/installed/mcp-stdio.json`，阅读隔离草稿和素材迁移复刻报告。原生 MP4 需另在可交互剪映中验收。
+2. 运行 `runtime/python/Scripts/jianying-ai-mcp.exe self-test runtime/installed/mcp-stdio.json`，阅读隔离草稿和素材迁移复刻报告。已配置后台引擎时，两轮 MP4 验收结果见 `native_mp4_verified`。桌面窗口适配器另行实机验收。
 3. 启动客户端后先要求 Agent 调用 `get_jianying_capabilities`。
 4. 不要把真实 API Key、客户素材或未授权视频提交到 Issue。
 
@@ -25,7 +25,7 @@
 
 > 使用视频字幕生成带黑色描边20的字幕轨，先 dry-run，确认后再创建新草稿。
 
-检查：字幕时间是否合理；是否先试运行；是否转述剪映版本兼容提示；是否未覆盖现有草稿。
+核对字幕时码、试运行结果以及发布后现有草稿是否完整保留。
 
 ### 参考成片
 
