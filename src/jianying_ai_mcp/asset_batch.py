@@ -12,7 +12,7 @@ from uuid import uuid4
 from .config import Settings
 from .file_io import atomic_text_writer
 from .media_info import parse_media_info
-from .video_local_asr import clean_asr_context, local_asr_workers
+from .video_local_asr import clean_asr_context, local_asr_workers, suspect_transcript_span
 from .video_observer import analyze_video
 
 
@@ -65,7 +65,18 @@ def _read_transcript(source: dict[str, Any]) -> list[dict[str, Any]]:
         raise ValueError("转写报告格式无效")
     if payload.get("local_video_path") and Path(payload["local_video_path"]).resolve() != Path(source["media_path"]).resolve():
         raise ValueError("转写报告记录的原片与批次素材不符")
-    return payload.get("transcript", [])
+    cues = payload.get("transcript", [])
+    # Cached local reports can predate the decoder check. Preserve numbering,
+    # text and clocks, including flagged lines, without modifying the source file.
+    for cue in cues:
+        if not isinstance(cue, dict) or not isinstance(cue.get("text"), str):
+            raise ValueError("对白记录格式无效")
+        if suspect_transcript_span(cue["text"], cue["start_ms"], cue["end_ms"]):
+            cue["quality"] = "review"
+    if changes := source.get("question_onsets"):
+        from .series_onsets import apply_onsets
+        apply_onsets(cues, changes)
+    return cues
 
 
 def _cue_clock(ms: int) -> str:
@@ -206,6 +217,19 @@ def _overview(sources: list[dict[str, Any]], char_budget: int) -> list[dict[str,
 MaterialScope = Literal["workflow", "provided_only"]
 
 
+def _episode_context(title: str, context: str) -> str:
+    """Whisper treats prose as prior speech. Supply only the given title and explicit terminology."""
+    terms = dict.fromkeys(re.findall(r"「[\w+\-·. ]{2,24}」", context))
+    if re.search(r"[\u3400-\u9fff]", title):
+        label = f"本期主题为《{title}》。"
+    else:
+        label = title
+    for term in terms:
+        if len(label) + len(term) + 1 <= 200:
+            label += " " + term
+    return label
+
+
 def _allow_library(scope: MaterialScope | None, legacy: bool | None) -> bool:
     """Source permission is explicit. The editor decides whether any shot is useful later."""
     if legacy is not None and type(legacy) is not bool:
@@ -243,6 +267,8 @@ def analyze_media_batch(
     if transcription not in {"local", "none", "groq", "openai"}:
         raise ValueError("批量转写请选择 local、none、groq 或 openai")
     asr_context = clean_asr_context(asr_context)
+    if episode_title:
+        asr_context = _episode_context(episode_title, asr_context)
     if type(max_preview_frames) is not int or not 0 <= max_preview_frames <= 24:
         raise ValueError("max_preview_frames 必须是 0–24 的整数")
     if type(transcript_chars) is not int or not 0 <= transcript_chars <= 12000:
@@ -314,7 +340,16 @@ def analyze_media_batch(
     # Keep the full catalog locally. Only excerpts and path references enter the default response.
     catalog = directory / "batch.json"
     data = {"sources": items, "frames": frames}
+    onset_checks = []
     if episode_title:
+        from .series_onsets import question_onsets
+        for row in inputs:
+            if row.get("transcript_source") != "whisper:local":
+                continue
+            changes = question_onsets(settings.ffmpeg_exe, row["media_path"], _read_transcript(row))
+            if changes:
+                row["question_onsets"] = changes
+                onset_checks.extend({"source_id": row["source_id"], **change} for change in changes)
         data["local_edit"] = {"title": episode_title, "include_jianying": include_jianying}
     catalog.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     result: dict[str, Any] = {
@@ -338,7 +373,11 @@ def analyze_media_batch(
         from .series_intake import prepare_episode
         # Keep the next production call ahead of the (potentially very long)
         # media inventory. Editorial alternatives remain available in the transcript.
-        result = {"success": result["success"], "episode": prepare_episode(directory, data), **result}
+        episode = prepare_episode(directory, data)
+        episode["local_asr_context"] = asr_context
+        if onset_checks:
+            episode["question_onsets"] = onset_checks
+        result = {"success": result["success"], "episode": episode, **result}
     if frames:
         from .production_graphics import write_contact_sheet
 

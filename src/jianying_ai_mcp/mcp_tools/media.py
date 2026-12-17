@@ -215,7 +215,7 @@ async def analyze_media_batch(
     核对 episode.candidate_facts。原话无误就用 candidate_form 作 form，CLI 直接用 trial_args_path 和 draft_args_path 调 assemble_series_episode。缺候选再手选 facts。只读目录不创建草稿。
     普通盘点返回对白摘录、预览和 transcript_path。该 UTF-8 文本包含整批逐条带原片时码的对白。
 
-    大批量先读对白时传 max_preview_frames=0。opening_candidates 给出两种开场角度的候选原句和源时码，retake_markers 定位重录口令。结合整稿选择完整录次。asr_context 写本期主题、品牌和行业词（200 字以内），用「」圈出要查同音字的术语。asr_term_review 返回疑词、候选、整句及原片时码。素材、模型和语境相同才复用本地转写。
+    大批量先读对白时传 max_preview_frames=0。opening_candidates 给出两种开场角度的候选原句和源时码，retake_markers 定位重录口令。结合整稿选择完整录次。独立口播自动使用原题辅助本机识别，asr_context 默认省略。若有已核准的术语，仅保留「」圈出的词。普通盘点可传 200 字以内的主题、品牌和行业词。asr_term_review 返回疑词、候选、整句及原片时码。素材、模型和语境相同才复用本地转写。
     transcription_workers 和 transcript_cache_hits 分别显示并发路数和缓存命中数。
     """
     return await run_tool(ctx, ["盘点素材并提取对白", "返回主题线索与预览"], lambda settings: analyze_batch(

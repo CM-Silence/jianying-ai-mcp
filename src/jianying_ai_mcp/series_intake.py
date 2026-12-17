@@ -165,7 +165,9 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
                     if not review:
                         usable.append(line)
                     a, b = (_cue_clock(cue[k]) for k in ("start_ms", "end_ms"))
-                    block.append(f"{i} {a}–{b} {'[复听] ' if review else ''}{line}")
+                    check = (f" [短段复核，原起点 {_cue_clock(cue['asr_start_ms'])}]"
+                             if "asr_start_ms" in cue else "")
+                    block.append(f"{i} {a}–{b} {'[复听] ' if review else ''}{line}{check}")
             except (AttributeError, KeyError, OSError, TypeError, ValueError):
                 omitted.append(sid)
                 continue

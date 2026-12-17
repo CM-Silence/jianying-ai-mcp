@@ -149,6 +149,12 @@ def local_asr_status() -> dict[str, Any]:
     }
 
 
+def suspect_transcript_span(text: str, start_ms: int, end_ms: int) -> bool:
+    """Reject damaged Unicode or a whole cluster of syllables squeezed into a decoder tail."""
+    return ("\ufffd" in text or (0 <= end_ms - start_ms <= 150
+                               and len(re.findall(r"[\u3400-\u9fff]", text)) >= 4))
+
+
 def clean_asr_context(asr_context: str) -> str:
     if not isinstance(asr_context, str) or len(asr_context.strip()) > 200:
         raise ValueError("asr_context 请用 200 字以内写本期主题、品牌和行业词")
@@ -319,7 +325,8 @@ def transcribe_local(
                     no_speech = round(float(segment.no_speech_prob), 3)
                     logprob = round(float(segment.avg_logprob), 3)
                     compression = round(float(segment.compression_ratio), 3)
-                    low_confidence = no_speech > 0.6 or logprob < -1 or compression > 2.4
+                    low_confidence = (no_speech > 0.6 or logprob < -1 or compression > 2.4
+                                      or suspect_transcript_span(text, segment_start, segment_end))
                     evidence["flagged_segments" if low_confidence else "accepted_segments"] += 1
                     words = []
                     for word in getattr(segment, "words", None) or []:
