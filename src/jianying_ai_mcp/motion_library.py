@@ -318,7 +318,7 @@ rows.forEach((row,i)=>{
 
 
 @_recipe(
-    name="compare", label="对照卡", summary="两栏对照同一个问题，例如外包与自养。", role="recap",
+    name="compare", label="对照卡", summary="两栏对照同一个问题，例如手冲与冷萃。", role="recap",
     data_fields=("title", "left", "right"), default_duration=4.6,
 )
 def _compare(data: dict[str, Any], tokens: Tokens, duration: float) -> tuple[str, str, str]:

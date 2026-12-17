@@ -19,7 +19,7 @@ beat 类型、分屏参数、配方字段和固定的包装取值，见 `skills/
 
 按口播所讲的实例，选择能覆盖整拍的用户实拍或剪映库存场景。白边人物、普通上下分屏、独立场景画窗、方框和圆角人脸框都算同类构图，两次之间至少隔两段其他构图，例如全屏口播和有独立内容的全屏实拍。编译按实际显现的分镜检查，连续同种构图按一个间隔计数，换录次或切分字幕仍视作同一段全屏口播。用 `composition_review.runs` 对照成片区间。脚本和草稿回执的 `portrait_review` 会标出白边人物镜号。逐拍写 `portrait_focus` 可手选，写 `false` 可保留普通构图。
 
-口播片中的独立无对白素材可以作为叙事留白，但不计入两处分屏的间隔。回执的 `excluded_runs` 给出镜号和成片时段。需要展示试稿、操作或数据时，从原片字幕选对应的一句话，用 `broll` 的 `at`、`duration` 和 `layout.kind="full"` 把画面铺在原有 `talk` 上。回读该区间内的字幕并核对成片原声。
+口播片中的独立无对白素材可以作为叙事留白，但不计入两处分屏的间隔。回执的 `excluded_runs` 给出镜号和成片时段。需要展示样品、操作或数据时，从原片字幕选对应的一句话，用 `broll` 的 `at`、`duration` 和 `layout.kind="full"` 把画面铺在原有 `talk` 上。回读该区间内的字幕并核对成片原声。
 
 上栏场景动画、下栏静态底图和圆角人脸框用 `rounded_face_box`。镜头的 `source` 是主讲视频并保留原声，`layout.with.media.source` 是上方场景动画视频，`layout.background_image` 是静态底图。也可在 `layout.with.graphic` 填动画配方和数据。字幕放在上下画面之间的留白处。回执中的 `speaker_box` 和 `face_framing` 分别给出框位置与取景方式，可用 `layout.focus` 手动对齐人脸。
 

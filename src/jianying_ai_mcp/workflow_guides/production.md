@@ -21,7 +21,7 @@
 
 自动入轨时搜索 `availability="timeline_ready"`。能在本地解码的镜头也可用 OpenFilm 预览。仅能在剪映播放的缓存，先核对画面和时长，以 `editor_verified_ms` 入库。用 `bind_jianying_stock_selection(selection, shot_ids)` 绑定专用官方素材采集时间线中指向同一缓存的原生记录。绑定成功后状态为 `native_draft`，用剪映预览与导出。未取得可读取的记录时保留 `editor_only`。
 
-- `analyze_media_batch` 盘点素材，提供带原片时间码的对白和少量画面。根据需求在 `asr_context` 写本期主题和易混词，例如“亚马逊美工外包，涉及品牌「体量」、「竞品」链接、设计师「试稿」”。单条转写和脚本的 `spec.asr_context` 沿用同一份语境。保留说话人实际讲出的词，疑难处结合前后句回听，经核对的字幕保留源时码。`get_media_batch_context` 按词或时间范围取证。
+- `analyze_media_batch` 盘点素材，提供带原片时间码的对白和少量画面。根据需求在 `asr_context` 写本期主题和易混词，例如“咖啡冲泡，涉及「研磨度」、「闷蒸」、「冷萃」”。单条转写和脚本的 `spec.asr_context` 沿用同一份语境。保留说话人实际讲出的词，疑难处结合前后句回听，经核对的字幕保留源时码。`get_media_batch_context` 按词或时间范围取证。
 - `analyze_video_source` 可补取局部画面和字幕，`parse_media_info` 查媒体参数，`prepare_media_assets` 生成适合剪辑的本地副本。`save_video_observations` 可保存已经查阅的画面证据。
 - 把 `analyze_media_batch` 返回的 `batch_id` 传给 `list_episode_takes` 或 `select_episode_take`，即可限定在本项目内按原话选段。后者返回源路径和入出点，可用 `avoid` 避开刚用过的素材。
 
@@ -65,7 +65,7 @@
 **总结段配音卡。** 末镜已有收尾口播时，把收尾选段保留在 `beats` 的最后，再在 `spec` 添加 `ending`。工具把该镜画面替换成卡片，按原片时码排旁白和字幕。
 
 ```json
-{"ending": {"recipe": "end", "data": {"brand": "阿蓝", "slogan": "先定标准，再做试稿", "cta": "评论区留外包"},
+{"ending": {"recipe": "end", "data": {"brand": "小满", "slogan": "在家冲好一杯咖啡", "cta": "你喜欢哪种冲法？"},
             "voice": "last_talk"}}
 ```
 

@@ -41,7 +41,7 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 发布版为长字幕的每行找到原声入点。遇到 `caption_source_timing_required`，按 `missing_source_timing` 补原片转写或绑定校对 SRT。遇到 `caption_line_timing_required`，按 `untimed_lines` 定位原片，补词时码或拆成有真实起点的独立 cue，重跑并抽查第二行出现前后的成片。用户明确要静态两行时可设 `require_timed_lines=false`。通过 `compile_episode(spec_path=...)` 编译本地分镜时也要处理这些回执。
 
-遇到 `layout_spacing_required`，逐项查看 `composition_review.violations` 和其中的 `excluded_runs`。独立的无口播素材不计间隔，其前后的同种主讲构图合并计数。找出实际讲试稿、操作或数据的那句话，把实拍、录屏或图表作为 `broll` 覆盖在已有 `talk` 上，以成片时间填写 `at`，让同期声及字幕贯穿整个切入画面。核对前、中、后三处原声与字幕，再按节奏回到主讲。独立画窗也属方框类，空间不足时可重排或撤去其中一处分屏。
+遇到 `layout_spacing_required`，逐项查看 `composition_review.violations` 和其中的 `excluded_runs`。独立的无口播素材不计间隔，其前后的同种主讲构图合并计数。找出实际讲样品、操作或数据的那句话，把实拍、录屏或图表作为 `broll` 覆盖在已有 `talk` 上，以成片时间填写 `at`，让同期声及字幕贯穿整个切入画面。核对前、中、后三处原声与字幕，再按节奏回到主讲。独立画窗也属方框类，空间不足时可重排或撤去其中一处分屏。
 
 长分镜存为 JSON 后，直接调用 `plan_video_script(brief=..., spec_path=...)`，交付返回的 `script_table_path`。要多字幕时，按原话选适合对照的短项，查看规划中的 `caption_cues[].group_at`。正式草稿用 `caption_overlap_review.windows` 定位两条以上字幕同时在轨的区间，到原生 MP4 区间中间抽帧，检查是在两个位置同时可读。相邻镜头沿用同一种构图时也要看切点两侧画面。
 
