@@ -206,6 +206,47 @@ def _caption_edges(spec):
              for c in s["caption_cues"]] for s in _scenes(spec, {})]
 
 
+def _context_labels(plan, pages, row):
+    """Once a condition leaves the caption, keep it visible over its consequence on camera."""
+    terms = plan.get("parallel", [])
+    if (len(terms) != 2 or plan.get("role") != "evidence" or plan.get("illustrations")
+            or plan.get("tags") or not plan.get("continuous_framing") or not row.get("page_onsets")):
+        return []
+    # Only bridge two verified pages of the same spoken cue. An adjacent sentence,
+    # even a few frames later in the same topic, need not be the consequence.
+    splits = {p["cue"]: len(p["source_ms"]) for p in row["page_onsets"]}
+    owners = [i for i in range(row["first"], row["last"]+1) for _ in range(1+splits.get(i, 0))]
+    if len(owners) != len(pages):
+        return []
+    edges = [plan["frames"][0], *(m["frame"] for m in plan.get("subtopics", [])), plan["frames"][1]]
+    result = []
+    for side, term in enumerate(terms):
+        hits = [i for i, (_, _, text) in enumerate(pages) if text.startswith(term + "的时候")]
+        if len(hits) != 1 or hits[0]+1 >= len(pages) or owners[hits[0]] != owners[hits[0]+1]:
+            return []
+        first, end, _ = pages[hits[0]]
+        at, stop, text = pages[hits[0]+1]
+        boundary = next((b for a, b in zip(edges, edges[1:]) if a <= first < b), None)
+        if (not boundary or at < end or at-end > 8 or stop > boundary or stop-at < 30
+                or len(text) < 3 or any(t in text for t in terms)
+                or side and result[0]["end"]+15 > at):
+            return []
+        result.append({"kind": "context", "text": term, "side": side, "at": at, "end": min(stop, at+54)})
+    return result
+
+
+def retain_context(spec, audit):
+    """No layout or sound selection by the caller. Existing face and overlay limits still apply."""
+    if ("source_policy" not in audit or audit["modules"]["picture"] != "camera" or spec.get("broll")
+            or not any(p.get("parallel") and not p.get("illustrations") for p in spec["speaker_edit"])):
+        return
+    for plan, pages, row in zip(spec["speaker_edit"], _caption_edges(spec), audit["timeline"], strict=True):
+        labels = _context_labels(plan, pages, row)
+        if labels:
+            plan["tags"].extend(labels)
+            audit["notes"].append("两种情形没有成组补镜。仅在字幕翻到结果后保留原话条件，按人脸空间决定显示。")
+
+
 def _on_page(pages, span, anchors):
     """After a trim, do not show an action while its qualifying words are still several pages away."""
     text = "".join(t for a, b, t in pages if a < span[1] and b > span[0])

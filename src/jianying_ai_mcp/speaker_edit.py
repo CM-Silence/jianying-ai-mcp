@@ -165,6 +165,10 @@ def _header(tag, index=0):
                (61 if pair else 124) / max(1, len(text)))
     mint = tag["kind"] in ("question", "close") or (pair and not index)
     x = (-.4 if not index else .4) if pair else 0.
+    if tag["kind"] == "context":
+        mint = tag["side"] == 0
+        x = -.36 if mint else .36
+        size = min(size, 12.)
     y = .766 + (.008 if index else -.008) if pair else .766
     return {"text": text, "font": SPEAKER_DISPLAY, "start": _clock(start), "duration": _clock(end) - _clock(start),
             "style": {"size": size, "color": [.065, .067, .09], "align": 1, "auto_wrapping": False},

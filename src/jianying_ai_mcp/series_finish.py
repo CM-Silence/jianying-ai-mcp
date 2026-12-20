@@ -19,7 +19,7 @@ from .production_graphics import absolute_file
 from .series_assembly import FPS, NeedsReview
 from .series_decision import setting_term
 from .series_foley import library_receipt, set_actions
-from .series_illustrations import illustrate
+from .series_illustrations import illustrate, retain_context
 from .series_recipes import Intake, SeriesFacts
 from .storyboard import _line_onsets, _normalise, _similarity, source_caption_cues
 
@@ -686,6 +686,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
         spec["speaker_edit"] = directions
         note_count = len(audit["notes"])
         illustrate(settings, job, spec, audit, cues_by_source, inputs, recent=recent)
+        if not job.overrides.picture and not job.overrides.motion:
+            retain_context(spec, audit)
         set_actions(job, spec, audit, folder, inputs)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
