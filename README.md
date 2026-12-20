@@ -1,45 +1,55 @@
-# 剪映 AI 编辑 MCP + Skill
+# 剪映 AI 编辑 MCP + Skill · v1.0.0
 
-让 Agent 用本机素材制作可编辑的剪映专业版草稿。支持口播批量剪辑、离线转写、字幕、图卡、混音和 MP4 导出。
+在 Windows x64 上，让 Agent 从本机素材生成可编辑的剪映草稿。支持离线转写、批量口播、分镜、字幕、混音和 MP4 导出。
 
 ## 一句话交给 Agent
 
-在 **Windows x64** 上，把下面这段发给能操作本机终端的 Agent。测试指定版本时，附上对应的分支链接或提交号。
+把下面这段发给能运行本机 PowerShell 的 Agent。
 
-> 请安装 https://github.com/CM-Silence/jianying-ai-mcp ，按 README「给 AI 的安装指令」直接执行。为当前客户端配置 jianying-ai MCP 和 jianying-ai-editor Skill，保留已有设置。安装时加 -WholePresenter 启用口播人物分层。完成后实际调用能力查询，分别报告本机服务、客户端加载、离线转写和人物模型的验证结果。
+> 请打开 https://github.com/CM-Silence/jianying-ai-mcp/tree/v1.0.0 ，按 README「给 AI 的安装指令」在本机安装剪映 AI MCP。只配置当前客户端，保留已有设置，安装完整人物模型和 jianying-ai-editor Skill。实际调用 get_jianying_capabilities，核对 package_version 为 1.0.0。分别报告本机服务、客户端加载、离线转写、人物模型和后台导出的状态。不要读取我的素材或更改素材库许可。
 
-已在仓库根目录的 Codex 用户只需运行一条 PowerShell 命令。
+**已经检出 v1.0.0 的 Codex 用户** 在仓库根目录运行这一条即可。
 
 ```powershell
-.\install.ps1 -Codex
+.\install.ps1 -Codex -WholePresenter
 ```
 
-首次安装需联网下载运行时、浏览器、字体和离线模型。脚本会验证本机 stdio 服务，再配置当前用户的 Codex 和 Skill。**保留仓库目录**，客户端依赖其中的绝对路径。已有运行时只需重新接入时，用 `.\install.ps1 -Codex -ConfigureOnly`。
-
-如果栏目需要**换背景时保留完整人物和手势**，首次安装用 `.\install.ps1 -Codex -WholePresenter`。已有运行时只需执行 `.\runtime\python\Scripts\python.exe -B -m jianying_ai_mcp.speaker_matte --install`。该选项从[上游发行页](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)下载约 15 MB 的模型并校验摘要，见[第三方说明](THIRD_PARTY_NOTICES.md)。能力查询中的 `installation.whole_presenter.ready` 标明本机模型是否通过校验。装配时离线处理，缺模型仍能使用原画。
-
-[其他客户端](#其他客户端) · [验证与排错](#验证与排错) · [同栏目批量口播](docs/series_workflow.md) · [完整工具表](#mcp-工具)
-
-**已安装，直接剪口播**　让 Agent 调 `produce_talking_head`，必填项只有本期实拍目录和原题。需要成片时加 `delivery="mp4"`。换 Agent 时沿用同一个运行时和[目录许可](docs/series_workflow.md#栏目目录与剪映素材)，选段、分镜、字幕和声音由工具统一处理。
+[全新安装](#给-ai-的安装指令) · [其他客户端](#其他客户端) · [验证与排错](#验证与排错) · [第一条口播](#安装与第一次交付) · [批量制作](docs/series_workflow.md)
 
 ## 给 AI 的安装指令
 
-用户要求安装时，在能访问剪映和素材的 Windows x64 终端完成下列操作。只配置用户指定的宿主，安装验收无需登录剪映、读取团队素材、建稿或导出。
+使用 Windows x64、PowerShell 和 Git，选择可长期保留的可写目录。首次安装需联网。脚本自动准备 uv、Python 3.12、依赖、浏览器、字体和模型。客户端配置使用绝对路径，安装后保留仓库。安装验收无需登录剪映、访问原片或创建草稿。
 
 ### 1. 定位仓库
 
-已有正确检出就复用。先检查 `git status -sb` 和 `git remote -v`，保留本地修改。用户另给分支、标签或提交时以该引用为准。首次安装可从任意目录执行以下命令，目标目录已存在时先检查内容，避免覆盖。
+**首次安装 Codex** 可从任意目录整段执行。其他宿主将最后的安装命令换成 `.\install.ps1 -WholePresenter`，再按[客户端表](#其他客户端)接入。用户指定其他分支或提交时优先使用指定版本。
 
 ```powershell
 $repo = Join-Path $HOME 'jianying-ai-mcp'
-git clone https://github.com/CM-Silence/jianying-ai-mcp.git $repo
+if (Test-Path -LiteralPath $repo) { throw '目录已存在，请按下文检查已有安装' }
+git clone --branch v1.0.0 --depth 1 https://github.com/CM-Silence/jianying-ai-mcp.git $repo
 if ($LASTEXITCODE -ne 0) { throw '克隆失败，请检查网络、仓库权限和目标目录' }
-Set-Location -LiteralPath $repo
+Set-Location -LiteralPath $repo -ErrorAction Stop
+.\install.ps1 -Codex -WholePresenter
+if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 ```
+
+成功后直接[验证安装](#验证与排错)。标签检出显示 `detached HEAD` 属于正常现象。
+
+**已有仓库** 先在原目录检查 `git remote -v`、`git status -sb` 和 `git describe --tags --exact-match HEAD`。版本相符时复用。若本地版本不同，保留现有分支和修改，可将上面的目标改为新的空目录 `jianying-ai-mcp-v1.0.0`。切换安装位置后重新生成配置，核对客户端实际使用的路径。
 
 ### 2. 选择当前宿主
 
-**Codex 桌面端或 CLI** 在仓库根目录运行 `.\install.ps1 -Codex`。若需要口播人物分层，按上面的一句话指令加 `-WholePresenter`，其他宿主也支持这一参数。等进程退出，非零退出码先排错。成功后直接进入[验证与排错](#验证与排错)。
+| 当前需要 | 在仓库根目录执行 |
+| --- | --- |
+| 首次安装 Codex，或更新代码后同步依赖和配置 | `.\install.ps1 -Codex -WholePresenter` |
+| 已有同版本运行时，只重新注册 Codex 与 Skill | `.\install.ps1 -Codex -ConfigureOnly` |
+| 其他客户端，或仅生成项目级配置供合并 | `.\install.ps1 -WholePresenter` |
+| 已安装基础版，只补完整人物模型 | `.\runtime\python\Scripts\python.exe -B -m jianying_ai_mcp.speaker_matte --install` |
+
+`-WholePresenter` 从[上游发行页](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)下载约 15 MB 的人物模型并校验摘要，见[第三方说明](THIRD_PARTY_NOTICES.md)。无需人物分层时可省略。缺少模型时保留主讲原画。
+
+**Codex 自动配置范围**
 
 - 安装器用 `runtime/installed/codex-mcp.toml` 配置 `$CODEX_HOME/config.toml`，未设置 `CODEX_HOME` 时使用 `~/.codex/config.toml`。仅管理 `jianying-ai` 条目，保留其他服务器、注释、环境变量和超时。
 - 完整复制 [jianying-ai-editor](skills/jianying-ai-editor/) 到 `~/.agents/skills/jianying-ai-editor/`。重复运行会跳过相同内容。更新已管理的内容时，输出 `backups` 列出旧版本。发现同名自定义配置或手改 Skill 时停止并保留本地版本。
@@ -47,7 +57,7 @@ Set-Location -LiteralPath $repo
 
 ### 其他客户端
 
-运行 `.\install.ps1` 并检查退出码。按安装输出的位置找到生成文件，只合并当前宿主需要的 `jianying-ai` 条目，保留其他配置。再复制整个 [Skill 目录](skills/jianying-ai-editor/)，包括 `agents/` 和 `references/`。
+安装成功后，在 `runtime/installed/` 找到生成文件，只合并当前宿主需要的 `jianying-ai` 条目，保留其他配置。再复制整个 [Skill 目录](skills/jianying-ai-editor/)，包括 `agents/` 和 `references/`。
 
 | 宿主 | 合并 MCP 配置 | 安装 Skill |
 | --- | --- | --- |
@@ -64,9 +74,14 @@ Set-Location -LiteralPath $repo
 ```powershell
 $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 $mcpConfig = '.\runtime\installed\mcp-stdio.json'
-& $jy call get_jianying_capabilities --config $mcpConfig --timeout 60
+$result = & $jy call get_jianying_capabilities --config $mcpConfig --timeout 60
 if ($LASTEXITCODE -ne 0) { throw '本机 MCP 能力查询失败' }
+$cap = $result | ConvertFrom-Json
+if ($cap.package_version -ne '1.0.0') { throw '请检查仓库版本以及 MCP 实际启动路径' }
+$cap | Select-Object package_version, talking_head, paths, installation, headless_export | ConvertTo-Json -Depth 6
 ```
+
+精简服务把 `$mcpConfig` 改为 `.\runtime\installed\mcp-production.json`。产品版本看 `package_version`，口播配方单独看 `talking_head.recipe_version`。精简服务直接返回 `headless_export.ready`，完整服务另调 `probe_jianying_desktop` 查询。后台导出需要[另行配置剪映引擎](#剪映桌面导出)。未就绪时仍可制作草稿。
 
 2. **客户端加载**。有 Codex CLI 时运行 `codex mcp get jianying-ai` 核对注册。重载宿主或开启新会话，从宿主工具列表实际调用 `get_jianying_capabilities`，并确认 Skill 列表可找到 `jianying-ai-editor`。如需用户批准启动或重开会话，将这一步明确标为待验证。
 3. **交付结果**。返回仓库位置、配置和 Skill 路径、本机查询与宿主验证结果，以及 `paths.draft_root`、`installation.local_asr.ready`、`installation.whole_presenter.ready`。可选模型下载失败时基础安装仍能完成，按能力查询单独报告。网页会话无法操作本机时，说明需要本机终端。
