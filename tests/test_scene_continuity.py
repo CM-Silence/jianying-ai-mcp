@@ -150,7 +150,7 @@ class StoryTests(TestCase):
         self.assertEqual([a["caption_band"], b["caption_band"]], ["above", "above"])
         self.assertEqual((a["topic"], b["topic"]), (1, 2))
         self.assertEqual((a["style"], b["style"]), ("workroom", "workbench"))
-        self.assertEqual((a["presenter_outline_px"], b["presenter_outline_px"]), (48, 48))
+        self.assertEqual((a["presenter_outline_px"], b["presenter_outline_px"]), (24, 24))
         for value in (12, True, 61, -1):
             with self.subTest(value=value), self.assertRaises(ProductionError):
                 validate_groups([(self.plan, a), (self.plan, {**b, "presenter_outline_px": value})])

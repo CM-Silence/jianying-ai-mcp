@@ -12,8 +12,8 @@ RECTS = {"brief": (68, 264, 944, 530), "delivery": (68, 872, 944, 530),
 DETAILS = ("detail_window", "detail_portrait")
 UPPER_BAND = (24., 50., 1056., 238.)
 DIVISION_BAND = (24., 1438., 1056., 1650.)
-# Nominal phone viewport: 68 mm across a 1080 px portrait canvas.
-PRESENTER_OUTLINE_PX = round(1080 * 3 / 68)
+# Approved at native 1080x1920. The standalone portrait renderer scales with canvas width.
+PRESENTER_OUTLINE_PX = 24
 PAIRS = {"division": ("brief", "delivery"), "setting": ("workroom", "workbench")}
 MOVES = {"brief": "pin", "delivery": "join", "workroom": "open_room",
          "workbench": "shift_desk", "palette": "sample", **dict.fromkeys(DETAILS, "detail")}

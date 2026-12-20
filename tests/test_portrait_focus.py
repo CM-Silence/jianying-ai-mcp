@@ -195,7 +195,7 @@ class PortraitFocusTests(unittest.TestCase):
         self.assertIsNone(_placement(alpha * 0, 360, 640, portrait_options(True)))
 
     def test_smooth_stroke_radius_tracks_display_width_and_keeps_hair_hands_and_lower_body(self):
-        self.assertEqual(portrait_options(True)["outline"]*1080, 48)
+        self.assertEqual(portrait_options(True)["outline"]*1080, 24)
         self.assertEqual(portrait_options({"outline": .01})["outline"], .01)
         alpha = np.zeros((420, 440), np.uint8)
         alpha[96:, 104:246] = 255
@@ -203,7 +203,7 @@ class PortraitFocusTests(unittest.TestCase):
         alpha[92, 130] = 90
         alpha[392, 400] = 255
         frame = np.full((*alpha.shape, 3), (93, 125, 137), np.uint8)
-        layer = smooth_outline(frame, alpha, 48)
+        layer = smooth_outline(frame, alpha, 24)
         self.assertTrue(np.array_equal(layer[alpha == 255, :3], frame[alpha == 255]))
         self.assertTrue(np.all(layer[:, :, 3] >= alpha))
         self.assertEqual(layer[-1, 120].tolist(), [93, 125, 137, 255])
@@ -211,10 +211,10 @@ class PortraitFocusTests(unittest.TestCase):
         self.assertTrue(150 < layer[92, 130, 0] < 255)
         self.assertEqual(layer[390, 420, 3], 0)  # a tiny detached speck does not grow a disc
         edge = layer[250, :104, 3]
-        self.assertAlmostEqual(int(np.sum(edge >= 128)), 48, delta=1)
+        self.assertAlmostEqual(int(np.sum(edge >= 128)), 24, delta=1)
         self.assertTrue(np.all(np.diff(edge.astype(int)) >= 0))
         self.assertGreater(int(np.sum((edge > 0) & (edge < 255))), 2)
-        self.assertEqual(layer[250, 75].tolist(), [255, 255, 255, 255])
+        self.assertEqual(layer[250, 89].tolist(), [255, 255, 255, 255])
         self.assertTrue(np.array_equal(smooth_outline(frame, alpha, 0), np.dstack((frame, alpha))))
 
     def test_legacy_soft_matte_has_a_solid_wider_stroke_and_one_pixel_outer_edge(self):
