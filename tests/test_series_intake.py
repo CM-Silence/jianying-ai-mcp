@@ -107,6 +107,8 @@ class ColdStart(TestCase):
     def test_editorial_instructions_are_not_a_whisper_prompt(self):
         title = "选择代步方式"
         plain = _episode_context(title, "")
+        self.assertEqual(plain, _episode_context("《" + title + "》", ""))
+        self.assertIn("《甲》还是《乙》", _episode_context("《甲》还是《乙》", ""))
         self.assertEqual(plain, _episode_context(title, "请提取有吸引力的证据，注意不要推断。"))
         self.assertEqual(_episode_context(title, "行业名词「通勤」「MPV」「通勤」"), plain+" 「通勤」 「MPV」")
         self.assertEqual(_episode_context("First trip", "how to cut"), "First trip")

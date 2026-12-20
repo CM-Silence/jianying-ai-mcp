@@ -10,6 +10,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from .config import Settings
+from .episode_sources import source_policy
 from .file_io import atomic_text_writer
 from .media_info import parse_media_info
 from .video_local_asr import clean_asr_context, local_asr_workers, suspect_transcript_span
@@ -221,7 +222,11 @@ def _episode_context(title: str, context: str) -> str:
     """Whisper treats prose as prior speech. Supply only the given title and explicit terminology."""
     terms = dict.fromkeys(re.findall(r"「[\w+\-·. ]{2,24}」", context))
     if re.search(r"[\u3400-\u9fff]", title):
-        label = f"本期主题为《{title}》。"
+        # Hosts quote the same title differently. Don't double its delimiters in
+        # the ASR prompt, or change the original title stored on the intake.
+        quoted = re.fullmatch(r"《([^《》]+)》", title)
+        topic = quoted[1].strip() if quoted else title
+        label = f"本期主题为《{topic}》。"
     else:
         label = title
     for term in terms:
@@ -257,12 +262,13 @@ def analyze_media_batch(
     source_scope: MaterialScope | None = None,
     include_jianying: bool | None = None,
 ) -> dict[str, Any]:
-    include_jianying = _allow_library(source_scope, include_jianying)
+    explicit_scope = source_scope is not None or include_jianying is not None
+    allowed = _allow_library(source_scope, include_jianying)
     if episode_title is not None:
         episode_title = episode_title.strip()
         if not episode_title or len(episode_title) > 120 or transcription != "local":
             raise ValueError("独立口播进料需提供 1–120 字的原题，并用 local 在本机转写")
-    elif include_jianying or source_scope is not None:
+    elif allowed or source_scope is not None:
         raise ValueError("只有明确要求剪辑本批实拍时才填写 episode_title 和剪映库范围")
     if transcription not in {"local", "none", "groq", "openai"}:
         raise ValueError("批量转写请选择 local、none、groq 或 openai")
@@ -274,6 +280,11 @@ def analyze_media_batch(
     if type(transcript_chars) is not int or not 0 <= transcript_chars <= 12000:
         raise ValueError("transcript_chars 必须是 0–12000 的整数")
     paths = collect_local_media(sources, recursive)
+    if episode_title:
+        # A host may send a directory or an unordered file selection. Keep
+        # stable source numbers and tie-breaks without reordering inventories.
+        paths.sort(key=lambda p: (str(p).casefold(), str(p)))
+        policy = source_policy(paths, allowed if explicit_scope else None)
     batch_id = uuid4().hex
     directory = settings.work_root / "media_batches" / batch_id
     directory.mkdir(parents=True)
@@ -350,7 +361,8 @@ def analyze_media_batch(
             if changes:
                 row["question_onsets"] = changes
                 onset_checks.extend({"source_id": row["source_id"], **change} for change in changes)
-        data["local_edit"] = {"title": episode_title, "include_jianying": include_jianying}
+        data["local_edit"] = {"title": episode_title, "include_jianying": policy["source_scope"] == "workflow"}
+        data["source_policy"] = policy
     catalog.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     result: dict[str, Any] = {
         "success": any("media_info" in row for row in items),

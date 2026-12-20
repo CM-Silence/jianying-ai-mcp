@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from jianying_ai_mcp.series_recipes import Clip, Intake, Overrides, Source
-from jianying_ai_mcp.series_stock import SHELF, _acquire, _eligible, _matches, enrich
+from jianying_ai_mcp.series_stock import SHELF, _acquire, _eligible, _matches, _pinned, enrich, pin_library
 
 
 def clip(role, *lines, breaks=()):
@@ -49,6 +49,77 @@ class SeriesStockTest(unittest.TestCase):
                            {"acquisition": "preview_only"}, {"business_scope": "非剪映", "commercial_scope": None}):
                 self.assertFalse(_eligible({**row, **update}, asset))
             self.assertFalse(_eligible(None, asset))
+
+    def fixture(self, key, number):
+        root = self.settings.work_root / "stock_web"
+        for folder in ("downloads", "candidates", "episode_shelf"):
+            (root/folder).mkdir(parents=True, exist_ok=True)
+        row = dict(candidate(key), candidate_id=f"{number:032x}", preview_frame="private-path",
+                   other_data="never-copy", url="sensitive-address")
+        cid = row["candidate_id"]
+        content = f"fixture-{key}".encode()
+        asset = replace(SHELF[key], digest=sha256(content).hexdigest())
+        ext = ".mp4" if asset.kind == "video" else ".wav"
+        (root/"downloads"/(cid+ext)).write_bytes(content)
+        for name in ("candidates/"+cid, "episode_shelf/"+asset.key):
+            (root/(name+".json")).write_text(json.dumps(row), encoding="utf8")
+        return asset
+
+    @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
+    @patch("jianying_ai_mcp.series_stock.search_web_stock", side_effect=AssertionError)
+    def test_frozen_media_cross_workspaces_without_projects_or_browser(self, search, download):
+        home = self.settings.work_root/"runtime"
+        self.enterContext(patch.dict("os.environ", {"JIANYING_RUNTIME_HOME": str(home)}))
+        media = {key: self.fixture(key, i) for i, key in enumerate(("brief", "drawing", "paper", "music"))}
+        self.enterContext(patch.dict(SHELF, media))
+        root = self.settings.work_root/"stock_web"
+        (root/"downloads"/"raw-footage.mp4").write_bytes(b"private")
+        identity = pin_library(root)
+        self.assertEqual(identity, pin_library(root))
+        cache = _pinned(identity, media["brief"]).parents[2]
+        self.assertEqual(len(list((cache/"stock_web"/"downloads").iterdir())), 4)
+        for file in cache.rglob("*.json"):
+            self.assertNotRegex(file.read_text(encoding="utf8"), "private|sensitive|never-copy")
+        self.audit["source_policy"] = {"library": "pinned", "snapshot": identity}
+        # A different, empty work root must be sufficient.
+        other = SimpleNamespace(work_root=self.settings.work_root/"empty")
+        got = enrich(other, self.job, [self.claim], self.audit, self.spec)
+        self.assertEqual(len(got.illustrations), 2)
+        self.assertIn("paper", got.action_sounds)
+        self.assertTrue(got.music)
+        self.assertTrue(all(Path(i.source).is_relative_to(cache) for i in got.illustrations))
+        with self.assertRaisesRegex(ValueError, "未包含"):
+            _pinned(identity, SHELF["tap"])
+        # A corrupt half retires the whole pair, not the rest of the mix.
+        _pinned(identity, media["drawing"]).write_bytes(b"changed")
+        got = enrich(other, self.job, [self.claim], self.audit, self.spec)
+        self.assertFalse(got.illustrations)
+        self.assertFalse(got.action_sounds)
+        self.assertTrue(got.music)
+        (cache/"manifest.json").write_text("{}", encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "清单已变更"):
+            _pinned(identity, media["brief"])
+        search.assert_not_called()
+        download.assert_not_called()
+
+    def test_invalid_library_never_pins_unknown_media_or_changed_content(self):
+        root = self.settings.work_root/"stock_web"
+        with self.assertRaises(ValueError):
+            pin_library(root)
+        self.fixture("brief", 1)
+        with self.assertRaisesRegex(ValueError, "指纹"):
+            pin_library(root)
+
+    @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
+    @patch("jianying_ai_mcp.series_stock.search_web_stock", return_value={"status": "browser_unavailable"})
+    def test_unavailable_search_does_not_discard_verified_local_bed(self, search, download):
+        with patch.dict(SHELF, {"music": self.fixture("music", 2)}):
+            got = enrich(self.settings, self.job, [self.claim, self.context], self.audit, self.spec)
+        self.assertEqual(search.call_count, 1)
+        self.assertTrue(got.music)
+        self.assertFalse(got.illustrations)
+        self.assertEqual(self.audit["stock"]["assets"][-1]["via"], "cache")
+        download.assert_not_called()
 
     @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
     @patch("jianying_ai_mcp.series_stock.search_web_stock")

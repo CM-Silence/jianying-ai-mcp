@@ -188,6 +188,7 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
     result = {"cue_sheet_path": str(sheet), "omitted_source_ids": omitted,
               "scope": "仅供用户指定素材的本次本地剪辑，发布及商用需另核对",
               "source_scope": "workflow" if request["include_jianying"] else "provided_only",
+              **({"source_policy": catalog["source_policy"]} if "source_policy" in catalog else {}),
               "include_jianying": request["include_jianying"]}
     subject = _topic(title, [text for _, _, text in lines])
     if not subject:

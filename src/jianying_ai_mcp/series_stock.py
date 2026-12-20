@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+from tempfile import TemporaryDirectory
 
 from .edit_recipe import _digest
+from .openfilm_runtime import runtime_home
 from .series_decision import setting_term
 from .series_foley import SAMPLES
 from .series_recipes import ActionSound, Clip, Illustration, Intake, Music, SoundSample
@@ -55,15 +60,110 @@ SHELF = {
 def _eligible(row: dict, asset: Asset) -> bool:
     scope = row.get("business_scope") if isinstance(row, dict) else None
     return (isinstance(row, dict) and row.get("resource_key") == asset.key and row.get("commercial_marked") is True
-            and bool(re.fullmatch("[0-9a-f]{32}", str(row.get("candidate_id", ""))))
+            and isinstance(row.get("candidate_id"), str) and bool(re.fullmatch("[0-9a-f]{32}", row["candidate_id"]))
             and (row.get("acquisition") == "official_download" and isinstance(scope, list) and "剪映" in scope
                  if asset.kind == "video" else
                  row.get("acquisition") == "official_audio_cdn" and row.get("commercial_scope") == 2))
 
 
+def _pair(root: Path, asset: Asset, candidate: dict, *, download=None) -> tuple[Path, dict]:
+    if not _eligible(candidate, asset):
+        raise ValueError("剪映来源记录不符")
+    cid = candidate["candidate_id"]
+    ext = ".mp4" if asset.kind == "video" else ".wav"
+    path = root / "downloads" / (cid + ext)
+    record = root / "candidates" / (cid + ".json")
+    if path.resolve() != path or record.resolve() != record:
+        raise ValueError("剪映素材或回执路径不属于本目录")
+    receipt = json.loads(record.read_text(encoding="utf8"))
+    if (not _eligible(receipt, asset) or receipt["candidate_id"] != cid or receipt.get("collection") != "keyword"
+            or receipt.get("asset_type") != asset.kind or receipt.get("query") != asset.query):
+        raise ValueError("实际素材类型或搜索回执不符")
+    if not path.is_file() and download is not None:
+        result = get_web_stock(download, cid, open_login_if_needed=False)
+        if (result.get("status") != "downloaded" or result.get("success") is False
+                or result.get("resource_key") != asset.key or Path(result["source"]).resolve() != path):
+            raise ValueError(result.get("status", "无法获取素材"))
+    if not path.is_file() or path.resolve() != path or _digest(path) != asset.digest:
+        raise ValueError("文件缺失或与登记的内容指纹不同")
+    return path, receipt
+
+
+def _cached(root: Path, asset: Asset) -> tuple[Path, dict]:
+    cache = root / "episode_shelf" / (asset.key + ".json")
+    if not cache.is_file() or cache.resolve() != cache:
+        raise ValueError("没有本地已核验的剪映素材")
+    return _pair(root, asset, json.loads(cache.read_text(encoding="utf8")))
+
+
+def _shelf_folder(identity: str) -> Path:
+    parent = runtime_home() / "episode-shelves"
+    # Leave room for stock_web/candidates/<32 hex>.json on Windows.
+    # Always verify the full manifest digest, including with a compact path.
+    if os.name == "nt" and len(str(parent / identity)) > 195:
+        return parent / identity[:24]
+    return parent / identity
+
+
+def pin_library(root: Path) -> str:
+    """Import only reviewed library files. No project files, credentials, thumbnails or CDN links."""
+    records, media = {}, {}
+    for asset in SHELF.values():
+        if not (root / "episode_shelf" / (asset.key + ".json")).exists():
+            continue
+        path, receipt = _cached(root, asset)
+        fields = ("candidate_id", "resource_key", "asset_type", "collection", "query", "acquisition",
+                  "commercial_marked", "business_scope", "commercial_scope")
+        records[asset.key] = {key: receipt[key] for key in fields if key in receipt}
+        media[asset.key] = path
+    if not records:
+        raise ValueError("此素材目录没有通过核对的内置剪映素材")
+    manifest = json.dumps(records, ensure_ascii=False, sort_keys=True).encode("utf8")
+    identity = sha256(manifest).hexdigest()
+    target = _shelf_folder(identity)
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        with TemporaryDirectory(dir=parent) as temp:
+            stage = Path(temp)
+            (stage / "manifest.json").write_bytes(manifest)
+            stock = stage / "stock_web"
+            (stock / "downloads").mkdir(parents=True)
+            (stock / "candidates").mkdir()
+            for asset in SHELF.values():
+                if asset.key not in records:
+                    continue
+                row, file = records[asset.key], media[asset.key]
+                shutil.copyfile(file, stock / "downloads" / file.name)
+                (stock / "candidates" / (file.stem + ".json")).write_text(
+                    json.dumps(row, ensure_ascii=False, sort_keys=True), encoding="utf8")
+                _pair(stock, asset, row)
+            stage.rename(target)
+    for asset in SHELF.values():
+        if asset.key in records:
+            _pinned(identity, asset)
+    return identity
+
+
+def _pinned(identity: str, asset: Asset) -> Path:
+    if not re.fullmatch("[0-9a-f]{64}", identity):
+        raise ValueError("素材包编号无效")
+    folder = _shelf_folder(identity)
+    index = folder / "manifest.json"
+    if index.resolve() != index or not index.is_file() or _digest(index) != identity:
+        raise ValueError("本机剪映素材包缺失或清单已变更")
+    row = json.loads(index.read_bytes()).get(asset.key)
+    if not row:
+        raise ValueError("本机剪映素材包未包含此项")
+    file, receipt = _pair(folder / "stock_web", asset, row)
+    if row != receipt:
+        raise ValueError("固化素材的回执已变化")
+    return file
+
+
 def _acquire(settings, asset: Asset, searches: dict) -> Path:
     """Only send fixed shelf searches. No fallback to local project indexes or synthesized music."""
-    root = settings.work_root / "stock_web"
+    root = settings.work_root.resolve() / "stock_web"
     cache = root / "episode_shelf" / (asset.key + ".json")
     if cache.is_file():
         candidate = json.loads(cache.read_text(encoding="utf8"))
@@ -80,22 +180,7 @@ def _acquire(settings, asset: Asset, searches: dict) -> Path:
         candidate = next((c for c in result.get("candidates", []) if _eligible(c, asset)), None)
         if not candidate:
             raise ValueError("已核对的素材不可用或标记不符")
-    if not isinstance(candidate, dict) or not _eligible(candidate, asset):
-        raise ValueError("剪映来源记录不符")
-    cid = candidate["candidate_id"]
-    ext = ".mp4" if asset.kind == "video" else ".wav"
-    path = root / "downloads" / (cid + ext)
-    receipt = json.loads((root / "candidates" / (cid + ".json")).read_text(encoding="utf8"))
-    if (not _eligible(receipt, asset) or receipt["candidate_id"] != cid or receipt.get("collection") != "keyword"
-            or receipt.get("asset_type") != asset.kind or receipt.get("query") != asset.query):
-        raise ValueError("实际素材类型或搜索回执不符")
-    if not path.is_file():
-        result = get_web_stock(settings, cid, open_login_if_needed=False)
-        if (result.get("status") != "downloaded" or result.get("success") is False
-                or result.get("resource_key") != asset.key or Path(result["source"]).resolve() != path.resolve()):
-            raise ValueError(result.get("status", "无法获取素材"))
-    if path.resolve().parent != (root / "downloads").resolve() or _digest(path) != asset.digest:
-        raise ValueError("文件与登记的内容指纹不同")
+    path, _ = _pair(root, asset, candidate, download=settings)
     if not cache.is_file():
         from .file_io import atomic_text_writer
         cache.parent.mkdir(exist_ok=True)
@@ -136,6 +221,11 @@ def _matches(job: Intake, clips: list[Clip]):
                     yield "palette", c, [("palette", i, mark[0])]
 
 
+def matching_groups(job: Intake, clips: list[Clip]) -> list[dict]:
+    """A speech-only check. Listing a possible group does not grant library access."""
+    return [{"purpose": kind, "items": [name for name, _, _ in group]} for kind, _, group in _matches(job, clips)]
+
+
 def enrich(settings, job: Intake, clips: list[Clip], audit: dict, spec: dict) -> Intake:
     """No new sources for a locked/curated job, a protected demo or an explicit override."""
     if (audit["modules"]["picture"] != "camera" or audit["modules"]["motion"] != "speaker"
@@ -150,13 +240,19 @@ def enrich(settings, job: Intake, clips: list[Clip], audit: dict, spec: dict) ->
         nonlocal blocked
         if key in paths:
             return paths[key]
-        if blocked:
-            return None
         item = SHELF[key]
         row = {"item": key, "resource_key": item.key}
         receipt["assets"].append(row)
         try:
-            path = _acquire(settings, item, searches)
+            if snapshot := audit.get("source_policy", {}).get("snapshot"):
+                path = _pinned(snapshot, item)
+                row["via"] = "pinned"
+            elif blocked:
+                # A disabled web session must not hide a valid local music or sound file.
+                path, _ = _cached(settings.work_root.resolve() / "stock_web", item)
+                row["via"] = "cache"
+            else:
+                path = _acquire(settings, item, searches)
             row["status"] = "verified_file"
             paths[key] = str(path)
         except (OSError, RuntimeError, sqlite3.Error, TypeError, AttributeError, ValueError, KeyError) as exc:

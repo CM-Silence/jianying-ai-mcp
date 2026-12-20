@@ -11,6 +11,7 @@ from .asset_batch import _write_batch_transcript, load_batch_catalog
 from .config import Settings
 from .draft_ops import _safe_name
 from .edit_recipe import _digest
+from .episode_sources import checked_policy
 from .file_io import atomic_text_writer
 from .production_graphics import absolute_file, create_output_folder
 from .scene_continuity import DIVISION_BAND, UPPER_BAND
@@ -20,7 +21,7 @@ from .series_decision import decision_review
 from .series_finish import clean_handles, finish, isolated_ordinal
 from .series_intake import apply_readings, expand_candidate, spoken_terms
 from .series_recipes import VERSION, IllustrationCatalog, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
-from .series_scene_review import compact, report_scenes, scene_state
+from .series_scene_review import compact, report_scenes, scene_state, source_report
 from .storyboard import _normalise
 from .video_script import execute_script, plan_script
 
@@ -49,7 +50,7 @@ def _catalog(job: Intake) -> tuple[Intake, list[str]]:
         return job, ["共用示意镜头清单不可用或合计超过 120 条，只检查本期进料"]
 
 
-def _resolve_batch(settings: Settings, job: Intake, folder: Path) -> Intake:
+def _resolve_batch(settings: Settings, job: Intake, folder: Path, *, policy: dict | None = None) -> Intake:
     if not job.batch_id:
         return job
     if job.batch_rights not in ("cleared", "local_edit"):
@@ -59,6 +60,10 @@ def _resolve_batch(settings: Settings, job: Intake, folder: Path) -> Intake:
         "title": job.title, "include_jianying": job.include_jianying,
     }:
         raise NeedsReview("本批次没有相符的本地制作请求，不能将素材盘点或受限进料改为自行装配")
+    if job.batch_rights == "local_edit":
+        current = checked_policy(catalog)
+        if policy is not None:
+            policy.update(current)
     # Never regenerate in the original batch folder. It may contain an editor's corrected SRT.
     _save(folder / "batch.json", catalog)
     result = _write_batch_transcript(folder, catalog["sources"], export_srt=True)
@@ -315,6 +320,10 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
                 summary.update(prepare_export(folder, lock, result))
             except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
                 summary["review_notice"] = "本次未生成配套审片参数。请用草稿目录名导出并按原回执手动核对。"
+    if "source_policy" in lock:
+        details = source_report(lock, report or {}, ok)
+        summary["source_report"] = result["source_report"] = lock["source_report"] = details
+        _save(folder / "lock.json", lock)
     _save(folder / "receipt.json", result)
     if ok and not dry_run and not replay:
         _save(folder / "assembled.json", {k: lock[k] for k in ("series", "episode", "signature")})
@@ -385,7 +394,8 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         _safe_name(job.episode)
         folder = create_output_folder(settings, "series")
         expanded, catalog_notes = _catalog(job)
-        resolved = _resolve_batch(settings, expanded, folder)
+        policy = {}
+        resolved = _resolve_batch(settings, expanded, folder, policy=policy)
         candidate_id = form.candidate_id
         if candidate_id:
             form = expand_candidate(job, resolved, form)
@@ -425,11 +435,17 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                     "recipe": issue["recipe"], "plan_path": str(folder / "plan.json"),
                     "reason": issue["reason"], "draft_path": None}
         pick, spec, audit = selected
-        if standalone and job.include_jianying and form.content_type == "decision":
-            from .series_stock import enrich
-            resolved = enrich(settings, resolved, clips, audit, spec)
-            expanded = expanded.model_copy(update={"illustrations": resolved.illustrations,
-                                                    "music": resolved.music, "action_sounds": resolved.action_sounds})
+        if standalone:
+            audit["source_policy"] = policy
+            if policy.get("notice"):
+                audit["notes"].append(policy["notice"])
+            if form.content_type == "decision":
+                from .series_stock import enrich, matching_groups
+                audit["library_groups"] = matching_groups(resolved, clips)
+                if job.include_jianying:
+                    resolved = enrich(settings, resolved, clips, audit, spec)
+                    expanded = expanded.model_copy(update={"illustrations": resolved.illustrations,
+                                                            "music": resolved.music, "action_sounds": resolved.action_sounds})
         if original_inputs:
             spec["series_dependencies"] = original_inputs
         audit["notes"].extend([*prep_notes, *catalog_notes])
@@ -509,7 +525,7 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
                 "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10",
-                "1.10.1", "1.11", "1.11.1", VERSION):
+                "1.10.1", "1.11", "1.11.1", "1.11.2", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",
