@@ -4,17 +4,17 @@
 
 ## 一句话交给 Agent
 
-把下面这段发给能运行本机 PowerShell 的 Agent。
+适用于 WorkBuddy、Claude Code、VS Code、OpenCode、Codex 和其他支持本地 MCP 的客户端。把下面这段发给能运行本机 PowerShell 的 Agent。
 
-> 请打开 https://github.com/CM-Silence/jianying-ai-mcp/tree/v1.0.0 ，按 README「给 AI 的安装指令」在本机安装剪映 AI MCP。只配置当前客户端，保留已有设置，安装完整人物模型和 jianying-ai-editor Skill。实际调用 get_jianying_capabilities，核对 package_version 为 1.0.0。分别报告本机服务、客户端加载、离线转写、人物模型和后台导出的状态。不要读取我的素材或更改素材库许可。
+> 请按 https://github.com/CM-Silence/jianying-ai-mcp/blob/codex/cold-start-editing/README.md 的「给 AI 的安装指令」安装剪映 AI MCP v1.0.0。识别当前客户端，只为它接入 MCP，保留已有设置。启用完整人物模型，支持 Skill 时安装 jianying-ai-editor。实际调用 get_jianying_capabilities，分别报告本机服务、客户端加载、离线转写、人物模型和后台导出的状态。不要读取我的素材或更改素材库许可。
 
-**已经检出 v1.0.0 的 Codex 用户** 在仓库根目录运行这一条即可。
+**已有仓库** 在根目录运行通用安装命令，然后按[客户端配置表](#其他客户端)接入。所有客户端可共用同一套运行时。
 
 ```powershell
-.\install.ps1 -Codex -WholePresenter
+.\install.ps1 -WholePresenter
 ```
 
-[全新安装](#给-ai-的安装指令) · [其他客户端](#其他客户端) · [验证与排错](#验证与排错) · [第一条口播](#安装与第一次交付) · [批量制作](docs/series_workflow.md)
+[全新安装](#给-ai-的安装指令) · [客户端配置表](#其他客户端) · [验证与排错](#验证与排错) · [第一条口播](#安装与第一次交付) · [批量制作](docs/series_workflow.md)
 
 ## 给 AI 的安装指令
 
@@ -22,7 +22,7 @@
 
 ### 1. 定位仓库
 
-**首次安装 Codex** 可从任意目录整段执行。其他宿主将最后的安装命令换成 `.\install.ps1 -WholePresenter`，再按[客户端表](#其他客户端)接入。用户指定其他分支或提交时优先使用指定版本。
+**首次安装** 先记下用户当前的项目目录和客户端，再从任意目录执行下面整段命令。项目级配置应写入用户原项目。用户指定其他分支或提交时优先使用指定版本。
 
 ```powershell
 $repo = Join-Path $HOME 'jianying-ai-mcp'
@@ -30,50 +30,60 @@ if (Test-Path -LiteralPath $repo) { throw '目录已存在，请按下文检查�
 git clone --branch v1.0.0 --depth 1 https://github.com/CM-Silence/jianying-ai-mcp.git $repo
 if ($LASTEXITCODE -ne 0) { throw '克隆失败，请检查网络、仓库权限和目标目录' }
 Set-Location -LiteralPath $repo -ErrorAction Stop
-.\install.ps1 -Codex -WholePresenter
+.\install.ps1 -WholePresenter
 if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 ```
 
-成功后直接[验证安装](#验证与排错)。标签检出显示 `detached HEAD` 属于正常现象。
+成功后继续接入当前客户端。通用命令生成配置文件，不自动注册服务。标签检出显示 `detached HEAD` 属于正常现象。
 
 **已有仓库** 先在原目录检查 `git remote -v`、`git status -sb` 和 `git describe --tags --exact-match HEAD`。版本相符时复用。若本地版本不同，保留现有分支和修改，可将上面的目标改为新的空目录 `jianying-ai-mcp-v1.0.0`。切换安装位置后重新生成配置，核对客户端实际使用的路径。
 
-### 2. 选择当前宿主
-
-| 当前需要 | 在仓库根目录执行 |
-| --- | --- |
-| 首次安装 Codex，或更新代码后同步依赖和配置 | `.\install.ps1 -Codex -WholePresenter` |
-| 已有同版本运行时，只重新注册 Codex 与 Skill | `.\install.ps1 -Codex -ConfigureOnly` |
-| 其他客户端，或仅生成项目级配置供合并 | `.\install.ps1 -WholePresenter` |
-| 已安装基础版，只补完整人物模型 | `.\runtime\python\Scripts\python.exe -B -m jianying_ai_mcp.speaker_matte --install` |
-
 `-WholePresenter` 从[上游发行页](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)下载约 15 MB 的人物模型并校验摘要，见[第三方说明](THIRD_PARTY_NOTICES.md)。无需人物分层时可省略。缺少模型时保留主讲原画。
 
-**Codex 自动配置范围**
+### 2. 接入当前客户端
+
+先选一个服务。默认使用完整服务 `mcp-stdio.json`。只做口播装配可用 `mcp-production.json`，它保留 7 个工具，包括制作、补事实、导出和复核。两者使用同一个服务名 `jianying-ai`，只注册一次。
+
+在安装仓库根目录执行下面的命令，读取本机生成的配置。自定义了 `JIANYING_RUNTIME_HOME` 时沿用该路径。
+
+```powershell
+$runtime = if ($env:JIANYING_RUNTIME_HOME) { $env:JIANYING_RUNTIME_HOME } else { Join-Path $PWD 'runtime/installed' }
+$jyConfigName = 'mcp-stdio.json'  # 仅口播时改为 mcp-production.json
+$mcpConfig = Join-Path $runtime $jyConfigName
+$entry = (Get-Content -LiteralPath $mcpConfig -Raw -Encoding UTF8 | ConvertFrom-Json).mcpServers.'jianying-ai'
+if (-not $entry.command -or -not $entry.env) { throw '缺少本机配置，请检查安装结果' }
+$entry | ConvertTo-Json -Depth 10
+```
+
+<a id="其他客户端"></a>
+
+| 当前客户端 | 只合并该客户端所需的配置 | Skill |
+| --- | --- | --- |
+| [WorkBuddy](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/MCP-Guide) | 将 `$entry` 写入 `~/.workbuddy/mcp.json` 的 `mcpServers.jianying-ai`。仅项目使用时改为原项目的 `.workbuddy/mcp.json` | 通过客户端的技能管理入口导入完整目录 |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | 在原项目用 `claude mcp add-json jianying-ai <单个服务的JSON>` 注册，只传 `$entry` 的 JSON。用户要求项目共享时合并到原项目 `.mcp.json` 的 `mcpServers.jianying-ai` | [原项目 .claude/skills/](https://code.claude.com/docs/en/skills) |
+| [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | 将 `vscode-mcp.json` 的 `servers.jianying-ai` 合并到项目 `.vscode/mcp.json` 或当前配置档的用户 `mcp.json` | 按 [Agent Skills](https://code.visualstudio.com/docs/agent-customization/agent-skills) 选择当前宿主发现目录 |
+| [OpenCode](https://opencode.ai/docs/mcp-servers/) | 先运行 `opencode --version`。1.x 使用 `opencode.json` 的 `mcp.jianying-ai`，2.x 使用 `opencode-v2.json` 的 `mcp.servers.jianying-ai` | 项目 [.opencode/skills/](https://opencode.ai/docs/skills/) |
+| Codex | 完成通用安装后执行 `.\install.ps1 -Codex -ConfigureOnly` 自动注册完整服务，详见下文 | 自动安装 |
+| 其他本地 stdio 客户端 | 导入所选 JSON 的 `mcpServers.jianying-ai`，保留绝对路径、参数和环境变量 | 仅在宿主支持 Skill 时安装 |
+
+**合并规则**　先读取目标配置，只有目标服务缺失时才新增。配置相同直接复用，冲突时保留自定义值并报告差异。保留其他服务、注释及设置。默认使用绝对路径，完整传递 `command`、`args` 和 `env`。不要把含本机路径的配置提交到共享仓库。支持 Skill 时复制整个 [jianying-ai-editor](skills/jianying-ai-editor/) 目录，包括 `agents/` 和 `references/`。没有 Skill 支持也能直接调用 MCP。
+
+**WorkBuddy 首次接入**　如果目标文件不存在，可用所选 `$mcpConfig` 的完整 JSON 新建。已有文件只合并服务条目。保存后检查连接状态。需要精简口播服务时，确认返回 `profile=production` 和 `talking_head.tool=produce_talking_head`。
+
+**其他配置格式**　表内 VS Code、OpenCode 和 Codex 专用文件默认启动完整服务。要切换到口播服务，按宿主原格式替换启动参数和环境变量，保留宿主专用字段。只支持终端的 Agent 可直接使用[本机 CLI](#安装与第一次交付)，交付时说明实际使用的入口。
+
+**Codex 专用选项**　首次安装可将前两步合并为 `.\install.ps1 -Codex -WholePresenter`。其他客户端跳过本段。
 
 - 安装器用 `runtime/installed/codex-mcp.toml` 配置 `$CODEX_HOME/config.toml`，未设置 `CODEX_HOME` 时使用 `~/.codex/config.toml`。仅管理 `jianying-ai` 条目，保留其他服务器、注释、环境变量和超时。
 - 完整复制 [jianying-ai-editor](skills/jianying-ai-editor/) 到 `~/.agents/skills/jianying-ai-editor/`。重复运行会跳过相同内容。更新已管理的内容时，输出 `backups` 列出旧版本。发现同名自定义配置或手改 Skill 时停止并保留本地版本。
 - 若用户只授权项目级配置，运行不带 `-Codex` 的 `.\install.ps1`。在受信任的目标项目合并 `codex-mcp.toml` 到 `.codex/config.toml`，将完整 Skill 复制到 `.agents/skills/`。参见 [Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) 和 [Codex Skills](https://learn.chatgpt.com/docs/build-skills)。
 
-### 其他客户端
-
-安装成功后，在 `runtime/installed/` 找到生成文件，只合并当前宿主需要的 `jianying-ai` 条目，保留其他配置。再复制整个 [Skill 目录](skills/jianying-ai-editor/)，包括 `agents/` 和 `references/`。
-
-| 宿主 | 合并 MCP 配置 | 安装 Skill |
-| --- | --- | --- |
-| [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | 将 `vscode-mcp.json` 的 `servers.jianying-ai` 合并到项目 `.vscode/mcp.json` 或当前配置档的用户 `mcp.json` | 按 [Agent Skills](https://code.visualstudio.com/docs/agent-customization/agent-skills) 选择当前宿主发现目录 |
-| [OpenCode](https://opencode.ai/docs/mcp-servers/) | 先运行 `opencode --version`。1.x 使用 `opencode.json` 的 `mcp.jianying-ai`，2.x 使用 `opencode-v2.json` 的 `mcp.servers.jianying-ai` | 项目 [.opencode/skills/](https://opencode.ai/docs/skills/) |
-| 其他本地 stdio 客户端 | 导入 `mcp-stdio.json` 的 `mcpServers.jianying-ai`，保留绝对路径、参数和环境变量 | 仅在宿主支持 Skill 时安装 |
-
-**只负责口播装配的外部 Agent** 可改用 `runtime/installed/mcp-production.json` 的同名条目，替换上表的完整服务，勿重复注册。它用 `serve-production` 只提供 7 个工具，保留制作、补事实、后台导出与复核，去掉自由编排和查找旧草稿的入口。完整服务也有同一个制作工具。重载后调用 `get_jianying_capabilities`，确认精简服务返回 `profile=production`、`talking_head.tool=produce_talking_head`，核对 `headless_export.ready`。支持终端的客户端也可以[用一条 CLI 调用](docs/series_workflow.md#从实拍开始)。
-
 ### 验证与排错
 
-1. **本机服务**。Codex 自动配置输出中的 `stdio_ok=true` 表示已完成真实能力查询。其他宿主或需单独复查时，运行以下命令。自定义了 `UV_PROJECT_ENVIRONMENT` 或 `JIANYING_RUNTIME_HOME` 时使用实际安装目录。
+1. **本机服务**。在安装仓库根目录沿用上一步选定的 `$mcpConfig`。自定义了 `UV_PROJECT_ENVIRONMENT` 时使用实际安装目录。
 
 ```powershell
 $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
-$mcpConfig = '.\runtime\installed\mcp-stdio.json'
 $result = & $jy call get_jianying_capabilities --config $mcpConfig --timeout 60
 if ($LASTEXITCODE -ne 0) { throw '本机 MCP 能力查询失败' }
 $cap = $result | ConvertFrom-Json
@@ -81,9 +91,9 @@ if ($cap.package_version -ne '1.0.0') { throw '请检查仓库版本以及 MCP �
 $cap | Select-Object package_version, talking_head, paths, installation, headless_export | ConvertTo-Json -Depth 6
 ```
 
-精简服务把 `$mcpConfig` 改为 `.\runtime\installed\mcp-production.json`。产品版本看 `package_version`，口播配方单独看 `talking_head.recipe_version`。精简服务直接返回 `headless_export.ready`，完整服务另调 `probe_jianying_desktop` 查询。后台导出需要[另行配置剪映引擎](#剪映桌面导出)。未就绪时仍可制作草稿。
+产品版本看 `package_version`，口播配方单独看 `talking_head.recipe_version`。精简服务直接返回 `headless_export.ready`，完整服务另调 `probe_jianying_desktop` 查询。后台导出需要[另行配置剪映引擎](#剪映桌面导出)。未就绪时仍可制作草稿。
 
-2. **客户端加载**。有 Codex CLI 时运行 `codex mcp get jianying-ai` 核对注册。重载宿主或开启新会话，从宿主工具列表实际调用 `get_jianying_capabilities`，并确认 Skill 列表可找到 `jianying-ai-editor`。如需用户批准启动或重开会话，将这一步明确标为待验证。
+2. **客户端加载**。检查当前客户端的服务列表。重载宿主或开启新会话，从宿主工具列表实际调用 `get_jianying_capabilities`，支持 Skill 时确认列表可找到 `jianying-ai-editor`。如需用户批准启动或重开会话，将这一步明确标为待验证。
 3. **交付结果**。返回仓库位置、配置和 Skill 路径、本机查询与宿主验证结果，以及 `paths.draft_root`、`installation.local_asr.ready`、`installation.whole_presenter.ready`。可选模型下载失败时基础安装仍能完成，按能力查询单独报告。网页会话无法操作本机时，说明需要本机终端。
 
 | 现象 | 处理 |
