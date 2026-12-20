@@ -22,8 +22,9 @@ _ROUTES = {
 }
 
 _BRIEF = (
-    "实拍目录加题目即可装配新口播。analyze_media_batch 传 episode_title 原题，按用户许可填 source_scope。可按需用工作流内剪映库填 workflow，限实拍、禁联网或未授权填 provided_only。核对 episode.candidate_facts，按 candidate_form 编号调 assemble_series_episode。CLI 直接用 trial_args_path 试编译、draft_args_path 建稿。无候选再手填。同栏目口播优先 assemble_series_batch 或 assemble_series_episode，只填可核对事实与源字幕编号，缺证据交复核。"
-    "需要 MP4 时原样用 export_args 调 export_jianying_mp4。CLI 用 export_args_path 导出，用 review_args_path 调 review_export，逐个用 dialogue_args_paths 调 verify_audio_dialogue。"
+    "实拍口播优先用 produce_talking_head 传 sources 和 episode_title 原题，成片加 delivery='mp4'。指定实拍目录时省略 source_scope，继承本机许可。整片限自有、禁联网才填 provided_only，单次授权剪映库可填 workflow。核对 source_report 和复听项。"
+    "分步审核用 analyze_media_batch 核对 episode.candidate_facts，按 candidate_form 编号调 assemble_series_episode。CLI 用 trial_args_path 试编译、draft_args_path 建稿。多期用 assemble_series_batch。缺候选再填原话编号，缺证据交复核。"
+    "分步出片用 export_args 调 export_jianying_mp4。CLI 用 export_args_path 导出，用 review_args_path 调 review_export，逐个用 dialogue_args_paths 调 verify_audio_dialogue。"
     "跨录次同题用相同 topic，段内换题用 subtopics 标首句源字幕号。按 checks.listen 复听，按 checks.scene_review 复看。"
     "编辑用 explains 登记新增信息。分工跟到小结，条件跟到结果。缺成对条件或可靠前景时不自动抠人。"
     "动作声取自编辑的 action_sounds。生产表单不选动效或音效。以下为自由剪辑。"

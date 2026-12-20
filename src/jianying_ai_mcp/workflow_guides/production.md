@@ -5,7 +5,9 @@
 <!-- section: plan -->
 ## 1. 交付与素材规划
 
-只有本期实拍和题目也用栏目装配。用户允许按需使用工作流内的剪映库时，先调 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local", source_scope="workflow")`。仅限自有素材、禁联网或未获许可时改用 `source_scope="provided_only"`。这里照录允许的来源，不预判需不需要补镜或音乐。工具按原话匹配，缺素材仍可剪实拍。不要把剪辑指令写入转写词表。先看返回的 `episode`。
+收到明确的口播制作委托，优先调 `produce_talking_head(sources=[实拍目录], episode_title=用户原题)`。要成片加 `delivery="mp4"`，只试编译用 `delivery="trial"`。指定实拍目录、以实拍为主或只有实拍可提供时，省略 `source_scope` 和 `include_jianying`，继承本机目录许可。未登记默认只用自有素材。明确限制整片只能用自有素材、禁联网时才传 `provided_only`。单次授权剪映库可传 `workflow`。按 `source_report` 说明实际补镜、配乐、动作声和降级。按 `review_path` 和 `listen` 复核成片。生产 Agent 不改许可，不写脚本，不设计镜头。已出片就不要重复建稿或导出。
+
+若需先审原话再建稿，用完整服务的 `analyze_media_batch(sources=[实拍目录], episode_title=用户原题, transcription="local")`，取材范围沿用上面的规则。不要把剪辑指令写入转写词表。先看返回的 `episode`。以下为分步操作。
 
 **有本批候选时，先核对再按编号装配。** 对照 `candidate_facts` 和 `cue_sheet_path` 复核原话、两边条件和时码。确认无误后原样用 `candidate_form` 作 form。CLI 将 `episode.trial_args_path` 文件直接交给 `call assemble_series_episode --args-file`，通过后改用 `episode.draft_args_path` 文件建稿。工具按本批编号还原完整事实与子题，无需重抄、合并 topic 或拆分后一组问答。异文只提示复听，原字成立时直接保留。
 

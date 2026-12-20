@@ -20,6 +20,8 @@
 
 [其他客户端](#其他客户端) · [验证与排错](#验证与排错) · [同栏目批量口播](docs/series_workflow.md) · [完整工具表](#mcp-工具)
 
+**已安装，直接剪口播**　让 Agent 调 `produce_talking_head`，必填项只有本期实拍目录和原题。需要成片时加 `delivery="mp4"`。换 Agent 时沿用同一个运行时和[目录许可](docs/series_workflow.md#栏目目录与剪映素材)，选段、分镜、字幕和声音由工具统一处理。
+
 ## 给 AI 的安装指令
 
 用户要求安装时，在能访问剪映和素材的 Windows x64 终端完成下列操作。只配置用户指定的宿主，安装验收无需登录剪映、读取团队素材、建稿或导出。
@@ -52,6 +54,8 @@ Set-Location -LiteralPath $repo
 | [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | 将 `vscode-mcp.json` 的 `servers.jianying-ai` 合并到项目 `.vscode/mcp.json` 或当前配置档的用户 `mcp.json` | 按 [Agent Skills](https://code.visualstudio.com/docs/agent-customization/agent-skills) 选择当前宿主发现目录 |
 | [OpenCode](https://opencode.ai/docs/mcp-servers/) | 先运行 `opencode --version`。1.x 使用 `opencode.json` 的 `mcp.jianying-ai`，2.x 使用 `opencode-v2.json` 的 `mcp.servers.jianying-ai` | 项目 [.opencode/skills/](https://opencode.ai/docs/skills/) |
 | 其他本地 stdio 客户端 | 导入 `mcp-stdio.json` 的 `mcpServers.jianying-ai`，保留绝对路径、参数和环境变量 | 仅在宿主支持 Skill 时安装 |
+
+**只负责口播装配的外部 Agent** 可改用 `runtime/installed/mcp-production.json` 的同名条目，替换上表的完整服务，勿重复注册。它用 `serve-production` 只提供 7 个工具，保留制作、补事实、后台导出与复核，去掉自由编排和查找旧草稿的入口。完整服务也有同一个制作工具。重载后调用 `get_jianying_capabilities`，确认精简服务返回 `profile=production`、`talking_head.tool=produce_talking_head`，核对 `headless_export.ready`。支持终端的客户端也可以[用一条 CLI 调用](docs/series_workflow.md#从实拍开始)。
 
 ### 验证与排错
 
@@ -91,11 +95,27 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **只有原片和题目时**，可以直接把下面这条发给全新会话，替换目录和题目即可。
 
-> 用剪映工作流，把 D:\拍摄\本期 中的实拍剪成一条《通勤买车还是租车》的竖屏口播。只用本期实拍和工作流内的剪映库，不看其他项目或历史。交付可编辑的剪映草稿、MP4 和需要复核的时码。
+> 用 produce_talking_head 把 D:\拍摄\本期 的实拍剪成《通勤买车还是租车》。沿用本机目录的素材许可，不看旧项目。交付可编辑的剪映草稿、MP4、实际采用的分镜和待复核时码。
 
-1. 调用 `analyze_media_batch(sources=[实拍目录], transcription="local", episode_title=用户原题, source_scope="workflow")`。用户允许按需使用工作流内的剪映库时才选 `workflow`，仅用实拍、禁联网或未授权选 `provided_only`。普通盘点不传原题和素材范围。
-2. 读取本次返回的 `episode`。就绪时，对照 `cue_sheet_path` 核对 `candidate_facts`，确认后把 `candidate_form` 和 `intake_path` 交给 `assemble_series_episode`。CLI 可直接用 `trial_args_path` 和 `draft_args_path` 两份参数文件。无合适候选时手选[事实表](docs/series_workflow.md#agent-每期只交这些)。
-3. 核对试编译回执，传同一表单和 `dry_run=false` 新建草稿。需要 MP4 时用返回的 `export_args` 调 `export_jianying_mp4`。CLI 可依次用 `export_args_path` 导出、`review_args_path` 调 `review_export`、逐个用 `dialogue_args_paths` 调 `verify_audio_dialogue`。按 `checks.decision_windows`、`checks.listen` 和 `checks.scene_review` 连播核对后交编辑签收。
+给 `produce_talking_head` 的完整请求可短到下面这样。默认新建草稿，`trial` 只试编译，`mp4` 连同本地复核一起做。
+
+```json
+{"sources":["D:/拍摄/本期"],"episode_title":"通勤买车还是租车","delivery":"mp4"}
+```
+
+如果客户端只支持终端或内置工具超时较短，可在仓库根目录执行等价命令。二者只运行一次。
+
+```powershell
+.\runtime\python\Scripts\jianying-ai-mcp.exe produce 'D:/拍摄/本期' '通勤买车还是租车' --delivery mp4
+```
+
+| 用户说法 | 素材范围 |
+| --- | --- |
+| “拍的只有口播”“用这个目录的实拍”“以主讲为主” | 省略 `source_scope`，继承本机目录许可。没有匹配的许可就只用自有素材 |
+| “整片只许用我给的素材”“禁联网” | 显式传 `source_scope="provided_only"`，同时关闭库内音乐和动作声 |
+| “这次可以按需使用剪映库” | 可传 `source_scope="workflow"`，已固定的素材包仍只读本机 |
+
+按 `source_report` 看选中、缺失和实际用到的素材。按 `candidate_facts`、`review_path` 和 `listen` 检查原话、分镜与接话。缺关键事实时停在本批 `intake_path`，核对 `cue_sheet_path` 后用 `assemble_series_episode` 补交[事实表](docs/series_workflow.md#agent-每期只交这些)。需在建稿前先审原话，用 `analyze_media_batch` 分步操作。只盘点时省略原题和素材范围。
 
 本地制作权限仅限这批素材。独立口播跳过往期配方记录。剪映库只收到预置通用检索词，文件指纹或适用范围不符就弃用。发布前仍需确认使用权。见[从实拍开始](docs/series_workflow.md#从实拍开始)和[如何独立验收](docs/series_workflow.md#独立验收)。
 
@@ -103,7 +123,7 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
-**这段话讲完了吗？** 配方 1.11.2 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。动作声只跟已核准的动作，取消动作也会撤下对应音效。
+**这段话讲完了吗？** 配方 1.12 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。没有合适示意画面时，可在结果字幕上方短暂保留原话中的条件。动作声只跟已核准的动作，取消动作也会撤下对应音效。
 
 栏目编辑可把[细节与变化](examples/series/illustrations.json)或[分工、条件、配色和动作声](examples/series/continuity.json)登记到 `illustration_catalog_path` 指定的本地清单。没有合适素材也能装配。生产 Agent 仍填同一份事实表，按 `checks.scene_review.watch` 复看新增信息、字幕和声音落点。详见[搭配规则与实测](docs/series_scenes.md)。
 
@@ -221,6 +241,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | --- | --- |
 | `get_video_workflow` | 按剪辑场景或环节读取操作指南。 |
 | `get_jianying_capabilities` | 查看已配置的后端和当前可用能力。 |
+| `produce_talking_head` | 实拍目录和原题直接装配口播，可选试编译、建稿或导出并复核。 |
 | `assemble_series_episode` | 根据本地进料与事实表选配单期口播，默认试编译。 |
 | `assemble_series_batch` | 按期序批量装配，缺关键证据的期次单独交复核。 |
 | `replay_series_episode` | 校验锁定脚本和素材，按原剪序复刻独立草稿。 |
