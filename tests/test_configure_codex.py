@@ -7,6 +7,15 @@ from configure_codex import SKILL, register
 
 
 class CodexInstallTests(unittest.TestCase):
+    def test_runtime_version_matches_project_and_locked_package(self):
+        from jianying_ai_mcp import __version__
+
+        root = Path(__file__).resolve().parents[1]
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf8"))["project"]
+        packages = tomllib.loads((root / "uv.lock").read_text(encoding="utf8"))["package"]
+        self.assertEqual(__version__, project["version"])
+        self.assertEqual([p["version"] for p in packages if p["name"] == project["name"]], [__version__])
+
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = root / "repo" / SKILL

@@ -904,7 +904,7 @@ wheels = [
 
 [[package]]
 name = "jianying-ai-mcp"
-version = "0.4.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "edge-tts" },

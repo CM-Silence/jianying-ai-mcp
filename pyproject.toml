@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jianying-ai-mcp"
-version = "0.4.0"
+version = "1.0.0"
 description = "Video-aware, batch-first MCP server for safe Jianying draft generation and template reuse"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"

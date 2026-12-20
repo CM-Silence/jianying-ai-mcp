@@ -4,6 +4,7 @@ from typing import Any
 
 from mcp.server.fastmcp import Context
 
+from .. import __version__
 from ..capabilities import capability_report
 from ..config import Settings
 from ..desktop_runtime import headless_export_status
@@ -23,6 +24,7 @@ def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[
     fonts = [font_path(False), font_path(True)]
     observer = observer_status(settings)
     shared = {
+        "package_version": __version__,
         "talking_head": {
             "tool": "produce_talking_head", "recipe_version": VERSION,
             "required": ["sources", "episode_title"], "mp4": {"delivery": "mp4"},
