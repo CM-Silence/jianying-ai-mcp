@@ -131,6 +131,8 @@ def events(scene):
         yield "choice", a+7
     elif scene.get("kind") == "action":
         yield "stamp", a+4
+    elif scene.get("kind") == "item" and scene.get("numbered_step"):
+        yield "press", a+4
     elif move == "join":
         yield "paper", a
     elif move == "open_room":
@@ -205,7 +207,7 @@ def attached_cues(cues, plans, index, warnings):
     for cue in cues:
         path = Path(cue.get("source", ""))
         action = path.stem.removeprefix("action-")
-        if (action in SAMPLES and path.name == f"action-{action}.wav"
+        if (action in (*SAMPLES, "press", "turn") and path.name == f"action-{action}.wav"
                 and cue.get("purpose") == "动作声 " + action
                 and path.parent.name.startswith("job-") and path.parent.parent.name == "series"
                 and path.parent.parent.parent.name == "production" and action not in marked):

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from jianying_ai_mcp.series_recipes import Clip, Intake, Overrides, Source
-from jianying_ai_mcp.series_stock import SHELF, _acquire, _eligible, _matches, _pinned, enrich, pin_library
+from jianying_ai_mcp.series_stock import SHELF, _cached, _eligible, _matches, _pinned, enrich, pin_library
 
 
 def clip(role, *lines, breaks=()):
@@ -40,6 +40,7 @@ class SeriesStockTest(unittest.TestCase):
         self.audit = {"modules": {"picture": "camera", "motion": "speaker", "sound": "voice"},
                       "notes": [], "timeline": [{"frames": [0, 900]}]}
         self.spec = {}
+        self.audit["source_policy"] = {"library": "pinned", "snapshot": "a"*64}
 
     def test_permission_and_identity_require_positive_evidence(self):
         for name in ("drawing", "music", "tap"):
@@ -65,8 +66,8 @@ class SeriesStockTest(unittest.TestCase):
             (root/(name+".json")).write_text(json.dumps(row), encoding="utf8")
         return asset
 
-    @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
-    @patch("jianying_ai_mcp.series_stock.search_web_stock", side_effect=AssertionError)
+    @patch("jianying_ai_mcp.series_search.get_web_stock", side_effect=AssertionError)
+    @patch("jianying_ai_mcp.series_search.search_web_stock", side_effect=AssertionError)
     def test_frozen_media_cross_workspaces_without_projects_or_browser(self, search, download):
         home = self.settings.work_root/"runtime"
         self.enterContext(patch.dict("os.environ", {"JIANYING_RUNTIME_HOME": str(home)}))
@@ -110,86 +111,31 @@ class SeriesStockTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "指纹"):
             pin_library(root)
 
-    @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
-    @patch("jianying_ai_mcp.series_stock.search_web_stock", return_value={"status": "browser_unavailable"})
-    def test_unavailable_search_does_not_discard_verified_local_bed(self, search, download):
-        with patch.dict(SHELF, {"music": self.fixture("music", 2)}):
-            got = enrich(self.settings, self.job, [self.claim, self.context], self.audit, self.spec)
-        self.assertEqual(search.call_count, 1)
-        self.assertTrue(got.music)
-        self.assertFalse(got.illustrations)
-        self.assertEqual(self.audit["stock"]["assets"][-1]["via"], "cache")
-        download.assert_not_called()
+    def test_unpinned_jobs_cannot_fall_back_to_fixed_media(self):
+        for policy in ({}, {"library": "search"}, {"library": "disabled"}, {"library": "pinned"}):
+            self.audit["source_policy"] = policy
+            self.assertIs(enrich(self.settings, self.job, [self.claim], self.audit, self.spec), self.job)
+            self.assertNotIn("stock", self.audit)
 
-    @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
-    @patch("jianying_ai_mcp.series_stock.search_web_stock")
-    def test_fixed_query_receipt_and_content_are_all_rechecked_on_reuse(self, search, download):
-        data = b"library fixture"
-        asset = replace(SHELF["drawing"], digest=sha256(data).hexdigest())
-        row = candidate("drawing")
-        root = self.settings.work_root / "stock_web"
-        path = root/"downloads"/(row["candidate_id"] + ".mp4")
-        receipt = root/"candidates"/(row["candidate_id"] + ".json")
-        path.parent.mkdir(parents=True)
-        receipt.parent.mkdir(parents=True)
-        path.write_bytes(data)
-        receipt.write_text(json.dumps(row), encoding="utf8")
-        search.return_value = {"status": "listed", "candidates": [candidate("desk"), row]}
-        for _ in range(2):
-            self.assertEqual(_acquire(self.settings, asset, {}), path)
-        search.assert_called_once_with(self.settings, asset.query, limit=20, asset_type="video",
-                                       open_login_if_needed=False)
+    def test_legacy_cache_is_read_only_and_rechecks_permissions_queries_and_content(self):
+        item = self.fixture("drawing", 4)
+        root = self.settings.work_root/"stock_web"
+        path, _ = _cached(root, item)
+        receipt = root/"candidates"/(path.stem+".json")
+        row = json.loads(receipt.read_text(encoding="utf8"))
         for change in ({"query": "other"}, {"collection": "favorites"}, {"asset_type": "audio"},
                        {"commercial_marked": False}, {"candidate_id": "b"*32}):
             receipt.write_text(json.dumps({**row, **change}), encoding="utf8")
             with self.assertRaises(ValueError):
-                _acquire(self.settings, asset, {})
+                _cached(root, item)
         receipt.write_text(json.dumps(row), encoding="utf8")
-        path.write_bytes(data + b"!")
+        path.write_bytes(b"changed")
         with self.assertRaises(ValueError):
-            _acquire(self.settings, asset, {})
-        download.assert_not_called()
+            _cached(root, item)
 
-    @patch("jianying_ai_mcp.series_stock.get_web_stock", side_effect=AssertionError)
-    @patch("jianying_ai_mcp.series_stock.search_web_stock")
-    def test_unavailable_logged_out_and_unrelated_results_fail_closed(self, search, download):
-        search.return_value = {"status": "listed", "candidates": [candidate("desk")]}
-        with self.assertRaises(ValueError):
-            _acquire(self.settings, SHELF["studio"], {})
-        search.reset_mock()
-        search.return_value = {"success": False, "status": "authorization_required"}
-        got = enrich(self.settings, self.job, [self.claim, self.context], self.audit, self.spec)
-        self.assertEqual(got, self.job)
-        self.assertEqual(self.spec, {})
-        self.assertEqual(self.audit["stock"]["assets"][0]["status"], "unavailable")
-        self.assertEqual(search.call_count, 1)
-        download.assert_not_called()
-
-    @patch("jianying_ai_mcp.series_stock.get_web_stock")
-    @patch("jianying_ai_mcp.series_stock.search_web_stock")
-    def test_first_use_consumes_the_library_service_status_without_an_mcp_envelope(self, search, download):
-        data = b"checked recording"
-        asset = replace(SHELF["tap"], digest=sha256(data).hexdigest())
-        row = candidate("tap")
-        root = self.settings.work_root / "stock_web"
-        record = root / "candidates" / (row["candidate_id"] + ".json")
-        path = root / "downloads" / (row["candidate_id"] + ".wav")
-        record.parent.mkdir(parents=True)
-        record.write_text(json.dumps(row), encoding="utf8")
-        search.return_value = {"status": "listed", "candidates": [row]}
-        def get(settings, cid, open_login_if_needed):
-            self.assertFalse(open_login_if_needed)
-            self.assertEqual(cid, row["candidate_id"])
-            path.parent.mkdir()
-            path.write_bytes(data)
-            return {"status": "downloaded", "source": str(path), "resource_key": asset.key}
-        download.side_effect = get
-        self.assertEqual(_acquire(self.settings, asset, {}), path)
-        download.assert_called_once()
-
-    @patch("jianying_ai_mcp.series_stock._acquire")
+    @patch("jianying_ai_mcp.series_stock._pinned")
     def test_only_complete_sets_and_explicit_sound_choices(self, acquire):
-        acquire.side_effect = lambda _, item, cache: Path(item.key)
+        acquire.side_effect = lambda _, item: Path(item.key)
         got = enrich(self.settings, self.job, [self.claim, self.context, clip("condition", "配色要统一")],
                      self.audit, self.spec)
         self.assertEqual([a.explains.kind for a in got.illustrations],
@@ -204,7 +150,7 @@ class SeriesStockTest(unittest.TestCase):
         self.assertEqual(got, self.job)
         self.assertTrue(self.audit["notes"])
 
-    @patch("jianying_ai_mcp.series_stock._acquire", side_effect=AssertionError)
+    @patch("jianying_ai_mcp.series_stock._pinned", side_effect=AssertionError)
     def test_never_replace_editor_or_protected_demo(self, acquire):
         for update in ({"overrides": Overrides(picture="camera")}, {"illustration_catalog_path": "manual.json"},
                        {"overrides": Overrides(illustration_policy="legacy")}):

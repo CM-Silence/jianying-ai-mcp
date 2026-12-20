@@ -93,7 +93,7 @@ class SourcePolicyTest(TestCase):
         settings = Settings(self.root/"drafts", self.root/"work", None)
         info = {"type": "video", "has_audio": False}
         with (patch("jianying_ai_mcp.asset_batch.parse_media_info", return_value={"media_info": info}),
-              patch("jianying_ai_mcp.series_stock.search_web_stock", side_effect=AssertionError)):
+              patch("jianying_ai_mcp.series_search.search_web_stock", side_effect=AssertionError)):
             def analyze(paths, **kwargs):
                 return analyze_media_batch(settings, list(map(str, paths)), max_preview_frames=0, **kwargs)
             inventory = analyze([self.two, self.one])

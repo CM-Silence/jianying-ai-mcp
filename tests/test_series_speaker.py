@@ -34,6 +34,7 @@ from jianying_ai_mcp.series_finish import (
     isolated_ordinal,
 )
 from jianying_ai_mcp.series_recipes import Fact, Intake, SeriesFacts, rank_recipes
+from jianying_ai_mcp.series_steps import mark_steps
 from jianying_ai_mcp.speaker_edit import _align_targets, _clock, _subject, _topic_parts, direct, readback
 from jianying_ai_mcp.storyboard import _dialogue_tracks, pace_spoken_rows, speaker_frames
 from tests.test_series import OTHER, PROBE, VIDEO, write_srt
@@ -125,6 +126,25 @@ class SemanticEditingTests(TestCase):
             f.pop("subtopics", None)
         _, audit = self.compile()
         self.assertEqual([t["takes"] for t in audit["topics"]], [[1], [2], [3, 4], [5]])
+
+    def test_same_topic_case_uses_splice_checks_with_no_stock_and_respects_a_manual_cut(self):
+        job = self.job.model_copy(update={"subject": "按月租", "title": "车队按月租的结果"})
+        form = SeriesFacts(content_type="case", facts=[
+            dict(role="result", source_id="a", first=3, topic=1),
+            dict(role="evidence", source_id="a", first=4, topic=2),
+            dict(role="evidence", source_id="b", first=1, topic=2),
+            dict(role="claim", source_id="b", first=3, topic=3),
+        ])
+        clips = read_clips(self.settings, job, form)
+        pick = rank_recipes("case", clips, job.subject, [])[0]
+        _, audit = build_spec(self.settings, job, clips, pick, "车队")
+        self.assertTrue(audit["modules"]["matched_splice"])
+        self.assertEqual(audit["modules"]["motion"], "speaker")
+        self.assertEqual(audit["timeline"][2]["join"], "continue")
+        job.overrides.splice = "cut"
+        _, audit = build_spec(self.settings, job, clips, pick, "车队")
+        self.assertNotIn("matched_splice", audit["modules"])
+        self.assertEqual(audit["modules"]["motion"], "still")
 
     def test_documented_topic_form_compiles_against_two_recordings(self):
         sample = Path(__file__).resolve().parents[1] / "examples/series/topic_form.json"
@@ -501,6 +521,22 @@ class DirectionTests(TestCase):
         self.assertEqual(run([38])[0]["end_frame"], 120)
         with self.assertRaises(ProductionError):
             run([], 9)
+
+    def test_numbered_steps_use_native_marks_only_with_room_for_every_step(self):
+        for second in (_faces(), []):
+            tracks = [{"type": "video", "name": "主画面", "segments": [
+                _take("front", 0, 150), _take("side", 150, 300)]}]
+            plans = [_direction(0, 150, 1, "opening"), _direction(150, 300, 2, "new_topic")]
+            for plan in plans:
+                plan["role"] = "step"
+            self.assertTrue(mark_steps(plans, 2))
+            with patch("jianying_ai_mcp.speaker_edit._sample", side_effect=[_faces(), second]), patch(
+                "jianying_ai_mcp.speaker_edit.jianying_font_file", return_value=Path("present")
+            ):
+                tags, report = direct(plans, tracks, [_caption(4), _caption(154)], {}, 1080, 1920, 30)
+            self.assertEqual([tag["text"] for tag in tags], ["01  /  02", "02  /  02"] if second else [])
+            self.assertEqual(len(report["marks"]), 2 if second else 0)
+            self.assertEqual(report["extra_frames"], 72 if second else 0)
 
     def test_native_choice_is_one_short_mark_above_the_presenter(self):
         clip = _take("front", 0, 390)

@@ -12,6 +12,7 @@ from .config import Settings
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
 from .series_recipes import Clip, Fact, Intake, SeriesFacts, Visual
+from .series_steps import numbered_steps
 from .storyboard import _normalise, source_caption_cues
 
 
@@ -394,8 +395,17 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
                         and (not a.source_id or c.cue(a.source_id, a.cue))
                         and all(term in c.text for term in a.anchors)
                         for a in job.illustrations for c in ordered))
+    steps = (numbered_steps(ordered) if pick["recipe"] in ("goal_first", "task_first")
+             and not proof and not override.picture else 0)
+    # An explicitly shared topic may cross camera files in any format. Use the
+    # same pose and pause checks even when no illustrative footage is available.
+    shared_splice = (not proof and not override.picture and override.illustration_policy == "story"
+                     and override.splice == "auto"
+                     and any(a.topic is not None and a.topic == b.topic and a.source.source_id != b.source.source_id
+                             for a, b in zip(ordered, ordered[1:])))
     can_direct = (not card and not ops and override.captions != "plain" and
-                  (reviewed or pick["recipe"] in ("choice_first", "rule_first", "boundary_first", "test_first")))
+                  (reviewed or steps or shared_splice
+                   or pick["recipe"] in ("choice_first", "rule_first", "boundary_first", "test_first")))
     motion = ("pair_reveal" if card else "speaker" if can_direct and override.motion != "still" else "still")
     if override.motion and override.motion != motion:
         raise NeedsReview("图卡与动效不兼容")
@@ -419,6 +429,10 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         notes.append("配乐未获许可、不可用或不适用，保留原声")
     modules = {"captions": captions, "picture": picture, "card": "compare" if card else "none",
                "motion": motion, "sound": "ducked" if bed else "voice"}
+    if steps and motion == "speaker":
+        modules["numbered_steps"] = steps
+    if shared_splice and motion == "speaker":
+        modules["matched_splice"] = True
     beats, inserts, audit = [], [], []
     cursor = 0
     for i, clip in enumerate(ordered):

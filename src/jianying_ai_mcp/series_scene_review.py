@@ -57,6 +57,8 @@ def report_scenes(report, total, planned=()):
                 cue["reason"] = reason
         if scene.get("presenter_frames"):
             cue["presenter_s"] = [_clock(f) for f in scene["presenter_frames"]]
+        if scene.get("presenter_outline_px") and not scene.get("fallback"):
+            cue["presenter_outline_px"] = scene["presenter_outline_px"]
         if event := scene.get("event"):
             cue["event_s"] = _clock(a+event["at"])
         if scene.get("sound_marks"):
@@ -99,11 +101,11 @@ def report_scenes(report, total, planned=()):
 def scene_state(report):
     """Keep the resolved picture choices, not detector scores or machine-local paths."""
     pictures = [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases", "caption_band",
-                              "omitted", "presenter_frames", "event", "opening_focus", "sound_marks",
+                              "omitted", "presenter_frames", "presenter_outline_px", "event", "opening_focus", "sound_marks",
                               "chip_side", "chip_starts", "chip_origins", "lead_frames", "desk_end", "board_side") if k in s}
                 for s in report.get("illustrations", [])]
-    return pictures + [{"kind": t["kind"], "frames": t["frames"], "sound_marks": t["sound_marks"]}
-                       for t in report.get("marks", []) if t.get("sound_marks")]
+    return pictures + [{k: t[k] for k in ("kind", "frames", "numbered_step", "sound_marks") if k in t}
+                       for t in report.get("marks", []) if t.get("sound_marks") or t.get("numbered_step")]
 
 
 def source_report(lock: dict, report: dict, ok: bool) -> dict:
@@ -122,8 +124,8 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
         status, reason = "provided_only", policy.get("notice", "已限制来源，保留实拍和可用的原话动效。")
     elif "library_groups" not in lock:
         status, reason = "unsupported", "此题材没有匹配的自动素材规则，按原配方制作。"
-    elif "stock" not in lock:
-        status, reason = "editor_choice", "按编辑指定的素材或构图制作，未自动搜库。"
+    elif "stock" not in lock or lock["stock"].get("pictures") == "editor":
+        status, reason = "editor_choice", "按编辑指定的素材或构图制作，未自动补配画面。"
     elif not expected:
         status, reason = "no_match", "原话没有命中可解释观点的镜头组，保留主讲。"
     elif len(shown) == len(expected) and not any(s.get("fallback") for s in shown):
@@ -137,6 +139,25 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
     result = {**policy, "status": status, "reason": reason, "matched_groups": groups,
               "unavailable": missing, "illustrations": len(shown), "marks": marks,
               "action_sounds": sounds, "music": lock["modules"].get("sound") == "ducked"}
+    if total := lock["modules"].get("numbered_steps"):
+        actual = sum(bool(m.get("numbered_step")) for m in report.get("marks", []))
+        result["step_display"] = "item" if actual == total else "caption"
+    if lock.get("music_mix"):
+        result["music_mix"] = lock["music_mix"]
+    selected = []
+    if lock.get("stock", {}).get("mode") == "search":
+        spans = {(s["topic"], tuple(s["frames"])) for s in shown}
+        pictures = {s.get("resource_key") for s in lock.get("illustrations", ())
+                    if (s["topic"], tuple(s["frames"])) in spans}
+        for asset in assets:
+            used = (asset.get("resource_key") in pictures if asset["type"] == "video" else
+                    result["music"] if asset["type"] == "music" else asset["item"] in sounds)
+            used = bool(ok and used and asset["status"] == "verified_file")
+            row = {k: asset[k] for k in ("type", "item", "query", "via", "resource_key", "title", "reason") if k in asset}
+            selected.append({**row, "used": used, "skipped_candidates": len(asset["attempts"])})
+        result["library_selections"] = selected
+        if "music" in missing:
+            result["music_notice"] = "剪映候选配乐均未通过，成片仅保留原声和可用的动作声。"
     if ok:
         # A comparison of editorial choices for the same recordings, not a media checksum.
         cuts = [{k: row[k] for k in ("source_id", "role", "first", "last", "source_frames",
@@ -144,5 +165,10 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
                 for row in lock["timeline"]]
         content = [lock["recipe"], cuts, lock["modules"], report.get("camera"),
                    report.get("marks"), scene_state(report)]
+        if selected:
+            content.append([(asset["item"], asset["sha256"]) for asset, row in zip(assets, selected, strict=True)
+                            if row["used"]])
+        if lock.get("music_mix"):
+            content.append(lock["music_mix"])
         result["edit_signature"] = sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
     return result

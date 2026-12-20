@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.12"
+VERSION = "1.13"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -50,8 +50,8 @@ class SeriesFacts(Record):
     @model_validator(mode="after")
     def one_form(self):
         if self.candidate_id:
-            if self.facts or self.content_type != "decision" or self.needs_cta:
-                raise ValueError("本批候选仅覆盖选择题原话。请单独提交 candidate_id，或手选完整 facts")
+            if self.facts or self.content_type not in ("decision", "tutorial") or self.needs_cta:
+                raise ValueError("本批候选仅覆盖选择题或完整编号教程。请单独提交 candidate_id，或手选完整 facts")
         elif self.verified_readings:
             raise ValueError("手选事实请把 verified_readings 填在对应的 fact 内")
         return self

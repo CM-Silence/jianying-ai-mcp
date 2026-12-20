@@ -21,6 +21,7 @@ from .series_decision import setting_term
 from .series_foley import library_receipt, set_actions
 from .series_illustrations import illustrate, retain_context
 from .series_recipes import Intake, SeriesFacts
+from .series_steps import mark_steps
 from .storyboard import _line_onsets, _normalise, _similarity, source_caption_cues
 
 
@@ -638,6 +639,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
         for beat, row in zip(beats, timeline):
             cues = cues_by_source[row["source_id"]][row["first"] - 1:row["last"]]
             plan = _direct(job, row, cues)
+            if row["role"] == "step" and audit["modules"].get("numbered_steps"):
+                beat["caption"]["keywords"] = [cues[0]["text"].strip()[:3]]
             if audit["modules"]["picture"] == "camera":
                 plan["frame_clock"] = "floor"
                 if job.overrides.illustration_policy == "story":
@@ -686,6 +689,9 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
         illustrate(settings, job, spec, audit, cues_by_source, inputs, recent=recent)
         if not job.overrides.picture and not job.overrides.motion:
             retain_context(spec, audit)
+        if total := audit["modules"].get("numbered_steps"):
+            labelled = mark_steps(directions, total, timeline)
+            audit["modules"]["step_display"] = "item" if labelled else "caption"
         set_actions(job, spec, audit, folder, inputs)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")

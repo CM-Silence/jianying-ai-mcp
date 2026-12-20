@@ -93,7 +93,7 @@ class ColdStart(TestCase):
                   patch("jianying_ai_mcp.asset_batch.analyze_video",
                         return_value={"analysis_id": "new", "report_path": report, "transcript_status": "ready",
                                       "transcript_total": 3}),
-                  patch("jianying_ai_mcp.series_stock._acquire", side_effect=AssertionError)):
+                  patch("jianying_ai_mcp.series_search.get_web_stock", side_effect=AssertionError)):
                 result = analyze_media_batch(self.settings, [str(SOURCE)], episode_title="是否要买车",
                                              source_scope=scope, max_preview_frames=0)
             episode = result["episode"]
@@ -154,7 +154,7 @@ class ColdStart(TestCase):
         with (patch("jianying_ai_mcp.series_assembly.parse_media_info", return_value={"media_info": INFO}),
               patch("jianying_ai_mcp.series._recent", side_effect=AssertionError),
               patch("jianying_ai_mcp.storyboard.transcript_pool", side_effect=AssertionError),
-              patch("jianying_ai_mcp.series_stock.search_web_stock", side_effect=AssertionError),
+              patch("jianying_ai_mcp.series_search.search_web_stock", side_effect=AssertionError),
               patch("jianying_ai_mcp.series._run", return_value={"success": True}) as run):
             result = assemble(self.settings, self.result["intake_path"], self.form)
         self.assertTrue(result["success"], result)

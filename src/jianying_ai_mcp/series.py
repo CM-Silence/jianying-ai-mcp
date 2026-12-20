@@ -439,13 +439,16 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
             audit["source_policy"] = policy
             if policy.get("notice"):
                 audit["notes"].append(policy["notice"])
-            if form.content_type == "decision":
+            if policy.get("library") == "pinned":
                 from .series_stock import enrich, matching_groups
                 audit["library_groups"] = matching_groups(resolved, clips)
-                if job.include_jianying:
+                if job.include_jianying and form.content_type == "decision":
                     resolved = enrich(settings, resolved, clips, audit, spec)
-                    expanded = expanded.model_copy(update={"illustrations": resolved.illustrations,
-                                                            "music": resolved.music, "action_sounds": resolved.action_sounds})
+            else:
+                from .series_search import enrich
+                resolved = enrich(settings, resolved, clips, audit, spec)
+            expanded = expanded.model_copy(update={"illustrations": resolved.illustrations,
+                                                    "music": resolved.music, "action_sounds": resolved.action_sounds})
         if original_inputs:
             spec["series_dependencies"] = original_inputs
         audit["notes"].extend([*prep_notes, *catalog_notes])
@@ -453,6 +456,7 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         # A rejected illustration must not change timing, emphasis or the mix.
         fallback = None
         if (form.content_type != "decision" and audit["modules"]["motion"] == "speaker"
+                and not audit["modules"].get("numbered_steps") and not audit["modules"].get("matched_splice")
                 and job.overrides.illustration_policy == "story" and not job.overrides.motion
                 and job.overrides.pace != "adaptive"):
             fallback = deepcopy((spec, audit))
@@ -525,7 +529,7 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
                 "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10",
-                "1.10.1", "1.11", "1.11.1", "1.11.2", VERSION):
+                "1.10.1", "1.11", "1.11.1", "1.11.2", "1.12", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

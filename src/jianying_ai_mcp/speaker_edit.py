@@ -373,6 +373,8 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
     total = round((main[-1]["start"] + main[-1]["duration"]) * fps / 1e6)
     budget = total // 4
     end = -15
+    numbered = [tag for plan in plans for tag in plan["tags"] if tag.get("numbered_step")]
+    step_layers = []
     for plan, clip in zip(plans, main):
         a, b = plan["frames"]
         i = plan["take"]
@@ -437,6 +439,16 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
             end = stop
             report["marks"].append({"kind": tag["kind"], "topic": plan["topic"], "frames": [begin, stop],
                                     "layers": len(layers)})
+            if tag.get("numbered_step"):
+                report["marks"][-1]["numbered_step"] = True
+                step_layers.append((layers[0], report["marks"][-1]))
+    if len(step_layers) != len(numbered):
+        # Partial numbering misrepresents the list. The original spoken ordinal stays in the caption.
+        for layer, mark in step_layers:
+            tags.remove(layer)
+            report["marks"].remove(mark)
+            budget += mark["frames"][1]-mark["frames"][0]
+        report["review"].append({"at": numbered[0]["at"]/fps, "reason": "分步题签未能全部避让，整组保留原话字幕"})
     # A comparison has an opaque plate of its own. Its headings never spend the presenter overlay budget.
     for i, scene in enumerate(scenes):
         if scene["style"] == "example" and body and display:

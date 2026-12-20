@@ -12,6 +12,7 @@ from .file_io import atomic_text_writer
 from .audio_production import _pronunciation
 from .series_decision import cue_terms, decision_candidate
 from .series_recipes import Clip, Intake, SeriesFacts
+from .series_steps import tutorial_candidate
 
 
 def _variants(rows):
@@ -71,8 +72,9 @@ def expand_candidate(job: Intake, resolved: Intake, request: SeriesFacts) -> Ser
     if job.batch_rights != "local_edit":
         raise ValueError("候选编号只适用于本批独立口播，编辑清单请直接交原话 facts")
     rows = list(_current_rows(resolved))
-    candidate = decision_candidate(rows, job.subject)
-    if not candidate or _candidate_key(job, candidate, rows) != request.candidate_id:
+    candidate = decision_candidate(rows, job.subject) or tutorial_candidate(rows, job.subject)
+    if (not candidate or candidate["content_type"] != request.content_type
+            or _candidate_key(job, candidate, rows) != request.candidate_id):
         raise ValueError("候选编号与本批原话或时码不符，请重新核对本期进料，或按原句手填 facts")
     form = SeriesFacts.model_validate(candidate)
     if request.verified_readings:
@@ -200,8 +202,8 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
     path = directory / "intake.json"
     with atomic_text_writer(path) as stream:
         stream.write(intake.model_dump_json(indent=2, exclude_defaults=True))
-    if candidate := decision_candidate(rows, subject):
-        form = {"content_type": "decision", "candidate_id": _candidate_key(intake, candidate, rows)}
+    if candidate := decision_candidate(rows, subject) or tutorial_candidate(rows, subject):
+        form = {"content_type": candidate["content_type"], "candidate_id": _candidate_key(intake, candidate, rows)}
         result["candidate_form"] = form
         # CLI and MCP both use the same typed arguments. These files contain
         # no editable design decisions and are never used as a source of facts.
@@ -222,13 +224,14 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
         readings = {k: item for k, item in variants.items() if (item["source_id"], item["cue"]) in selected}
         if readings:
             result["candidate_readings"] = readings
-        result["candidate_review"] = ("核对 candidate_facts 的原话、两种情形和适用条件。candidate_readings 仅列录次差异，"
-                                      "不是改字指令。复听确认需要改字才在 form 填 verified_readings。")
+        review = "步骤顺序、数量和结果" if form["content_type"] == "tutorial" else "两种情形和适用条件"
+        result["candidate_review"] = (f"核对 candidate_facts 的原话、{review}。candidate_readings 仅列录次差异，"
+                                      "复听确认需要改字才在 form 填 verified_readings。")
         return {**result, "status": "ready", "intake_path": str(path), "subject": subject,
                 "next_tool": "assemble_series_episode",
                 "next_action": "确认候选完整无误后用 candidate_form 作 form，保留主题与子题。CLI 可直接用 "
                                "--args-file trial_args_path 试编译，通过后用 draft_args_path 建稿。"
-                               "需要更换选段时才手选 facts，不能省略另一种情形或拆散后续问答。"}
+                               "需要更换选段时才手选 facts，保留步骤、条件和后续问答。"}
     return {**result, "status": "ready", "intake_path": str(path), "subject": subject,
             "next_tool": "assemble_series_episode",
             "next_action": "从 cues.txt 按原编号选完整事实，填 content_type、facts、needs_cta。"

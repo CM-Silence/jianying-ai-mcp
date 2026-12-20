@@ -1,4 +1,8 @@
-"""Optional starter shelf for an explicitly requested local edit. No project text goes to search."""
+"""Read-only compatibility with explicitly pinned 1.12 offline shelves.
+
+Dynamic episode selection lives in series_search. This adapter never queries the
+network or substitutes a different file when an old snapshot is incomplete.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import sqlite3
 from tempfile import TemporaryDirectory
 
 from .edit_recipe import _digest
@@ -16,7 +19,6 @@ from .openfilm_runtime import runtime_home
 from .series_decision import setting_term
 from .series_foley import SAMPLES
 from .series_recipes import ActionSound, Clip, Illustration, Intake, Music, SoundSample
-from .stock_web import get_web_stock, search_web_stock
 
 
 @dataclass(frozen=True)
@@ -66,7 +68,7 @@ def _eligible(row: dict, asset: Asset) -> bool:
                  row.get("acquisition") == "official_audio_cdn" and row.get("commercial_scope") == 2))
 
 
-def _pair(root: Path, asset: Asset, candidate: dict, *, download=None) -> tuple[Path, dict]:
+def _pair(root: Path, asset: Asset, candidate: dict) -> tuple[Path, dict]:
     if not _eligible(candidate, asset):
         raise ValueError("剪映来源记录不符")
     cid = candidate["candidate_id"]
@@ -79,11 +81,6 @@ def _pair(root: Path, asset: Asset, candidate: dict, *, download=None) -> tuple[
     if (not _eligible(receipt, asset) or receipt["candidate_id"] != cid or receipt.get("collection") != "keyword"
             or receipt.get("asset_type") != asset.kind or receipt.get("query") != asset.query):
         raise ValueError("实际素材类型或搜索回执不符")
-    if not path.is_file() and download is not None:
-        result = get_web_stock(download, cid, open_login_if_needed=False)
-        if (result.get("status") != "downloaded" or result.get("success") is False
-                or result.get("resource_key") != asset.key or Path(result["source"]).resolve() != path):
-            raise ValueError(result.get("status", "无法获取素材"))
     if not path.is_file() or path.resolve() != path or _digest(path) != asset.digest:
         raise ValueError("文件缺失或与登记的内容指纹不同")
     return path, receipt
@@ -161,34 +158,6 @@ def _pinned(identity: str, asset: Asset) -> Path:
     return file
 
 
-def _acquire(settings, asset: Asset, searches: dict) -> Path:
-    """Only send fixed shelf searches. No fallback to local project indexes or synthesized music."""
-    root = settings.work_root.resolve() / "stock_web"
-    cache = root / "episode_shelf" / (asset.key + ".json")
-    if cache.is_file():
-        candidate = json.loads(cache.read_text(encoding="utf8"))
-    else:
-        group = asset.kind, asset.query
-        if group not in searches:
-            searches[group] = search_web_stock(settings, asset.query, limit=20, asset_type=asset.kind,
-                                                open_login_if_needed=False)
-        result = searches[group]
-        # These are the internal service calls. The MCP envelope adds
-        # success=True later. A failure still wins over any stale result.
-        if result.get("status") != "listed" or result.get("success") is False:
-            raise ValueError(result.get("status", "未能查询剪映库"))
-        candidate = next((c for c in result.get("candidates", []) if _eligible(c, asset)), None)
-        if not candidate:
-            raise ValueError("已核对的素材不可用或标记不符")
-    path, _ = _pair(root, asset, candidate, download=settings)
-    if not cache.is_file():
-        from .file_io import atomic_text_writer
-        cache.parent.mkdir(exist_ok=True)
-        with atomic_text_writer(cache) as stream:
-            json.dump(candidate, stream, ensure_ascii=False)
-    return path
-
-
 def _matches(job: Intake, clips: list[Clip]):
     """Bind an action to the selected literal speech. The existing scene planner checks duration and framing."""
     if not any(re.search("美工|平面设计|视觉设计|插画|设计师|设计稿|绘图", c.text) for c in clips):
@@ -228,38 +197,29 @@ def matching_groups(job: Intake, clips: list[Clip]) -> list[dict]:
 
 def enrich(settings, job: Intake, clips: list[Clip], audit: dict, spec: dict) -> Intake:
     """No new sources for a locked/curated job, a protected demo or an explicit override."""
-    if (audit["modules"]["picture"] != "camera" or audit["modules"]["motion"] != "speaker"
+    snapshot = audit.get("source_policy", {}).get("snapshot")
+    if (not snapshot or audit["source_policy"].get("library") != "pinned"
+            or audit["modules"]["picture"] != "camera" or audit["modules"]["motion"] != "speaker"
             or job.overrides.picture or job.illustration_catalog_path or job.illustrations or job.visuals
             or job.overrides.illustration_policy != "story" or job.music or job.accent or job.action_sounds):
         return job
     receipt = audit["stock"] = {"source": "jianying", "assets": [], "status": "review_before_publication"}
-    searches, paths = {}, {}
-    blocked = False
+    paths = {}
 
     def fetch(key):
-        nonlocal blocked
         if key in paths:
             return paths[key]
         item = SHELF[key]
         row = {"item": key, "resource_key": item.key}
         receipt["assets"].append(row)
         try:
-            if snapshot := audit.get("source_policy", {}).get("snapshot"):
-                path = _pinned(snapshot, item)
-                row["via"] = "pinned"
-            elif blocked:
-                # A disabled web session must not hide a valid local music or sound file.
-                path, _ = _cached(settings.work_root.resolve() / "stock_web", item)
-                row["via"] = "cache"
-            else:
-                path = _acquire(settings, item, searches)
+            path = _pinned(snapshot, item)
+            row["via"] = "pinned"
             row["status"] = "verified_file"
             paths[key] = str(path)
-        except (OSError, RuntimeError, sqlite3.Error, TypeError, AttributeError, ValueError, KeyError) as exc:
+        except (OSError, RuntimeError, TypeError, AttributeError, ValueError, KeyError) as exc:
             row.update(status="unavailable", reason=str(exc)[:110])
             paths[key] = None
-            if str(exc) in ("session_busy", "authorization_required", "browser_unavailable", "web_editor_timeout"):
-                blocked = True
             audit["notes"].append(f"剪映库 {key} 未取用，保留原声或主讲。{row['reason']}")
         return paths[key]
 
