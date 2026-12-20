@@ -18,7 +18,7 @@ from jianying_ai_mcp.config import Settings
 from jianying_ai_mcp.picture_pacing import check_layout_spacing
 from jianying_ai_mcp.production import compile_video_timeline
 from jianying_ai_mcp.production_graphics import ProductionError
-from jianying_ai_mcp.scene_continuity import identify_inserts, sample_fits
+from jianying_ai_mcp.scene_continuity import identify_inserts, sample_fits, validate_groups
 from jianying_ai_mcp.scene_swatches import sample_origins
 from jianying_ai_mcp.series import _caption_issues
 from jianying_ai_mcp.series_finish import _paired_claim, _parallel_conditions
@@ -150,6 +150,12 @@ class StoryTests(TestCase):
         self.assertEqual([a["caption_band"], b["caption_band"]], ["above", "above"])
         self.assertEqual((a["topic"], b["topic"]), (1, 2))
         self.assertEqual((a["style"], b["style"]), ("workroom", "workbench"))
+        self.assertEqual((a["presenter_outline_px"], b["presenter_outline_px"]), (48, 48))
+        for value in (12, True, 61, -1):
+            with self.subTest(value=value), self.assertRaises(ProductionError):
+                validate_groups([(self.plan, a), (self.plan, {**b, "presenter_outline_px": value})])
+        with self.assertRaises(ProductionError):
+            validate_groups([(self.plan, {"style": "window", "presenter_outline_px": 48})])
         rows = self.rows()
         identify_inserts(self.spec["speaker_edit"], rows)
         report = check_layout_spacing([dict(kind="talk", frames=900)], rows, 30, set())

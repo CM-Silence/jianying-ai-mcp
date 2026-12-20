@@ -22,6 +22,7 @@ from .media_prepare import run_ffmpeg
 from .openfilm_runtime import runtime_roots
 from .production_graphics import ProductionError
 from .production_layouts import ALPHA_MOV
+from .scene_continuity import PRESENTER_OUTLINE_PX
 
 
 class NoPortraitDetected(ProductionError):
@@ -32,7 +33,8 @@ def portrait_options(value):
     if value is None or value is False:
         return None
     raw = {} if value is True else value
-    limits = {"height": (.64, .25, 1.), "x": (.50, 0., 1.), "y": (1., 0., 1.25), "outline": (.018, .002, .035),
+    limits = {"height": (.64, .25, 1.), "x": (.50, 0., 1.), "y": (1., 0., 1.25),
+              "outline": (PRESENTER_OUTLINE_PX/1080, .002, 60/1080),
               "blur": (.035, .008, .09)}
     if not isinstance(raw, dict) or raw.keys() - limits.keys() - {"framing"}:
         raise ProductionError("portrait_focus 支持 true 或含 framing、height、x、y、outline、blur 的对象")
@@ -238,7 +240,8 @@ def _placement(alpha, width, height, options, faces=()):
         scale = min(options["height"] * height / h, .98 * width / w)
     rect = [round(options["x"] * width - center_x * scale), round(options["y"] * height - bottom * scale),
             max(1, round(alpha.shape[1] * scale)), max(1, round(alpha.shape[0] * scale))]
-    return rect, max(.5, options["outline"] * min(width, height) / scale), bottom
+    radius = options["outline"] * min(width, height) / scale
+    return rect, max(.5, radius) if radius else 0, bottom
 
 
 def _outlined(frame, alpha, radius):
@@ -251,6 +254,40 @@ def _outlined(frame, alpha, radius):
     weight[outer < 255] = 0
     rgb = (255 - (255 - frame) * weight[..., None]).round().astype(np.uint8)
     return np.dstack((rgb, outer))
+
+
+def smooth_outline(frame, alpha, radius):
+    """Composite straight-alpha footage over a rounded, antialiased white backing.
+
+    Smooth the support of the stroke only. Hair, fingers and the bottom of the
+    body keep their original opacity, including at the frame boundary.
+    """
+    if not radius:
+        return np.dstack((frame, alpha))
+    h, w = alpha.shape
+    scale = 2 if radius >= 12 and not (h % 2 or w % 2) else 1
+    mat = cv2.resize(alpha, (w//scale, h//scale), interpolation=cv2.INTER_AREA) if scale > 1 else alpha
+    r = radius / scale
+    # A one-pixel fleck must not turn into a large white disc. Retain narrow
+    # real extremities via the original matte in the final composite.
+    mask = cv2.GaussianBlur(mat, (0, 0), max(.65, r*.065), borderType=cv2.BORDER_REPLICATE)
+    support = np.uint8(mask >= 128)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(support, connectivity=8)
+    if count > 1:
+        small = stats[:, cv2.CC_STAT_AREA] < max(4, r*r*.12)
+        small[0] = False
+        support[small[labels]] = 0
+    distance = cv2.distanceTransform(1-support, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    outer = np.uint8(255*np.clip(r+1-distance, 0, 1)+.5)
+    outer = cv2.GaussianBlur(outer, (0, 0), max(.55, r*.047), borderType=cv2.BORDER_REPLICATE)
+    if scale > 1:
+        outer = cv2.resize(outer, (w, h), interpolation=cv2.INTER_CUBIC)
+    # a_out = a_person + (1 - a_person) * a_stroke. Straight RGB avoids a
+    # dark fringe on the transparent MOV when it is placed over a bright plate.
+    a = cv2.add(alpha, cv2.multiply(255-alpha, outer, scale=1/255))
+    weight = cv2.divide(alpha, a, scale=255)
+    rgb = [255-cv2.multiply(255-c, weight, scale=1/255) for c in cv2.split(frame)]
+    return cv2.merge([*rgb, a])
 
 
 @contextmanager
@@ -312,7 +349,8 @@ def _render(settings, folder, clip, width, height, fps, options):
                 if placement is None:
                     faces = _detect(frame) if options["framing"] == "upper_body" else ()
                     placement = _placement(alpha, width, height, options, faces)
-                rgba = _outlined(frame, alpha, placement[1]) if placement else np.zeros((h, w, 4), np.uint8)
+                draw = smooth_outline if options.get("smooth_outline", True) else _outlined
+                rgba = draw(frame, alpha, placement[1]) if placement else np.zeros((h, w, 4), np.uint8)
                 if placement and options["framing"] == "upper_body":
                     # Cut after adding the outline so there is no horizontal white stripe at the waist.
                     rgba[placement[2]:] = 0
@@ -342,7 +380,8 @@ def portrait_layers(settings, clip, width, height, fps, options):
     stat = source.stat()
     # A change of screen position only moves the editable track. Reuse the same matte and plate.
     centered = {**options, "x": .5, "y": 1.}
-    key = ["contour-v1", str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
+    version = "contour-smooth-v1" if options.get("smooth_outline", True) else "contour-v1"
+    key = [version, str(source.resolve()), stat.st_size, stat.st_mtime_ns, clip["source_start"],
            clip["source_duration"], width, height, fps, centered]
     digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:32]
     root = settings.work_root / "portrait_focus"

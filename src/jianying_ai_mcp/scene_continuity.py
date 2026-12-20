@@ -12,6 +12,8 @@ RECTS = {"brief": (68, 264, 944, 530), "delivery": (68, 872, 944, 530),
 DETAILS = ("detail_window", "detail_portrait")
 UPPER_BAND = (24., 50., 1056., 238.)
 DIVISION_BAND = (24., 1438., 1056., 1650.)
+# Nominal phone viewport: 68 mm across a 1080 px portrait canvas.
+PRESENTER_OUTLINE_PX = round(1080 * 3 / 68)
 PAIRS = {"division": ("brief", "delivery"), "setting": ("workroom", "workbench")}
 MOVES = {"brief": "pin", "delivery": "join", "workroom": "open_room",
          "workbench": "shift_desk", "palette": "sample", **dict.fromkeys(DETAILS, "detail")}
@@ -34,6 +36,11 @@ def validate_groups(entries):
     """Reject a missing half, a speaker cut, an early return or a substituted time marker."""
     for i, (plan, scene) in enumerate(entries):
         style = scene.get("style")
+        if "presenter_outline_px" in scene and (
+                style not in ("workroom", "workbench", "cutout")
+                or type(scene["presenter_outline_px"]) is not int
+                or not 0 <= scene["presenter_outline_px"] <= 60):
+            raise ProductionError("白边仅适用于独立人物层，原生画布宽度须在 0–60 像素内")
         if style not in RECTS:
             continue
         purpose = scene.get("purpose")
@@ -66,6 +73,7 @@ def validate_groups(entries):
             raise ProductionError("连续分镜不能缺半段")
         (left, a), (right, b) = entries[start:start+2]
         if (left is not plan or right is not plan or (a.get("style"), b.get("style")) != (first, second)
+                or a.get("presenter_outline_px") != b.get("presenter_outline_px")
                 or a.get("frames", [None])[-1] != b.get("frames", [None])[0]):
             raise ProductionError("同一次讲解须有连续的两段画面和同一条主讲")
         marks = [(plan["topic"], plan["frames"][0])]

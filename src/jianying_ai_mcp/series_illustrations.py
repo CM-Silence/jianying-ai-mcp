@@ -16,7 +16,7 @@ from .jianying_stock import is_stock_scene, stock_origin, stock_roots, stock_sce
 from .media_info import parse_media_info
 from .production_graphics import absolute_file
 from .scene_aperture import PRINT_RECT, REVEAL
-from .scene_continuity import DETAILS, MOVES, PAIRS, RECTS, UPPER_BAND, rectangle, sample_fits
+from .scene_continuity import DETAILS, MOVES, PAIRS, PRESENTER_OUTLINE_PX, RECTS, UPPER_BAND, rectangle, sample_fits
 from .scene_product import EXAMPLE_RECT, valid_contours
 from .series_assembly import FPS
 from .series_recipes import Illustration
@@ -437,6 +437,9 @@ def _partners(candidates):
 
 def _register(spec, audit, inputs, plan, m, i, action, row, layout, path, receipt):
     first, last = row["frames"]
+    if row["style"] in ("workroom", "workbench", "cutout"):
+        # Put the decision in the frozen script. A replay of an older edit keeps its original edge.
+        row["presenter_outline_px"] = PRESENTER_OUTLINE_PX
     plan.setdefault("illustrations", []).append(row)
     source_start = action.start_ms/1000 + row.get("lead_frames", 0)/FPS
     if "product" in row:

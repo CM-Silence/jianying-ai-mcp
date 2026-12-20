@@ -14,7 +14,7 @@ import numpy as np
 from .caption_faces import _detect, _speaker_boxes
 from .edit_recipe import _digest
 from .media_info import parse_media_info
-from .portrait_focus import EdgeWatch, NoPortraitDetected, _pipe, program_edges
+from .portrait_focus import EdgeWatch, NoPortraitDetected, _pipe, program_edges, smooth_outline
 from .production_graphics import ProductionError
 from .scene_frames import encode_layer
 from .speaker_matte import MODEL_HASH, whole_frames
@@ -57,7 +57,7 @@ def _check_face(image):
     return bool(region.size and np.mean(region >= 192) > .985)
 
 
-def _render(settings, folder, actor):
+def _render(settings, folder, actor, outline_px=0):
     info = parse_media_info(settings, actor["source"])["media_info"]
     if info["type"] != "video" or info["display_width"]*16 != info["display_height"]*9:
         raise NoPortraitDetected("完整主讲分层需要原生竖屏实拍")
@@ -70,6 +70,7 @@ def _render(settings, folder, actor):
            "fps=30,tpad=stop_mode=clone:stop_duration=0.10,scale=1080:1920:flags=lanczos",
            "-frames:v", str(count), "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
     watch = EdgeWatch()
+    stroke = EdgeWatch()
     checks = []
     coverage = []
     max_jump = 0.
@@ -91,11 +92,18 @@ def _render(settings, folder, actor):
 
     def layers(pipe):
         probes = {3, count//4, count//2, 3*count//4, count-4}
+        previous = None
         for i, image in enumerate(whole_frames(images(pipe), observe=track)):
             if i in probes:
                 checks.append(_check_face(image))
             alpha = image[:, :, 3]
             coverage.append(float((alpha[1344::4, ::4] >= 128).mean()))
+            if outline_px:
+                image = smooth_outline(image[:, :, :3], alpha, outline_px)
+                outer = image[:, :, 3].copy()
+                if previous is not None:
+                    stroke.observe(i, previous, outer)
+                previous = outer
             yield image
         if sum(checks) < 4 or len(coverage) != count:
             raise NoPortraitDetected("未能稳定确认单人脸部的前景覆盖")
@@ -107,16 +115,19 @@ def _render(settings, folder, actor):
         encode_layer(settings, path, (1080, 1920), layers(decoder.stdout), alpha=True)
         if decoder.wait():
             raise NoPortraitDetected("无法读取所选实拍")
-    review = {"frames_checked": count, "face_probes": sum(checks), "edge_watch": watch.peaks,
+    peaks = {**watch.peaks, **{"stroke_"+name: peak for name, peak in stroke.peaks.items()}}
+    review = {"frames_checked": count, "face_probes": sum(checks), "edge_watch": peaks,
               "max_aligned_change": round(max_jump, 5), "model_hash": MODEL_HASH,
               "lower_area_range": [round(float(f(coverage)), 5) for f in (min, max)],
-              "sha256": _digest(path)}
+              "outline_px": outline_px, "sha256": _digest(path)}
     (folder/"review.json").write_text(json.dumps(review), encoding="utf8")
 
 
-def _foreground(settings, actor):
+def _foreground(settings, actor, *, outline_px=0):
     # These paths can change between equivalent proxy builds. Key by the source's content.
     key = ["whole-v2", MODEL_HASH, _digest(Path(actor["source"])), actor["source_start"], actor["source_duration"]]
+    if outline_px:
+        key.extend(["smooth-outline-v2", outline_px])
     cache = settings.work_root / "speaker_matte"
     cache.mkdir(parents=True, exist_ok=True)
     dest = cache/hashlib.sha256(json.dumps(key).encode()).hexdigest()
@@ -124,7 +135,7 @@ def _foreground(settings, actor):
         with TemporaryDirectory(dir=cache) as tmp:
             stage = Path(tmp)/"stage"
             stage.mkdir()
-            _render(settings, stage, actor)
+            _render(settings, stage, actor, outline_px)
             try:
                 stage.rename(dest)
             except OSError:
@@ -132,7 +143,7 @@ def _foreground(settings, actor):
                     raise
     path = dest/"presenter.mov"
     review = json.loads((dest/"review.json").read_text("utf8"))
-    if (not isinstance(review, dict) or review.get("model_hash") != MODEL_HASH or
+    if (not isinstance(review, dict) or review.get("model_hash") != MODEL_HASH or review.get("outline_px", 0) != outline_px or
             not isinstance(review.get("edge_watch"), dict) or review.get("sha256") != _digest(path)):
         raise NoPortraitDetected("人物层校验不一致")
     speed = actor["source_duration"]/actor["duration"]
@@ -154,7 +165,8 @@ def foregrounds(settings, primary, rows):
         partner = rows[i+1]["speaker_scene"]
         a, b = scene["frames"][0], partner["frames"][1]
         try:
-            layer, review = _foreground(settings, _body_span(primary, a, b))
+            layer, review = _foreground(settings, _body_span(primary, a, b),
+                                        outline_px=scene.get("presenter_outline_px", 0))
         except (NoPortraitDetected, ProductionError, ImportError, OSError, ValueError, cv2.error) as exc:
             message = str(exc) if isinstance(exc, NoPortraitDetected) else "无法生成独立人物层"
             for part in (scene, partner):

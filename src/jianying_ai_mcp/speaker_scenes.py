@@ -141,6 +141,10 @@ def bind_scenes(plans, placements):
 def cutout_layers(settings, speaker, scene, width, height, fps):
     """Use the exact source interval of the lower panel, never re-time or duplicate the voice."""
     options = portrait_options({"height": .614, "outline": .0075, "blur": .042})
+    if "presenter_outline_px" in scene:
+        options.update(outline=scene["presenter_outline_px"]/1080, smooth_outline=True)
+    else:
+        options["smooth_outline"] = False  # Pre-1.13 frozen series scripts.
     try:
         plate, foreground = portrait_layers(settings, speaker, width, height, fps, options)
     except (NoPortraitDetected, ProductionError, OSError, ImportError):
