@@ -115,7 +115,15 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 | “整片只许用我给的素材”“禁联网” | 显式传 `source_scope="provided_only"`，同时关闭库内音乐和动作声 |
 | “这次可以按需使用剪映库” | 可传 `source_scope="workflow"`，已固定的素材包仍只读本机 |
 
-按 `source_report` 看选中、缺失和实际用到的素材。按 `candidate_facts`、`review_path` 和 `listen` 检查原话、分镜与接话。缺关键事实时停在本批 `intake_path`，核对 `cue_sheet_path` 后用 `assemble_series_episode` 补交[事实表](docs/series_workflow.md#agent-每期只交这些)。需在建稿前先审原话，用 `analyze_media_batch` 分步操作。只盘点时省略原题和素材范围。
+**让各客户端按同一套规则制作。** 栏目负责人要启用自动选材，只需在本机为实拍目录登记一次许可。下行使用示例目录，改成自己的实际路径。生产 Agent 沿用许可。
+
+```powershell
+.\runtime\python\Scripts\jianying-ai-mcp.exe episode-sources allow 'D:/拍摄/栏目'
+```
+
+装配时，工具按口播中的具体动作检索剪映官方库。讲研磨就查磨豆动作，讲打包就查封箱或包装。先验权限、回执和实际画幅，再决定能否入镜。成对镜头缺一侧就保留主讲。即使没有补镜，适用的短题签和获准的配乐也能独立使用。制作过程中只向剪映发送通用检索词，团队原片、字幕、标题和抽帧留在本机。
+
+按 `source_report.library_selections` 的 `used` 看实际用到的素材，按 `music_check` 查看成片中的配乐检测。出现 `music_review_required` 时保留现有草稿和 MP4，复听提示时段。按 `candidate_facts`、`review_path` 和 `listen` 检查原话、分镜与接话。缺关键事实时停在本批 `intake_path`，核对 `cue_sheet_path` 后用 `assemble_series_episode` 补交[事实表](docs/series_workflow.md#agent-每期只交这些)。需在建稿前先审原话，用 `analyze_media_batch` 分步操作。只盘点时省略原题和素材范围。
 
 本地制作权限仅限这批素材。独立口播跳过往期配方记录。剪映库只收到预置通用检索词，文件指纹或适用范围不符就弃用。发布前仍需确认使用权。见[从实拍开始](docs/series_workflow.md#从实拍开始)和[如何独立验收](docs/series_workflow.md#独立验收)。
 
@@ -123,7 +131,7 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
-**这段话讲完了吗？** 配方 1.12 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。没有合适示意画面时，可在结果字幕上方短暂保留原话中的条件。动作声只跟已核准的动作，取消动作也会撤下对应音效。
+**这段话讲完了吗？** 配方 1.13 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。独立人物层默认加 24 像素平滑白边，按 1080 像素画布宽度换算。编号完整的教程可按原声出现步骤序号。没有合适示意画面时，可在结果字幕上方短暂保留原话中的条件。动作声只跟已核准的动作，取消动作也会撤下对应音效。
 
 栏目编辑可把[细节与变化](examples/series/illustrations.json)或[分工、条件、配色和动作声](examples/series/continuity.json)登记到 `illustration_catalog_path` 指定的本地清单。没有合适素材也能装配。生产 Agent 仍填同一份事实表，按 `checks.scene_review.watch` 复看新增信息、字幕和声音落点。详见[搭配规则与实测](docs/series_scenes.md)。
 
