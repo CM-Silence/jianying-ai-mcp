@@ -57,7 +57,7 @@ class SeriesMusic(TestCase):
         hit = music._match(song, lagged)
         self.assertEqual(hit["channel"], "side")
         self.assertEqual(hit["lag_ms"], 10)
-        for absent in (song*0, song+voice*0-song, song*.01+voice, song[::-1]+voice, np.roll(song, 2000, axis=0)):
+        for absent in (song*0, song*0+voice, song*.01+voice, song[::-1]+voice, np.roll(song, 2000, axis=0)):
             self.assertIsNone(music._match(song, absent))
         self.assertIsNone(music._match(song[:200], lagged[:200]))
         mono = np.repeat(song[:, :1], 2, axis=1)
@@ -85,6 +85,10 @@ class SeriesMusic(TestCase):
             result = self.check()
             self.assertEqual(result["status"], "present")
             self.assertEqual([r["at_s"] for r in result["probes"]], [0., 11.5, 23.])
+            self.segment["source_timerange"]["duration"] -= 333
+            self.segment["speed"] = (30_000_000-333)/30_000_000
+            decode.side_effect = [song, song+voice]*3
+            self.assertEqual(self.check()["status"], "present")
             decode.side_effect = [song, song+voice]*2 + [song, song*0+voice]
             self.assertEqual(self.check()["status"], "review")
             self.levels.return_value["integrated_lufs"] = -40.
@@ -93,7 +97,8 @@ class SeriesMusic(TestCase):
 
     def test_missing_muted_shortened_and_replaced_tracks_are_not_proof_of_music(self):
         with patch.object(music, "_samples", side_effect=AssertionError):
-            for changes in ({"volume": 0}, {"visible": False}, {"target_timerange": {"start": 0, "duration": 1000000}},
+            for changes in ({"volume": 0}, {"visible": False}, {"speed": .999},
+                            {"target_timerange": {"start": 0, "duration": 1000000}},
                             {"source_timerange": {"start": 1}}):
                 self.draft()
                 self.segment.update(changes)

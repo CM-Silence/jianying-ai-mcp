@@ -106,10 +106,13 @@ def check_export(settings, draft: Path, output: str, plan: dict) -> dict:
         doc = json.loads((draft/"draft_content.json").read_text(encoding="utf-8-sig"))
         segments = [s for t in doc["tracks"] if t["type"] == "audio" and t.get("name") == "配乐"
                     for s in t["segments"]]
+        # WAV probe clocks are rounded to milliseconds. Jianying writes a compensating speed
+        # ratio even for a 333 microsecond discrepancy. Limit drift over the entire programme.
+        duration_us = doc["duration"]
         if (len(segments) != 1 or segments[0].get("volume") != 1 or segments[0].get("visible") is False
-                or segments[0].get("speed", 1.) != 1. or segments[0]["source_timerange"]["start"]
-                or segments[0]["target_timerange"]["start"]
-                or abs(segments[0]["target_timerange"]["duration"]-doc["duration"]) > 1000):
+                or abs(segments[0].get("speed", 1.)-1.)*duration_us > 1000
+                or any(span["start"] or abs(span["duration"]-duration_us) > 1000
+                       for span in (segments[0]["source_timerange"], segments[0]["target_timerange"]))):
             return {"status": "review", "reason": "未找到本次制作的完整配乐轨或增益已变更"}
         item = next(m for m in doc["materials"]["audios"] if m["id"] == segments[0]["material_id"])
         stem = Path(item["path"]).resolve(strict=True)
