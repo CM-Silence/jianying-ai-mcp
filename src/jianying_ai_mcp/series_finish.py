@@ -608,8 +608,6 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
             spec.pop("bgm")
             audit["notes"].append("剪映配乐回执不符，撤下配乐")
             audit["modules"]["sound"] = "voice"
-    if speaker and spec.get("bgm"):
-        spec["bgm"].update(volume=.098, duck_volume=.064)
     sound = _accent_source(job) if speaker else None
     if job.accent and not sound:
         audit["notes"].append("未启用短音，核对许可、剪映目录、短音长度及原声设置")
@@ -691,6 +689,9 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
         set_actions(job, spec, audit, folder, inputs)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
+    if spec.get("bgm"):
+        from .series_music import balance
+        balance(settings, spec, audit)
     if inputs:
         spec["series_dependencies"] = sorted(inputs)
     return audit["notes"][note_count:] if speaker else []

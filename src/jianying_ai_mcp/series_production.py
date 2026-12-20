@@ -22,7 +22,7 @@ def _handoff(result: dict) -> dict:
     """Keep decisions and recoverable outputs ahead of potentially long transcripts in text clients."""
     first = ("success", "status", "reason", "review_required", "next_action", "next_tool", "mp4_path",
              "draft_path", "review_path", "review_error", "review_flags", "source_report", "listen",
-             "additional_focus_times", "intake_path", "cue_sheet_path", "scene_review")
+             "music_check", "additional_focus_times", "intake_path", "cue_sheet_path", "scene_review")
     return {**{key: result[key] for key in first if key in result}, **result}
 
 
@@ -60,6 +60,10 @@ def _review(settings: Settings, exported: dict) -> dict:
     issues = {key: review[key] for key in ("alternating_segments", "green_segments", "black_segments", "warnings")
               if review.get(key)}
     result = {"review_flags": issues, "review_args_path": exported["review_args_path"]}
+    if "music_check" in exported:
+        result["music_check"] = exported["music_check"]
+        if exported["music_check"]["status"] != "present":
+            issues["music"] = exported["music_check"]["reason"]
     try:
         dialogue, listen = _check_dialogue(settings, output, exported)
     except _REVIEW_ERRORS as exc:
@@ -119,6 +123,8 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
     exported = export_or_handoff(settings, **result["export_args"])
     if not exported.get("success"):
         return _handoff({**response, **exported})
+    if response.get("source_report", {}).get("music") and "music_check" not in exported:
+        exported["music_check"] = {"status": "review", "reason": "草稿计划有配乐，但没有拿到本次成片的配乐核对结果"}
     response.update(status="exported", mp4_path=exported["output_path"],
                     to_mp4_s=round(perf_counter()-started, 3))
     response.update({k: exported[k] for k in ("review_notice", "additional_focus_times") if k in exported})
@@ -133,6 +139,9 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
                             next_action="检测到隔帧跳动，暂停播放与交付。检查 review_flags 对应时段。")
         elif "review_error" in response:
             response.update(status="review_incomplete", next_action="按本次 MP4 复查画面和原话，核对 review_error。")
+        elif response["review_flags"].get("music") or response.get("source_report", {}).get("music_notice"):
+            response.update(status="music_review_required",
+                            next_action="配乐未取到或导出后未确认响度和同步。请核对来源回执、配乐轨和成片听感。")
         else:
             response["next_action"] = ("按 source_report 核对素材来源与降级，按 scene_review、review_path、listen 审看成片并复听。"
                                        "不得将技术完成当作发布签收。")

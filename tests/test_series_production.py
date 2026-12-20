@@ -65,6 +65,21 @@ class ProductionClientTest(TestCase):
     def run_production(self, **options):
         return produce(self.settings, ["local-footage"], "原题", **options)
 
+    def test_no_silent_pass_for_missing_or_unconfirmed_music(self):
+        self.assembly["source_report"]["music"] = True
+        for check in (None, {"status": "review", "reason": "分轨静音"}):
+            if check:
+                self.export["music_check"] = check
+            result = self.run_production(delivery="mp4")
+            self.assertEqual(result["status"], "music_review_required")
+            self.assertTrue(result["review_flags"]["music"])
+            self.assertEqual(result["music_check"]["status"], "review")
+        self.export["music_check"] = {"status": "present"}
+        self.assertEqual(self.run_production(delivery="mp4")["status"], "exported")
+        self.assembly["source_report"] = {"music": False, "music_notice": "本次无合格候选"}
+        self.export.pop("music_check")
+        self.assertEqual(self.run_production(delivery="mp4")["status"], "music_review_required")
+
     def test_short_interface_has_no_edit_design_or_cloud_asr_controls(self):
         tools = {t.name: t.parameters for t in production_server()._tool_manager.list_tools()}
         self.assertEqual(set(tools), {"produce_talking_head", "get_media_batch_context", "assemble_series_episode",

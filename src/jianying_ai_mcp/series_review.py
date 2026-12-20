@@ -82,6 +82,8 @@ def prepare_export(folder: Path, lock: dict, receipt: dict) -> dict:
     args = {"draft_name": draft.name, "series_job_id": folder.name}
     plan = {**args, "draft_sha256": _fingerprint(draft), "focus": _focus(lock, receipt),
             "dialogue": _dialogue(lock["timeline"], receipt["caption_readback"])}
+    if "music_mix" in lock:
+        plan["music_mix"] = lock["music_mix"]
     _save(folder / "review-plan.json", plan)
     return {"export_args": args, "export_args_path": _save(folder / "export.json", args)}
 
@@ -104,7 +106,11 @@ def review_arguments(settings, draft: Path, job: str, output: str) -> dict:
     dialogue = [_save(dest / f"dialogue-{i//24+1}.json",
                       dict(media_path=output, transcription="local", expected=words[i:i+24]))
                 for i in range(0, len(words), 24)]
-    return {"review_args_path": frames, "dialogue_args_paths": dialogue,
+    music = {}
+    if "music_mix" in plan:
+        from .series_music import check_export
+        music["music_check"] = check_export(settings, draft, output, plan["music_mix"])
+    return {"review_args_path": frames, "dialogue_args_paths": dialogue, **music,
             "additional_focus_times": plan["focus"][len(focus):], "review_required": True,
             "next_action": "用 review_args_path 调 review_export，逐个用 dialogue_args_paths 调 verify_audio_dialogue。"
                            "另看 additional_focus_times 的时点。核对实际画面并复听，导出成功仍需编辑签收。"}
