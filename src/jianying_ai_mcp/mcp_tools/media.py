@@ -208,9 +208,10 @@ async def analyze_media_batch(
     asr_context: str = "",
     episode_title: str | None = None, source_scope: MaterialScope | None = None, include_jianying: bool | None = None,
 ) -> dict[str, Any]:
-    """新口播从实拍目录开始。用户明确要求用这批实拍剪一条片时填 episode_title=原题，获取 episode.intake_path。
+    """先核对本期素材时填 episode_title=原题，获取 episode.intake_path。直接委托制作新口播优先用 produce_talking_head。
 
-    本机 local 转写。source_scope 只记录来源许可。允许按需用工作流内的剪映库填 workflow，限实拍、禁联网或未授权填 provided_only（默认）。不需要判断是否加补镜。旧参数 include_jianying 无需填写。
+    本机 local 转写。给实拍目录或以实拍为主时省略 source_scope 和 include_jianying，继承本机目录许可。未登记默认仅用自有素材。
+    明确限制整片来源或禁联网才填 provided_only。用户单次允许使用剪映库可填 workflow。按 episode.source_policy 核对。
     仅限本次本地编辑，不涉及发布。纯盘点、用途不清或已有进料时省略 episode_title 和素材范围。
     核对 episode.candidate_facts。原话无误就用 candidate_form 作 form，CLI 直接用 trial_args_path 和 draft_args_path 调 assemble_series_episode。缺候选再手选 facts。只读目录不创建草稿。
     普通盘点返回对白摘录、预览和 transcript_path。该 UTF-8 文本包含整批逐条带原片时码的对白。
@@ -265,6 +266,11 @@ async def verify_audio_dialogue(
     return await run_tool(ctx, ["转写实际混音", "核对关键句"], lambda settings: verify_dialogue(
         settings, media_path, expected, transcription=transcription,
     ), threaded=True)
+
+
+async def verify_local_dialogue(media_path: str, expected: list[dict[str, Any]], ctx: Context) -> dict[str, Any]:
+    """用本机转写核对成片原话。expected 各项填 text 及可选的成片 start_ms、end_ms。"""
+    return await verify_audio_dialogue(media_path, expected, ctx, transcription="local")
 
 
 async def authorize_jianying_web_stock(ctx: Context) -> dict[str, Any]:

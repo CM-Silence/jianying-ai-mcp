@@ -84,6 +84,8 @@ def write_client_configs(root: Path, executable: str, env: dict[str, str]) -> di
     local = {"type": "local", "command": [executable, *args], "environment": env}
     configs = {
         "stdio_config": ("mcp-stdio.json", {"mcpServers": {"jianying-ai": server}}),
+        "production_config": ("mcp-production.json", {"mcpServers": {
+            "jianying-ai": {**server, "args": [*args, "serve-production"]}}}),
         "http_config": ("mcp-http.json", {"mcpServers": {"jianying-ai": {"url": "http://127.0.0.1:8000/mcp"}}}),
         "vscode_config": ("vscode-mcp.json", {"servers": {"jianying-ai": {"type": "stdio", **server}}}),
         "opencode_config": ("opencode.json", {"mcp": {"jianying-ai": {**local, "enabled": True, "timeout": MCP_CALL_TIMEOUT_SECONDS * 1000}}}),

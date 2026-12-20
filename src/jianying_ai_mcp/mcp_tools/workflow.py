@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import Context
+from pydantic import Field
 
 from ..workflow import WorkflowDetail, WorkflowProfile, WorkflowSection, load_video_workflow
 from .common import run_tool
+from ..asset_batch import MaterialScope
 from ..delivery import deliver_edit
 from ..edit_recipe import EditClip, Music, plan_edit
 from ..production_styles import StylePreset
 from ..series import assemble, assemble_batch, replay
+from ..series_production import Delivery, produce
 from ..series_recipes import SeriesFacts, SeriesJob
 from ..storyboard import episode_input
 from ..video_script import execute_script, plan_script
@@ -18,7 +21,7 @@ from ..video_script import execute_script, plan_script
 async def plan_video_script(brief: str, spec: dict[str, Any] | None = None, ctx: Context = None, media_root: str | None = None,
                             open_login_if_needed: bool = True, spec_path: str | None = None,
                             rough_cut_only: bool = False) -> dict[str, Any]:
-    """自由剪辑专用。只有实拍和题目的口播用 analyze_media_batch(episode_title=用户原题) → assemble_series_episode。通读本期完整带时码台词后写视听脚本。保存带时码表和可执行分镜，并主动搜索剪映库存候选。
+    """自由剪辑专用。只有实拍和题目的口播用 produce_talking_head。通读本期完整带时码台词后写视听脚本。保存带时码表和可执行分镜，并主动搜索剪映库存候选。
 
     自由剪辑口播先传 rough_cut_only=true 和主讲取段，按 cleanup_candidates 复听长气口、重录口令和犹豫词，
     按 cuts 与 joins 保住完整句尾和换题停顿。删掉无关重复后，用定剪时码确定主讲美颜、配 BGM，最后排补画面。
@@ -201,15 +204,38 @@ async def deliver_video_edit(
     ), threaded=True)
 
 
+async def produce_talking_head(
+    sources: Annotated[list[str], Field(description="本期实拍目录或文件的本机绝对路径，不必另找补镜")],
+    episode_title: Annotated[str, Field(description="照录用户原题，不改写或附加剪辑指令")],
+    ctx: Context,
+    delivery: Annotated[Delivery, Field(description="trial 试编译，draft 新建草稿，mp4 同时导出并复核")] = "draft",
+    source_scope: Annotated[MaterialScope | None, Field(
+        description="只提供实拍时省略，沿用本机许可。整片限自有或禁联网才填 provided_only，单次允许剪映库可填 workflow"
+    )] = None,
+) -> dict[str, Any]:
+    """只有本期实拍目录和题目时优先调用。直接传 sources 和 episode_title 原题。需要成片加 delivery="mp4"。
+
+    指定实拍目录、以实拍为主、只有实拍可提供时，省略 source_scope，继承本机目录许可。
+    明确要求整片仅用自有素材、禁联网时才传 provided_only。用户单次允许用剪映库可传 workflow。
+    不自行选分镜、音效或写脚本。本机转写后沿用栏目装配，只有可核对的完整候选才继续，缺候选交回事实表。
+    trial 仅试编译，draft 新建可编辑草稿，mp4 另用后台引擎导出并在本机复核。均不覆盖、不发布。
+    看 source_report 的素材范围、实际使用和降级原因，按 candidate_facts、listen 和 review_path 复核。
+    """
+    return await run_tool(ctx, ["本机转写与核对事实", "按目录许可装配并返回本次结果"],
+                          lambda s: produce(s, sources, episode_title, delivery=delivery, source_scope=source_scope),
+                          threaded=True)
+
+
 async def assemble_series_episode(intake_path: str, form: SeriesFacts, ctx: Context,
                                   dry_run: bool = True) -> dict[str, Any]:
-    """单期口播默认入口。只有实拍时先用 analyze_media_batch(episode_title=用户原题)，传回的 episode.intake_path 或编辑提供的进料 JSON 路径，核准 episode.candidate_facts 后用 candidate_form（content_type、candidate_id）原样提交，CLI 直接用 trial_args_path 和 draft_args_path。没有合适候选时手填 content_type、facts、needs_cta。
+    """已有 intake_path 时装配单期口播。只有实拍和题目时优先用 produce_talking_head。分步装配传 analyze_media_batch 返回的 episode.intake_path 或编辑提供的进料路径，核准 candidate_facts 后原样提交 candidate_form。CLI 可用 trial_args_path 和 draft_args_path。无候选时手填 content_type、facts、needs_cta。
 
     facts 每项用 role、source_id 和源 SRT 的 first、last（从 1 开始，含末条），单条省 last。复听核对异文后可选填 verified_readings 编号。
     topic 是正在回答的具体问题编号。同一小问题跨录次填同一正整数，只取互补原话，不重复整段。
     同一取段内出现新的子主题时，subtopics 填各新子主题首句的源字幕原编号，如 first=5,last=10,subtopics=[8]。
     换文件不另设分镜。先看 topics 的内容顺序，再按 checks.listen 和 speaker_review.splices 复听同题拼接。
-    编辑在进料中登记可选 illustrations 或 illustration_catalog_path。示意画面不作证据，生产表单不填素材、权限或动效。
+    已授权的独立口播按原话自动配剪映素材，无需手写清单。source_report 说明素材范围和实际使用情况。
+    已有栏目的编辑可登记 illustrations 或 illustration_catalog_path。示意画面不作证据，生产表单不填素材、权限或动效。
     编辑用 explains 登记能补充的细节、变化、对照或实物色样。分工跟到小结，条件跟到结果。缺成对条件或可靠前景时不自动抠人。
     动作声用已登记的 action_sounds。按 checks.scene_review.watch 的 reason、presenter_s、sounds 和同级的 checks.scene_review.label_sounds 复核。longest_camera_only 只供复看。
     保留主体和条件，原话由工具读取。需要一个 claim，decision 还要 evidence，tutorial 需 step、result，
@@ -242,5 +268,5 @@ async def assemble_series_batch(jobs: list[SeriesJob], ctx: Context, dry_run: bo
                           lambda s: assemble_batch(s, jobs, dry_run=dry_run), threaded=True)
 
 
-TOOLS = (get_video_workflow, assemble_series_episode, assemble_series_batch, replay_series_episode,
+TOOLS = (get_video_workflow, produce_talking_head, assemble_series_episode, assemble_series_batch, replay_series_episode,
          plan_video_script, execute_video_script, plan_video_edit, deliver_video_edit)

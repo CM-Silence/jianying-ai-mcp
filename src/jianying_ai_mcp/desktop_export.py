@@ -106,8 +106,11 @@ def manual_export(draft: Path, reason: str) -> dict[str, Any]:
             "user_message": f"需要手动导出（{detail}）。请在剪映首页打开草稿「{draft.name}」，点击右上角「导出」。草稿位置为 {draft}。"}
 
 
-def export_or_handoff(settings: Settings, draft_name: str, *, series_job_id: str | None = None, **options) -> dict[str, Any]:
+def export_or_handoff(settings: Settings, draft_name: str, *, series_job_id: str | None = None,
+                      headless_only: bool = False, **options) -> dict[str, Any]:
     draft = _local_draft(settings, draft_name)
+    if headless_only and not settings.headless_export_home:
+        return manual_export(draft, "精简生产服务需要剪映后台引擎，草稿已保留")
     try:
         result = export_desktop_mp4(settings, draft_name, **options)
     except (OSError, RuntimeError, ValueError) as exc:

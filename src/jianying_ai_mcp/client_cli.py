@@ -8,6 +8,7 @@ import os
 import sys
 from datetime import timedelta
 from pathlib import Path
+from typing import get_args
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -74,21 +75,41 @@ async def _request(args, action: str, arguments: dict) -> dict:
 
 def run_client(action: str, argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog=f"jianying-ai-mcp {action}")
-    parser.add_argument("name", nargs="?" if action == "tools" else None)
+    if action == "produce":
+        from .asset_batch import MaterialScope
+        from .series_production import Delivery
+
+        parser.add_argument("footage", help="本期实拍目录的绝对路径")
+        parser.add_argument("title", help="用户原题")
+        parser.add_argument("--delivery", choices=get_args(Delivery), default="draft")
+        parser.add_argument("--source-scope", choices=get_args(MaterialScope),
+                            help="默认沿用本机目录许可。仅用户限制整片来源或单次授权时指定")
+        parser.set_defaults(name="produce_talking_head", url=None)
+    else:
+        parser.add_argument("name", nargs="?" if action == "tools" else None)
     if action == "call":
         group = parser.add_mutually_exclusive_group()
         group.add_argument("--args", help="JSON 对象")
         group.add_argument("--args-file", help="UTF-8 JSON 文件，传 - 从标准输入读取")
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--config", type=Path, help="stdio 客户端配置，默认读取安装器生成的配置")
-    transport.add_argument("--url", help="运行中的 Streamable HTTP 服务，例如 http://127.0.0.1:8000/mcp")
+    if action != "produce":
+        transport.add_argument("--url", help="运行中的 Streamable HTTP 服务，例如 http://127.0.0.1:8000/mcp")
     parser.add_argument("--timeout", type=int, default=MCP_CALL_TIMEOUT_SECONDS, help="请求超时秒数")
     args = parser.parse_args(argv)
     if args.timeout <= 0:
         parser.error("--timeout 需要为正数")
     try:
         arguments = {}
-        if action == "call":
+        if action == "produce":
+            arguments = {"sources": [args.footage], "episode_title": args.title, "delivery": args.delivery}
+            if args.source_scope:
+                arguments["source_scope"] = args.source_scope
+            profile = runtime_home() / "mcp-production.json"
+            if args.config is None and profile.is_file():
+                args.config = profile
+            action = "call"
+        elif action == "call":
             raw = args.args or "{}"
             if args.args_file:
                 raw = (sys.stdin.buffer.read().decode("utf-8-sig") if args.args_file == "-" else

@@ -54,4 +54,11 @@ async def export_jianying_mp4(
     )
 
 
+async def export_episode_mp4(draft_name: str, ctx: Context, series_job_id: str | None = None) -> dict[str, Any]:
+    """分步制作才用。原样提交本次建稿的 export_args，按统一规格后台导出。未配置引擎则交还草稿。"""
+    return await run_tool(ctx, ["检查本次口播草稿", "返回成片或交接提示"],
+                          lambda s: export_or_handoff(s, draft_name, series_job_id=series_job_id, headless_only=True),
+                          threaded=True)
+
+
 TOOLS = (probe_jianying_desktop, diagnose_jianying_draft, export_jianying_mp4)

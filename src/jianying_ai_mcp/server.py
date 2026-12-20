@@ -16,7 +16,11 @@ mcp = FastMCP(
     "JianyingAIEditor",
     instructions=(
         "提供视频、图片、带时间码的对白、音乐和音效信息，以及剪辑、渲染与检查工具。"
-        "实拍目录加题目即可装配新口播。analyze_media_batch 传 episode_title 原题，按用户许可填 source_scope。可按需用工作流内剪映库填 workflow，限实拍、禁联网或未授权填 provided_only。核对 episode.candidate_facts，按 candidate_form 编号调 assemble_series_episode。CLI 直接用 trial_args_path 试编译、draft_args_path 建稿。无候选再手填。同栏目批量口播优先用 assemble_series_batch，单期用 assemble_series_episode。只填事实和源字幕编号。"
+        "实拍目录加题目的新口播优先用 produce_talking_head(sources, episode_title)，需要成片加 delivery='mp4'。"
+        "指定主讲目录或只提供实拍时省略 source_scope，继承已登记的目录许可。整片限自有素材、禁联网才填 provided_only。"
+        "用户单次允许剪映库可填 workflow。按 source_report 说明实际选材和降级。"
+        "先核对事实时用 analyze_media_batch 传 episode_title，核对 candidate_facts 后用 candidate_form 调 assemble_series_episode。"
+        "无候选再手填。批量用 assemble_series_batch。只填事实和源字幕编号。"
         "按小问题给 topic 编号，同题跨素材沿用同号，段内换子主题用 subtopics 标首句。不要现场设计动效、混音、写 HTML、搜库或做开场对照。"
         "用编辑登记了 explains 的画面讲完一组意思。缺成对条件或可靠前景时不自动抠人。按 checks.scene_review.watch 复核动作和声音。"
         "缺事实、权限或关键演示时交复核。MP4 检查与编辑签收分开。以下自由剪辑指引只适用于常规任务。"
@@ -85,6 +89,24 @@ for group in (workflow, status, drafts, jianying_audio, media, repeated_takes, c
         mcp.add_tool(tool)
 
 
+def production_server() -> FastMCP:
+    """The same tools, without freeform authoring, stock browsing or project discovery."""
+    server = FastMCP("JianyingTalkingHead", instructions=(
+        "只有本期实拍和题目时调用 produce_talking_head。只传 sources 和 episode_title，委托出片加 delivery='mp4'。"
+        "给实拍目录时省略 source_scope，继承此目录的本机许可。整片限制自有素材、禁联网才用 provided_only。"
+        "用户另行允许使用剪映库可传 workflow。核对 source_report 和审片提示。"
+        "缺候选才从本批原话核对事实，按返回的 intake_path 调 assemble_series_episode。"
+        "只用本地转写。交付前说明复核项，不自动发布。"
+    ))
+    for tool in (workflow.produce_talking_head, media.get_media_batch_context, workflow.assemble_series_episode,
+                 media.review_export):
+        server.add_tool(tool)
+    server.add_tool(status.get_production_capabilities, name="get_jianying_capabilities")
+    server.add_tool(desktop.export_episode_mp4, name="export_jianying_mp4")
+    server.add_tool(media.verify_local_dialogue, name="verify_audio_dialogue")
+    return server
+
+
 def _compile_episode_cli(arguments: list[str]) -> dict:
     from pathlib import Path
 
@@ -109,10 +131,22 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     if command in {"-h", "--help", "help"}:
         print("jianying-ai-mcp [tools [工具名] | call 工具名 [--args JSON | --args-file 文件] | serve-http [--port 端口]]\n"
-              "tools 和 call 可传 --url 连接本地 HTTP 服务。无子命令时启动 MCP stdio。\n"
+              "tools 和 call 可传 --url 连接本地 HTTP 服务。无子命令时启动 MCP stdio。serve-production 仅暴露口播生产与复核工具。\n"
+              "口播剪辑用 produce 实拍目录 原题 [--delivery trial|draft|mp4]，默认建稿，按目录继承素材许可。\n"
+              "本机口播素材许可用 episode-sources {show,allow,forget}，allow 可加 --pin-from。\n"
               "安装与验收命令有 setup [--whole-presenter]、doctor、self-test、openfilm-status、install-openfilm 和 compile-episode。")
         return
-    if command in {"tools", "call", "serve-http"}:
+    if command == "serve-production":
+        production_server().run(transport="stdio")
+        return
+    if command == "episode-sources":
+        from .episode_sources import configure
+        try:
+            print(json.dumps(configure(sys.argv[2:]), ensure_ascii=False, indent=2))
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        return
+    if command in {"tools", "call", "produce", "serve-http"}:
         from .client_cli import run_client, serve_http
         if command == "serve-http":
             serve_http(mcp, sys.argv[2:])

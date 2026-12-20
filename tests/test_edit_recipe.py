@@ -255,6 +255,8 @@ class RecipeTests(unittest.TestCase):
         def read(key):
             return json.loads(Path(paths[key]).read_text(encoding="utf-8"))
         stdio = read("stdio_config")["mcpServers"]["jianying-ai"]
+        production = read("production_config")["mcpServers"]["jianying-ai"]
+        self.assertEqual(production, {**stdio, "args": [*stdio["args"], "serve-production"]})
         vscode = read("vscode_config")["servers"]["jianying-ai"]
         codex = tomllib.loads(Path(paths["codex_config"]).read_text(encoding="utf-8"))["mcp_servers"]["jianying-ai"]
         for client in (stdio, vscode, codex):

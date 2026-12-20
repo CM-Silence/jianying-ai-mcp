@@ -6,33 +6,37 @@ from mcp.server.fastmcp import Context
 
 from ..capabilities import capability_report
 from ..config import Settings
+from ..desktop_runtime import headless_export_status
 from ..draft_crypto import crypto_status
 from ..narration import narration_status
 from ..managed_fonts import FONT_REVISION, font_path
 from ..openfilm import openfilm_status
 from ..openfilm_runtime import runtime_home
+from ..series_recipes import VERSION
 from ..speaker_matte import available as presenter_available
 from ..video_observer import observer_status
 from .common import run_tool
 
 
-def _capabilities(settings: Settings) -> dict[str, Any]:
+def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[str, Any]:
     browser = runtime_home() / "browsers"
     fonts = [font_path(False), font_path(True)]
     observer = observer_status(settings)
-    return {
-        "capabilities": capability_report(settings),
+    shared = {
+        "talking_head": {
+            "tool": "produce_talking_head", "recipe_version": VERSION,
+            "required": ["sources", "episode_title"], "mp4": {"delivery": "mp4"},
+            "source_scope": "只提供实拍时省略，继承本机目录许可。按 source_report 核对实际使用与降级。",
+        },
         "paths": {
             "draft_root": str(settings.draft_root),
             "work_root": str(settings.work_root),
             "jianying_exe": str(settings.jianying_exe) if settings.jianying_exe else None,
         },
-        "video_observer": observer,
-        "narration": narration_status(),
-        "encrypted_draft_reader": crypto_status(settings),
-        "openfilm": openfilm_status(settings),
         "installation": {
             "stdio_config": str(runtime_home() / "mcp-stdio.json") if (runtime_home() / "mcp-stdio.json").is_file() else None,
+            "production_config": (str(runtime_home() / "mcp-production.json")
+                                  if (runtime_home() / "mcp-production.json").is_file() else None),
             "ffmpeg": str(settings.ffmpeg_exe) if settings.ffmpeg_exe else None,
             "ffprobe": str(settings.ffprobe_exe) if settings.ffprobe_exe else None,
             "yt_dlp": str(settings.yt_dlp_exe) if settings.yt_dlp_exe else None,
@@ -41,6 +45,15 @@ def _capabilities(settings: Settings) -> dict[str, Any]:
             "managed_browser": str(browser) if (browser / "ready").is_file() else None,
             "font_revision": FONT_REVISION if all(path.is_file() for path in fonts) else None,
         },
+    }
+    if production_only:
+        return {**shared, "profile": "production", "headless_export": headless_export_status(settings)}
+    return {
+        **shared, "capabilities": capability_report(settings),
+        "video_observer": observer,
+        "narration": narration_status(),
+        "encrypted_draft_reader": crypto_status(settings),
+        "openfilm": openfilm_status(settings),
         "jianying_desktop": {
             "configured": settings.jianying_tool_exe is not None,
             "executable": str(settings.jianying_tool_exe) if settings.jianying_tool_exe else None,
@@ -53,6 +66,12 @@ def _capabilities(settings: Settings) -> dict[str, Any]:
 async def get_jianying_capabilities(ctx: Context) -> dict[str, Any]:
     """检测本机剪映、媒体工具和可选 OpenFilm 运行时。"""
     return await run_tool(ctx, ["读取本机配置", "返回可用能力"], _capabilities, threaded=True)
+
+
+async def get_production_capabilities(ctx: Context) -> dict[str, Any]:
+    """检查本机口播配方、转写、完整人物模型和后台导出能力。"""
+    return await run_tool(ctx, ["检查本机配置", "返回口播制作能力"],
+                          lambda s: _capabilities(s, production_only=True), threaded=True)
 
 
 TOOLS = (get_jianying_capabilities,)
