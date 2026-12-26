@@ -63,6 +63,49 @@ class SeriesMusic(TestCase):
         mono = np.repeat(song[:, :1], 2, axis=1)
         self.assertEqual(music._match(mono, mono+voice)["channel"], "mid")
 
+    def test_short_contacts_require_specific_timing_without_lowering_the_music_threshold(self):
+        sound, voice = self.signals()
+        sample = sound[:2400]
+        self.assertIsNone(music._match(sample, sample))
+        self.assertIsNotNone(music._match(sample, sample+voice[:2400], transient=True))
+        for absent in (sample*0, sample[::-1], sample*.02, np.roll(sample, 300, axis=0)):
+            self.assertIsNone(music._match(sample, absent, transient=True))
+
+    def test_check_actions_reuses_trim_and_window_and_keeps_time_of_missing_cue(self):
+        folder = self.root/"production"/"series"/"job-12345678"
+        folder.mkdir(parents=True)
+        path = folder/"action-turn.wav"
+        path.touch()
+        cues = [{"action": "turn", "start": a, "frames": 6, "impact": a+2, "volume": .5} for a in (0, 30)]
+        rows = [dict(material_id="turn", volume=.5, target_timerange=dict(start=i, duration=200000),
+                     source_timerange=dict(start=0, duration=200000)) for i in (0, 1000000)]
+        doc = {"materials": {"audios": [{"id": "turn", "path": str(path.resolve())}]},
+               "tracks": [{"type": "audio", "segments": rows}]}
+
+        def check():
+            (self.root/"draft_content.json").write_text(json.dumps(doc), encoding="utf8")
+            return music.check_actions(self.settings, self.root, "native.mp4", cues)
+
+        sample = self.signals()[0][:2400]
+        mix = np.zeros((music._RATE*2, 2), dtype="f")
+        mix[:2400] = sample*.5
+        with patch.object(music, "_samples", side_effect=[sample, mix]) as decode:
+            report = check()
+            self.assertEqual(decode.call_count, 2)
+            self.assertEqual(report["status"], "review")
+            self.assertEqual(report["confirmed"], 1)
+            self.assertIsNone(report["probes"][1]["match"])
+            self.assertEqual(report["probes"][1]["at_s"], 1.067)
+        mix[music._RATE:music._RATE+2400] = sample*.5
+        with patch.object(music, "_samples", side_effect=[sample, mix]):
+            self.assertEqual(check()["status"], "present")
+        rows[0]["visible"] = False
+        with patch.object(music, "_samples", side_effect=[sample, mix]):
+            self.assertEqual(check()["confirmed"], 1)
+        doc["materials"]["audios"][0]["path"] = str(self.root/"action-turn.wav")
+        with patch.object(music, "_samples", side_effect=AssertionError):
+            self.assertEqual(check()["status"], "review")
+
     def draft(self):
         path = self.root/"background-music.wav"
         path.touch()

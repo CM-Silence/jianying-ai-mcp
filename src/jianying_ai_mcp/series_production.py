@@ -21,8 +21,8 @@ Delivery = Literal["trial", "draft", "mp4"]
 def _handoff(result: dict) -> dict:
     """Keep decisions and recoverable outputs ahead of potentially long transcripts in text clients."""
     first = ("success", "status", "reason", "review_required", "next_action", "next_tool", "mp4_path",
-             "draft_path", "review_path", "review_error", "review_flags", "source_report", "listen",
-             "music_check", "additional_focus_times", "intake_path", "cue_sheet_path", "scene_review")
+             "draft_path", "review_path", "review_summary", "review_error", "review_flags", "source_report", "listen",
+             "music_check", "action_check", "additional_focus_times", "intake_path", "cue_sheet_path", "scene_review")
     return {**{key: result[key] for key in first if key in result}, **result}
 
 
@@ -45,7 +45,17 @@ def _check_dialogue(settings: Settings, output: str, exported: dict) -> tuple[li
         dialogue.append(batch)
         for cue in batch["checks"]:
             if cue["needs_manual_review"]:
-                listen.append({**words[cue["index"]], "reason": cue["review_reason"]})
+                row = {**words[cue["index"]], "reason": cue["review_reason"]}
+                evidence = cue.get("evidence") or {}
+                if all(type(m.get(k)) == int for m in (row, evidence) for k in ("start_ms", "end_ms")):
+                    # Include both observations. The second ASR may have attached the
+                    # first word to the preceding breath. Never move a subtitle on that alone.
+                    row["recognized_ms"] = [evidence["start_ms"], evidence["end_ms"]]
+                    row["listen_ms"] = [max(0, min(evidence["start_ms"], row["start_ms"])-180),
+                                        max(evidence["end_ms"], row["end_ms"])+180]
+                if cue["review_reason"] == "homophone_only" and evidence.get("matched_text"):
+                    row["alternate_reading"] = evidence["matched_text"]
+                listen.append(row)
     return dialogue, listen
 
 
@@ -60,10 +70,12 @@ def _review(settings: Settings, exported: dict) -> dict:
     issues = {key: review[key] for key in ("alternating_segments", "green_segments", "black_segments", "warnings")
               if review.get(key)}
     result = {"review_flags": issues, "review_args_path": exported["review_args_path"]}
-    if "music_check" in exported:
-        result["music_check"] = exported["music_check"]
-        if exported["music_check"]["status"] != "present":
-            issues["music"] = exported["music_check"]["reason"]
+    for kind in ("music", "action"):
+        key = kind + "_check"
+        if key in exported:
+            result[key] = exported[key]
+            if exported[key]["status"] != "present":
+                issues[kind] = exported[key]["reason"]
     try:
         dialogue, listen = _check_dialogue(settings, output, exported)
     except _REVIEW_ERRORS as exc:
@@ -74,6 +86,14 @@ def _review(settings: Settings, exported: dict) -> dict:
         if any(batch.get("transcript_status") in {"disabled", "unavailable"} for batch in dialogue):
             issues["dialogue_unavailable"] = True
             result["review_error"] = "本机转写不可用，需复听全部对白。"
+    result["review_summary"] = {
+        "completed": ["review_export"] + (["verify_audio_dialogue"] if dialogue and "review_error" not in result else []),
+        "frames_dir": review.get("review_dir"), "samples": len(review.get("frames", [])),
+        "audio": {k: review["audio"][k] for k in ("integrated_lufs", "true_peak_dbtp", "single_active_channel")
+                  if k in (review.get("audio") or {})},
+        "dialogue_checks": sum(len(batch["checks"]) for batch in dialogue), "relisten": len(listen),
+        "notice": "同一文件已完成的检查无需重复调用。按 review_path 中的本机抽帧、listen 和剪点复听，改剪或重导后重新核对。",
+    }
     file = Path(exported["review_args_path"]).with_name("review.json")
     try:
         with atomic_text_writer(file) as stream:
@@ -125,6 +145,8 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
         return _handoff({**response, **exported})
     if response.get("source_report", {}).get("music") and "music_check" not in exported:
         exported["music_check"] = {"status": "review", "reason": "草稿计划有配乐，但没有拿到本次成片的配乐核对结果"}
+    if response.get("source_report", {}).get("action_sounds") and "action_check" not in exported:
+        exported["action_check"] = {"status": "review", "reason": "草稿有动作声，未拿到成片核对结果"}
     response.update(status="exported", mp4_path=exported["output_path"],
                     to_mp4_s=round(perf_counter()-started, 3))
     response.update({k: exported[k] for k in ("review_notice", "additional_focus_times") if k in exported})
@@ -137,13 +159,20 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
         if response["review_flags"].get("alternating_segments"):
             response.update(success=False, status="motion_review_required",
                             next_action="检测到隔帧跳动，暂停播放与交付。检查 review_flags 对应时段。")
+        elif any(response["review_flags"].get(k) for k in ("green_segments", "black_segments")):
+            response.update(status="picture_review_required",
+                            next_action="检查 review_flags 标记的疑似黑场或绿屏。核实画面、对白和配乐后再交付。")
         elif "review_error" in response:
             response.update(status="review_incomplete", next_action="按本次 MP4 复查画面和原话，核对 review_error。")
         elif response["review_flags"].get("music") or response.get("source_report", {}).get("music_notice"):
             response.update(status="music_review_required",
                             next_action="配乐未取到或导出后未确认响度和同步。请核对来源回执、配乐轨和成片听感。")
+        elif response["review_flags"].get("action"):
+            response.update(status="action_review_required",
+                            next_action="动作声未全部确认。按 action_check 和 scene_review 的动作落点复听成片。")
         else:
-            response["next_action"] = ("按 source_report 核对素材来源与降级，按 scene_review、review_path、listen 审看成片并复听。"
+            response["next_action"] = ("画面和对白已自动检查，同一文件无需再调复核工具。按 source_report 核对来源与降级，"
+                                       "按 scene_review、review_path、listen 审看成片并复听。"
                                        "不得将技术完成当作发布签收。")
     response["total_s"] = round(perf_counter()-started, 3)
     return _handoff(response)

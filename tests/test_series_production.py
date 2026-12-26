@@ -154,8 +154,22 @@ class ProductionClientTest(TestCase):
         self.assertLess(list(result).index("mp4_path"), list(result).index("candidate_form"))
         self.assertTrue(result["review_required"])
         self.assertEqual(result["listen"][0]["reason"], "homophone_only")
+        self.assertEqual(result["review_summary"]["completed"], ["review_export", "verify_audio_dialogue"])
+        self.assertEqual(result["review_summary"]["relisten"], 1)
         self.assertTrue(Path(result["review_path"]).is_file())
         self.assertGreaterEqual(result["total_s"], result["to_mp4_s"])
+
+    def test_listen_window_covers_both_clocks_without_changing_the_caption(self):
+        self.export["dialogue_args_paths"] = [self.args(
+            "voice", expected=[dict(text="上新", start_ms=2200, end_ms=3100)])]
+        self.dialogue.return_value = {"checks": [dict(
+            index=0, needs_manual_review=True, review_reason="homophone_only",
+            evidence=dict(start_ms=1710, end_ms=3040, matched_text="上心"))]}
+        result = self.run_production(delivery="mp4")
+        self.assertEqual(result["listen"], [dict(text="上新", start_ms=2200, end_ms=3100,
+                         recognized_ms=[1710, 3040], listen_ms=[1530, 3280], alternate_reading="上心",
+                         reason="homophone_only")])
+        self.assertTrue(result["review_required"])
 
     def test_mismatched_review_instructions_keep_draft_and_export_but_stop_checks(self):
         self.export["review_args_path"] = self.args("foreign", media_path="other.mp4")
@@ -175,6 +189,28 @@ class ProductionClientTest(TestCase):
         self.assertEqual(self.run_production(delivery="mp4")["status"], "review_incomplete")
         self.export["dialogue_args_paths"] = []
         self.assertEqual(self.run_production(delivery="mp4")["status"], "review_incomplete")
+
+    def test_picture_warning_survives_completed_dialogue_checks(self):
+        for issue in ("black_segments", "green_segments"):
+            self.frames.return_value = {issue: [{"start": 1}]}
+            report = self.run_production(delivery="mp4")
+            self.assertEqual(report["status"], "picture_review_required")
+            self.assertIn(issue, report["review_flags"])
+            self.assertTrue(report["review_required"])
+            self.assertTrue(report["mp4_path"])
+
+    def test_action_track_requires_an_export_probe_and_surfaces_the_missing_contact(self):
+        self.assembly["source_report"] = {"action_sounds": ["slide"]}
+        self.assertEqual(self.run_production(delivery="mp4")["status"], "action_review_required")
+        self.export["action_check"] = {"status": "review", "reason": "有动作声未确认",
+                                       "probes": [{"action": "slide", "at_s": 5., "match": None}]}
+        result = self.run_production(delivery="mp4")
+        self.assertIn("action", result["review_flags"])
+        self.assertEqual(result["action_check"]["probes"][0]["at_s"], 5.)
+        self.export["action_check"] = {"status": "present"}
+        result = self.run_production(delivery="mp4")
+        self.assertNotIn("action", result["review_flags"])
+        self.assertTrue(result["review_required"])
 
     def test_motion_warning_and_export_failure_are_never_green(self):
         self.render.return_value = {"success": False, "status": "manual_export_required"}

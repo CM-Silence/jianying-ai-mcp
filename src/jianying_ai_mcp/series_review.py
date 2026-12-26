@@ -10,6 +10,7 @@ from .export_review import MAX_REVIEW_FRAMES
 from .file_io import atomic_text_writer
 from .production_graphics import create_output_folder
 from .series_assembly import FPS
+from .series_scene_review import landed_sounds
 
 
 def _save(path: Path, value: dict) -> str:
@@ -66,6 +67,7 @@ def _focus(lock, receipt):
         times.extend(edge["program_s"] for edge in scene.get("edge_watch", {}).values() if "program_s" in edge)
         times.extend(sound["at_s"] for sound in scene.get("sounds", []))
     times.extend(sound["at_s"] for sound in scenes.get("label_sounds", []))
+    times.extend(item.get("impact_s", item["start_s"]+.5) for item in scenes.get("motion", []))
     times.extend(c["at"] for c in checks.get("listen", []))
     for row in checks.get("decision_windows", []):
         times.extend([row["start_s"] + .2, row.get("action_cue_s")])
@@ -84,6 +86,8 @@ def prepare_export(folder: Path, lock: dict, receipt: dict) -> dict:
             "dialogue": _dialogue(lock["timeline"], receipt["caption_readback"])}
     if "music_mix" in lock:
         plan["music_mix"] = lock["music_mix"]
+    if marks := landed_sounds(receipt.get("speaker_review") or {}):
+        plan["actions"] = sorted(marks, key=lambda m: m["start"])
     _save(folder / "review-plan.json", plan)
     return {"export_args": args, "export_args_path": _save(folder / "export.json", args)}
 
@@ -106,11 +110,14 @@ def review_arguments(settings, draft: Path, job: str, output: str) -> dict:
     dialogue = [_save(dest / f"dialogue-{i//24+1}.json",
                       dict(media_path=output, transcription="local", expected=words[i:i+24]))
                 for i in range(0, len(words), 24)]
-    music = {}
+    audio = {}
     if "music_mix" in plan:
         from .series_music import check_export
-        music["music_check"] = check_export(settings, draft, output, plan["music_mix"])
-    return {"review_args_path": frames, "dialogue_args_paths": dialogue, **music,
+        audio["music_check"] = check_export(settings, draft, output, plan["music_mix"])
+    if plan.get("actions"):
+        from .series_music import check_actions
+        audio["action_check"] = check_actions(settings, draft, output, plan["actions"])
+    return {"review_args_path": frames, "dialogue_args_paths": dialogue, **audio,
             "additional_focus_times": plan["focus"][len(focus):], "review_required": True,
             "next_action": "用 review_args_path 调 review_export，逐个用 dialogue_args_paths 调 verify_audio_dialogue。"
                            "另看 additional_focus_times 的时点。核对实际画面并复听，导出成功仍需编辑签收。"}
