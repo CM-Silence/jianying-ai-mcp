@@ -399,16 +399,25 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
              and not proof and not override.picture else 0)
     # An explicitly shared topic may cross camera files in any format. Use the
     # same pose and pause checks even when no illustrative footage is available.
-    shared_splice = (not proof and not override.picture and override.illustration_policy == "story"
-                     and override.splice == "auto"
-                     and any(a.topic is not None and a.topic == b.topic and a.source.source_id != b.source.source_id
-                             for a, b in zip(ordered, ordered[1:])))
+    story = (not proof and not override.picture and override.illustration_policy == "story"
+             and override.splice == "auto")
+    shared_splice = story and any(
+        a.topic is not None and a.topic == b.topic and a.source.source_id != b.source.source_id
+        for a, b in zip(ordered, ordered[1:]))
+    # A case or correction can have an explicit subject change without a stock shot.
+    # A bare role change, another filename or a continuous camera run is insufficient.
+    topic_cuts = (story and override.scene_motion == "auto" and any(
+        a.topic is not None and b.topic is not None and a.topic != b.topic
+        and a.source.source_id != b.source.source_id and a.frames >= 54 and b.frames >= 54
+        and "result" not in (a.role, b.role) for a, b in zip(ordered, ordered[1:])))
     can_direct = (not card and not ops and override.captions != "plain" and
-                  (reviewed or steps or shared_splice
+                  (reviewed or steps or shared_splice or topic_cuts
                    or pick["recipe"] in ("choice_first", "rule_first", "boundary_first", "test_first")))
     motion = ("pair_reveal" if card else "speaker" if can_direct and override.motion != "still" else "still")
     if override.motion and override.motion != motion:
         raise NeedsReview("图卡与动效不兼容")
+    if override.motion_pins and motion != "speaker":
+        raise NeedsReview("当前配方没有可指定的主讲动效，请复核素材或取消动效指定")
     if override.pace == "adaptive" and (motion != "speaker" or picture != "camera"):
         raise NeedsReview("语速微调只用于全屏主讲，操作、补镜和图卡保留原速")
     captions = override.captions or ("plain" if ops else "focus")
@@ -433,6 +442,8 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
         modules["numbered_steps"] = steps
     if shared_splice and motion == "speaker":
         modules["matched_splice"] = True
+    if topic_cuts and motion == "speaker" and pick["recipe"] not in ("choice_first", "rule_first"):
+        modules["topic_cuts"] = True
     beats, inserts, audit = [], [], []
     cursor = 0
     for i, clip in enumerate(ordered):

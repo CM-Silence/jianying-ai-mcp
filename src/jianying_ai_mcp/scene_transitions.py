@@ -93,7 +93,7 @@ TRANSITIONS: dict[str, dict] = {
     "triptych": _spec("三联留幅", "editorial", "上下两幅反向滑离，中段停留一拍再向内收窄。",
                       17, 2, "division detail", .45),
     "survey_crop": _spec("取样裁框", "editorial", "四角取景标记向一处细节聚拢，裁框收成一个点。",
-                         15, 1, "detail return", .49),
+                         15, 1, "detail", .49),
     "index_tab": _spec("抽出索引", "editorial", "圆角页签先从右边缘显形，再牵引索引页斜向抽离。",
                        17, 2, "topic division", .53),
     "cut_grid": _spec("版面移交", "editorial", "大小不等的版块沿各自装订边收起，留出交错的负形。",

@@ -287,19 +287,27 @@ def _run(settings: Settings, folder: Path, lock: dict, dry_run: bool, *, replay=
                           next_action="按 caption_recheck 核对本批原句范围，优先使用完整候选或同义完整录次。"
                                       "保留判断和两边条件，无法安全换段就交编辑复核。不要改 SRT、草稿清单或绕开装配。")
     report = result.get("speaker_review")
-    if ok and (report or "scene_state" in lock) and lock.get("timeline") and lock["modules"]["picture"] == "camera":
+    if ok and (report or "scene_state" in lock or "motion_state" in lock) and lock.get("timeline") and lock["modules"]["picture"] == "camera":
         report = report or {}
         review = report_scenes(report, lock["timeline"][-1]["frames"][1], lock.get("illustrations", ()))
         lock["checks"]["scene_review"] = review
         actual = scene_state(report)
-        if replay and "scene_state" in lock and actual != lock["scene_state"]:
+        different = "scene_state" in lock and actual != lock["scene_state"]
+        changed_motion = lock.get("motion_state") != report.get("motion")
+        if replay and (different or changed_motion):
             ok = False
             summary["status"] = "scene_replay_review"
             result.update(success=False, status=summary["status"])
-            result["scene_replay_review"] = {"expected": lock["scene_state"], "actual": actual}
+            result["scene_replay_review"] = {"expected": lock.get("scene_state", []), "actual": actual}
+            if changed_motion:
+                result["scene_replay_review"]["motion"] = {"expected": lock.get("motion_state"),
+                                                           "actual": report.get("motion")}
             result["next_action"] = "本次编译的分镜与锁定记录不同，请检查抠像、构图或取色降级，不自动签收"
-        elif not replay and actual:
-            lock["scene_state"] = actual
+        elif not replay:
+            if actual:
+                lock["scene_state"] = actual
+            if report.get("motion"):
+                lock["motion_state"] = report["motion"]
         _save(folder / "lock.json", lock)
         if "illustrations" in report:
             report = {**report, "illustrations": [compact(s) for s in report["illustrations"]]}
@@ -435,6 +443,7 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                     "recipe": issue["recipe"], "plan_path": str(folder / "plan.json"),
                     "reason": issue["reason"], "draft_path": None}
         pick, spec, audit = selected
+        library = None
         if standalone:
             audit["source_policy"] = policy
             if policy.get("notice"):
@@ -445,8 +454,9 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                 if job.include_jianying and form.content_type == "decision":
                     resolved = enrich(settings, resolved, clips, audit, spec)
             else:
-                from .series_search import enrich
-                resolved = enrich(settings, resolved, clips, audit, spec)
+                from .series_search import Library, enrich
+                library = Library(settings, audit)
+                resolved = enrich(settings, resolved, clips, audit, spec, library=library)
             expanded = expanded.model_copy(update={"illustrations": resolved.illustrations,
                                                     "music": resolved.music, "action_sounds": resolved.action_sounds})
         if original_inputs:
@@ -456,17 +466,19 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         # A rejected illustration must not change timing, emphasis or the mix.
         fallback = None
         if (form.content_type != "decision" and audit["modules"]["motion"] == "speaker"
-                and not audit["modules"].get("numbered_steps") and not audit["modules"].get("matched_splice")
+                and not any(audit["modules"].get(k) for k in ("numbered_steps", "matched_splice", "topic_cuts"))
                 and job.overrides.illustration_policy == "story" and not job.overrides.motion
                 and job.overrides.pace != "adaptive"):
             fallback = deepcopy((spec, audit))
-        scene_notes = finish(settings, resolved, spec, audit, folder, recent=recent)
+        scene_notes = finish(settings, resolved, spec, audit, folder, recent=recent, library=library)
         if fallback and not audit.get("illustrations"):
             spec, audit = fallback
             audit["notes"].extend(scene_notes)
             audit["modules"]["motion"] = "still"
             audit["notes"].append("示意镜头均未采用，恢复本配方的原始语速、字幕和混音")
             finish(settings, resolved.model_copy(update={"illustrations": []}), spec, audit, folder, recent=recent)
+        if job.overrides.motion_pins and not audit.get("motion_direction"):
+            raise NeedsReview("素材降级后没有可承载指定动效的镜头，请复核或取消指定")
         if scene_history := audit.pop("scene_history", None):
             pick["signature"].update(scene_history)
         plan = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False)
@@ -529,7 +541,7 @@ def replay(settings: Settings, lock_path: str, *, dry_run: bool = True) -> dict:
         lock = _read(absolute_file(lock_path, "栏目配方记录"))
         if not isinstance(lock, dict) or lock.get("version") not in (
                 "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "1.9.1", "1.10",
-                "1.10.1", "1.11", "1.11.1", "1.11.2", "1.12", VERSION):
+                "1.10.1", "1.11", "1.11.1", "1.11.2", "1.12", "1.13", VERSION):
             raise NeedsReview("栏目配方版本不兼容")
         _safe_name(lock["episode"])
         if not all(k in lock for k in ("series", "recipe", "signature", "reason", "alternatives", "modules",

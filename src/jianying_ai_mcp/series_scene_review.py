@@ -95,17 +95,31 @@ def report_scenes(report, total, planned=()):
               for tag in report.get("marks", []) for m in tag.get("sound_marks", [])]
     if labels:
         result["label_sounds"] = labels
+    if motion := report.get("motion"):
+        result["motion"] = [{**item, "start_s": _clock(item["frames"][0]), "end_s": _clock(item["frames"][1]),
+                             **({"impact_s": _clock(item["impact"])} if "impact" in item else {})}
+                            for item in motion["placed"]]
+        if motion["omitted"]:
+            result["omitted_motion"] = motion["omitted"]
     return result
 
 
 def scene_state(report):
     """Keep the resolved picture choices, not detector scores or machine-local paths."""
-    pictures = [{k: s[k] for k in ("frames", "topic", "style", "move", "fallback", "creases", "caption_band",
+    pictures = [{k: s[k] for k in ("frames", "topic", "style", "move", "design", "transition", "accent",
+                              "fallback", "creases", "caption_band",
                               "omitted", "presenter_frames", "presenter_outline_px", "event", "opening_focus", "sound_marks",
                               "chip_side", "chip_starts", "chip_origins", "lead_frames", "desk_end", "board_side") if k in s}
                 for s in report.get("illustrations", [])]
     return pictures + [{k: t[k] for k in ("kind", "frames", "numbered_step", "sound_marks") if k in t}
                        for t in report.get("marks", []) if t.get("sound_marks") or t.get("numbered_step")]
+
+
+def landed_sounds(report):
+    """Only real, surviving contacts. A planned mark can lose its title or picture."""
+    groups = (report.get("illustrations", ()), report.get("marks", ()),
+              report.get("motion", {}).get("placed", ()))
+    return [m for group in groups for row in group if not row.get("omitted") for m in row.get("sound_marks", ())]
 
 
 def source_report(lock: dict, report: dict, ok: bool) -> dict:
@@ -116,7 +130,8 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
     assets = lock.get("stock", {}).get("assets", [])
     missing = [item["item"] for item in assets if item["status"] == "unavailable"]
     shown = [s for s in report.get("illustrations", []) if not s.get("omitted")]
-    sounds = [m["action"] for s in [*shown, *report.get("marks", [])] for m in s.get("sound_marks", [])]
+    motion = report.get("motion", {})
+    sounds = [m["action"] for m in landed_sounds(report)]
     marks = [m["kind"] for m in report.get("marks", [])]
     if not ok:
         status, reason = "review_required", "编译或回读未通过，先查看本次失败原因。"
@@ -142,6 +157,10 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
     if total := lock["modules"].get("numbered_steps"):
         actual = sum(bool(m.get("numbered_step")) for m in report.get("marks", []))
         result["step_display"] = "item" if actual == total else "caption"
+    if motion and ok:
+        result["motion"] = {"style": motion["style"],
+                            "placed": [s["bank"]+"."+s["id"] for s in motion["placed"]],
+                            "omitted": len(motion["omitted"])}
     if lock.get("music_mix"):
         result["music_mix"] = lock["music_mix"]
     selected = []
@@ -165,6 +184,8 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
                 for row in lock["timeline"]]
         content = [lock["recipe"], cuts, lock["modules"], report.get("camera"),
                    report.get("marks"), scene_state(report)]
+        if motion:
+            content.append(motion)
         if selected:
             content.append([(asset["item"], asset["sha256"]) for asset, row in zip(assets, selected, strict=True)
                             if row["used"]])

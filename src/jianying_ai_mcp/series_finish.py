@@ -554,6 +554,15 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
     if role == "condition" and boundary and texts[0].endswith(("?", "？")):
         stress.append(starts[0])
         hits.append(starts[0])
+        # Repeat a short spoken question only once the explanation has started.
+        # Never turn a condition into a positive assertion or an invented label.
+        if (job.overrides.illustration_policy == "story" and job.overrides.scene_motion == "auto"
+                and not row.get("insert") and 4 <= len(texts[0]) <= 11 and len(starts) >= 2
+                and not re.search(r"[，,。！!？?]", texts[0][:-1])):
+            stop = min(last, starts[1]+67, *(m["frame"] for m in row.get("subtopics", ())
+                                             if m["frame"] > starts[1]+1))
+            if stop-starts[1] >= 45:
+                tags.append({"kind": "condition", "at": starts[1], "end": stop, "text": texts[0]})
     if role == "claim":
         indices = [i for i, line in enumerate(texts) if any(t in line for t in terms)]
         if indices:
@@ -576,8 +585,13 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
         # Repeat only parallel, affirmative qualifications immediately before
         # the verdict. Never infer an implied benefit, number or recommendation.
         a, b = texts[-3:-1]
+        context = "".join(texts[-3:])
+        # ASR often returns both qualifications in a single sentence. Split
+        # only at a repeated verb, retaining the exact spoken words on both sides.
+        if joined := re.search(r"((懂|会|能|有|要)[\u4e00-\u9fff]{2,4})[，,]?(也\2[\u4e00-\u9fff]{2,4}?(?:的|[，,。]|$).*)$", b):
+            a, b = b[:joined.start(3)], joined[3]
         left = re.search(r"((懂|会|能|有|要)[\u4e00-\u9fff]{2,4})[，,。]?$", a)
-        if left and not re.search(r"不|无|没|未|少|避免|别|除|可能|或|[？?]", a + b + texts[-1]):
+        if left and not re.search(r"不|无|没|未|少|避免|别|除|可能|或|[？?]", context):
             right = re.match(r"也(" + left[2] + r"[\u4e00-\u9fff]{2,4}?)(?:的|[，,。]|$)", b)
             if right and right[1] != left[1]:
                 tags.append({"kind": "close", "text": left[1] + "  +  " + right[1],
@@ -594,7 +608,7 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
             "options": options, "stress": sorted(set(stress)), "hits": sorted(set(hits)), "tags": tags}
 
 
-def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=()) -> list[str]:
+def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=(), library=None) -> list[str]:
     """Finish the winning order and return the illustration decisions for an optional fallback."""
     timeline = audit["timeline"]
     beats = spec["beats"]
@@ -692,7 +706,9 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
         if total := audit["modules"].get("numbered_steps"):
             labelled = mark_steps(directions, total, timeline)
             audit["modules"]["step_display"] = "item" if labelled else "caption"
-        set_actions(job, spec, audit, folder, inputs)
+        from .scene_director import select_motion
+        select_motion(job, spec, audit, recent)
+        set_actions(job, spec, audit, folder, inputs, library=library)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
     if spec.get("bgm"):

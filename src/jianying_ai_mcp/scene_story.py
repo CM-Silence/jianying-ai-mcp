@@ -52,6 +52,13 @@ def _desk(folder, a, b, first, second, back, front):
     """The first example stays pinned as the second arrives. Neither label is invented."""
     x, mid = a["frames"]
     end = b["frames"][1]
+    if a.get("design"):
+        from .scene_designs import division
+        sample = dict(first)
+        if "opening_focus" in a:
+            sample["panel_rect"] = [v*2 for v in first["panel_rect"]]
+        still = _still(sample, mid-x-1).resize(tuple(first["panel_rect"][2:]), Image.Resampling.LANCZOS)
+        return division(folder, a, first, second, still, back, front)
     stage = _plate(folder, "table", {**first, "duration": _us(end)-_us(x)}, (540, 960), _table())
     back["桌面"].append(stage)
     n = mid-x
@@ -86,23 +93,26 @@ def _desk(folder, a, b, first, second, back, front):
     back["任务纸"].append(_card(folder, second, "secondary", incoming))
 
 
-def _depth(folder, clip):
+def _depth(folder, clip, *, cover_flats=False):
     """Extend the room underneath the presenter with a soft, colour-matched falloff."""
     x, y, w, h = clip["panel_rect"]
     sample = _still(clip, 0)
     env = sample.resize((36, 64), Image.Resampling.BILINEAR).resize((1080, 1920), Image.Resampling.BICUBIC)
     env = env.filter(ImageFilter.GaussianBlur(42))
     bottom = Image.blend(env, Image.new("RGB", env.size, "#1B1D25"), .59).convert("RGBA")
-    # Only this narrow overlap sits above the top scene. The person always sits above both.
+    # Enlarging a proscenium or lens otherwise pushes its lower edge through
+    # the blur. Extend the wash under it without introducing another seam.
     n = round(h*.30)
-    edge = bottom.crop((0, h-n, w, h))
+    edge = bottom.crop((0, h-n, w, bottom.height if cover_flats else h))
     t = np.linspace(0., 1., n)
-    edge.putalpha(Image.fromarray(np.uint8(255*t*t*(3-2*t))[:, None]).resize((w, n)))
+    alpha = Image.new("L", edge.size, 255)
+    alpha.paste(Image.fromarray(np.uint8(255*t*t*(3-2*t))[:, None]).resize((w, n)))
+    edge.putalpha(alpha)
     return (_plate(folder, "ambient", clip, (540, 960), bottom),
-            _plate(folder, "falloff", clip, (540, h-n/2), edge))
+            _plate(folder, "falloff", clip, (540, h-n+edge.height/2), edge))
 
 
-def _handoff(settings, folder, previous, last, current, base, falloff):
+def _handoff(settings, folder, previous, last, current, base, falloff, scene=None):
     """A travelling edge changes the room, never the person's pose or speech."""
     w, h = current["panel_rect"][2:]
     source = np.array(_still(previous, last))
@@ -114,8 +124,11 @@ def _handoff(settings, folder, previous, last, current, base, falloff):
     with Image.open(base["source"]) as raw, Image.open(falloff["source"]) as edge:
         desk = raw.convert("RGBA")
         desk.paste(Image.fromarray(view), (0, 0))
-        desk.alpha_composite(edge, (0, h-edge.height))
+        desk.alpha_composite(edge, (0, falloff["panel_rect"][1]))
     source = np.ascontiguousarray(np.asarray(desk)[:, :, 2::-1])
+    if scene and scene.get("transition"):
+        from .scene_bridges import bridge_layer
+        return bridge_layer(settings, folder, base, current["start"], source, scene["transition"])
     w, h = desk.size
     y, x = np.ogrid[:h, :w]
     dist = np.float32((x+.19*y)/(w+.19*h))
@@ -147,6 +160,9 @@ def _sample_cards(folder, clip, scene, front):
     else:
         # The 1.10 lock launched all chips from the original sample frame.
         points = [(u*w, v*h) for u, v in scene["samples"]]
+    if scene.get("design"):
+        from .scene_designs import palette
+        return palette(folder, scene, clip, points, front)
     width = min(151, round(574/len(colors)))
     starts = []
     for i, (rgb, (u, v)) in enumerate(zip(colors, points, strict=True)):
@@ -179,10 +195,14 @@ def layers(settings, folder, rows, clips):
         if style == "brief":
             _desk(folder, scene, rows[i+1]["speaker_scene"], clip, clips[i+1], back, front)
         if style in ("workroom", "workbench"):
-            base, falloff = _depth(folder, clip)
+            base, falloff = _depth(folder, clip, cover_flats=bool(scene.get("design")))
             back["景深"].append(base)
+            if scene.get("design"):
+                from .scene_designs import setting
+                setting(folder, scene, clip, back, front)
             if style == "workroom":
-                front["工作室展开"].append(unfolding_layer(settings, folder, clip, scene))
+                if not scene.get("design"):
+                    front["工作室展开"].append(unfolding_layer(settings, folder, clip, scene))
                 if scene.get("caption_band") == "above":
                     stop = rows[i+1]["speaker_scene"]["frames"][1]
                     height = round(UPPER_BAND[3])
@@ -195,18 +215,31 @@ def layers(settings, folder, rows, clips):
                 prev = rows[i-1]["speaker_scene"]
                 last = prev["frames"][1]-prev["frames"][0]-1
                 front["工位交接"].append(_handoff(settings, folder, clips[i-1], last, clip,
-                                                     back["景深"][-2], front["过渡光"][-1]))
-                n = scene["frames"][1]-scene["frames"][0]
-                y = 1-clip["clip"]["transform_y"]
-                _pose(clip, [(0, 1.042, 0, .042*y, 0, 1.), (n-1, 1., 0, 0, 0, 1.)])
+                                                     back["景深"][-2], front["过渡光"][-1], scene))
+                if not scene.get("design"):
+                    n = scene["frames"][1]-scene["frames"][0]
+                    y = 1-clip["clip"]["transform_y"]
+                    _pose(clip, [(0, 1.042, 0, .042*y, 0, 1.), (n-1, 1., 0, 0, 0, 1.)])
             front["过渡光"].append(falloff)
         if style == "palette" or style in DETAILS:
-            n = scene["frames"][1]-scene["frames"][0]
-            poses = [(0, .91, -.06, .008, -3., .0), (6, 1., 0, 0, 0., 1.),
-                     (n-8, 1., 0, 0, 0., 1.), (n-1, .946, -.018, .006, -1., 0.)]
-            back["取样纸"].append(_card(folder, clip, "corner", poses))
+            if scene.get("design"):
+                from .scene_designs import detail
+                detail(folder, scene, clip, back, front)
+            else:
+                n = scene["frames"][1]-scene["frames"][0]
+                poses = [(0, .91, -.06, .008, -3., .0), (6, 1., 0, 0, 0., 1.),
+                         (n-8, 1., 0, 0, 0., 1.), (n-1, .946, -.018, .006, -1., 0.)]
+                back["取样纸"].append(_card(folder, clip, "corner", poses))
             if style == "palette":
                 _sample_cards(folder, clip, scene, front)
+    # A legacy sample book may already have introduced some colour lanes.
+    if "比色底座" in front:
+        for name in [key for key in front if key.startswith("色票 ")]:
+            front[name] = front.pop(name)
+    # Later inserts can add new native flats. Keep the wash and full exposure above them.
+    if "工位交接" in front and any(key.startswith("景片") for key in front):
+        for name in ("过渡光", "工位交接"):
+            front[name] = front.pop(name)
     # The shade spans both backgrounds including their travelling edge.
     if shades:
         front["字幕衬光"] = shades

@@ -362,7 +362,7 @@ def film_advance(c):
 
 
 @_accent("场记合板", "frame", "斜纹板绕左铆钉打下，在横拍合拢时落音。", 24, 3,
-         ("action", "division"), .32)
+         ("action",), .32)
 def clapper_close(c):
     w = c.w
     c.fill(INK, _round(10, 18, w-10, 89, 5))
@@ -447,7 +447,7 @@ def bridge_span(c):
 
 
 @_accent("双板拼合", "route", "左右两片沿折口合拢，金青双边在中央咬合。", 25, 3,
-         ("division", "pair"), .34)
+         ("pair",), .34)
 def split_gate(c):
     w, m = c.w, c.mid
     gap = min(55, w*.12)*(1-c.land+c.out*.8)
@@ -741,7 +741,7 @@ def spring_release(c):
 
 
 @_accent("斜切换段", "action", "三条斜片沿不同方向擦入，拼成一条带斜杠的横幅。", 22, 3,
-         ("action", "division"), .35)
+         ("action",), .35)
 def cut_swipe(c):
     w = c.w
     for i, color in enumerate((TEAL, INK, BLUE)):

@@ -122,11 +122,27 @@ def _span(scene):
     return scene["frames"] if "frames" in scene else (scene["at"], scene["end"])
 
 
-def events(scene):
+def _recap(tag, plan):
+    if tag.get("kind") == "pair" and plan:
+        return next((s for s in plan.get("illustrations", ()) if s.get("style") == "delivery"
+                     and s.get("accent") and s["frames"][1] == tag["end"]), None)
+
+
+def events(scene, plan=None):
     """Program-frame contacts of the native gestures, independent of the attached sound."""
-    a, _ = _span(scene)
+    a, b = _span(scene)
     move = scene.get("move")
-    if scene.get("kind") == "choice" and scene.get("stagger") == 3:
+    if scene.get("bridge"):
+        from .scene_director import TRANSITIONS, impact
+        delay = impact(TRANSITIONS[scene["bridge"]]) if scene.get("bridge_role") == "return" else 0
+        yield "turn", a+delay
+    elif paired := _recap(scene, plan):
+        from .scene_director import title_contact
+        yield "press", a+title_contact(paired["accent"], b-a)
+    elif "kind" in scene and scene.get("accent"):
+        from .scene_director import title_contact
+        yield {"choice": "choice", "action": "stamp"}.get(scene["kind"], "press"), a+title_contact(scene["accent"], b-a)
+    elif scene.get("kind") == "choice" and scene.get("stagger") == 3:
         # The two options settle three frames apart, on the two notes in the same recording.
         yield "choice", a+7
     elif scene.get("kind") == "action":
@@ -138,7 +154,8 @@ def events(scene):
     elif move == "open_room":
         yield "fold", a+21
     elif move == "shift_desk":
-        yield "slide", a+6
+        from .scene_director import TRANSITIONS, impact
+        yield "slide", a+(impact(TRANSITIONS[scene["transition"]]) if scene.get("transition") else 6)
     elif move == "sample":
         yield "sample", a+scene["sample_frame"]+7
     elif move == "alternatives":
@@ -147,8 +164,24 @@ def events(scene):
             yield event["action"], a+event["at"]
 
 
-def set_actions(job, spec, audit, folder, inputs):
-    if not job.action_sounds or job.overrides.sound == "voice" or job.overrides.illustration_policy != "story":
+def _gestures(plan):
+    if plan.get("bridge"):
+        yield plan
+    yield from plan.get("illustrations", ())
+    yield from plan.get("tags", ())
+
+
+def set_actions(job, spec, audit, folder, inputs, *, library=None):
+    if job.overrides.sound == "voice" or job.overrides.illustration_policy != "story":
+        return
+    if (not job.action_sounds and not job.accent and library is not None
+            and audit.get("stock") is library.log):
+        # The very same contacts drive search, placement and readback. Don't
+        # acquire sound for a half pair or for scenes discarded by illustration.
+        needed = dict.fromkeys(k for p in spec["speaker_edit"] if p.get("continuous_framing")
+                               for s in _gestures(p) for k, _ in events(s, p))
+        job.action_sounds.update({k: hit for k in needed if (hit := library.sound(k))})
+    if not job.action_sounds:
         return
     cache, used = {}, {}
     previous_end = -FPS
@@ -156,10 +189,10 @@ def set_actions(job, spec, audit, folder, inputs):
         first, last = plan["frames"]
         if not plan.get("continuous_framing"):
             continue
-        scenes = [*plan.get("illustrations", []), *plan.get("tags", [])]
+        scenes = _gestures(plan)
         for scene in sorted(scenes, key=lambda s: _span(s)[0]):
             a, b = _span(scene)
-            for action, impact in events(scene):
+            for action, impact in events(scene, plan):
                 if not (asset := job.action_sounds.get(action)):
                     continue
                 if action not in cache:
@@ -201,7 +234,7 @@ def set_actions(job, spec, audit, folder, inputs):
 def attached_cues(cues, plans, index, warnings):
     """A copied beat can outlive its illustration. Leave manually authored sounds alone."""
     plan = plans[index] if isinstance(plans, list) and index < len(plans) else {}
-    marked = {mark["action"] for key in ("illustrations", "tags") for scene in plan.get(key, [])
+    marked = {mark["action"] for scene in _gestures(plan)
               for mark in scene.get("sound_marks", [])}
     retained = []
     for cue in cues:
@@ -221,21 +254,32 @@ def resolve_labels(plans, report, sounds, fps):
     """A planned title may be dropped for missing type or face clearance."""
     labels = {(s["kind"], *s["frames"]): s for s in (report or {}).get("marks", [])}
     for plan in plans:
+        if plan.get("bridge") and plan.get("sound_marks"):
+            actual = next((s for s in (report or {}).get("motion", {}).get("placed", ())
+                           if s["bank"] == "transition" and s["id"] == plan["bridge"]
+                           and s["frames"][0] <= plan["frames"][0] < s["frames"][1]), None)
+            resolve_actions([{**plan, "omitted": actual is None}], sounds, fps)
+            if actual:
+                actual["sound_marks"] = plan["sound_marks"]
         for tag in plan.get("tags", []):
             if tag.get("sound_marks"):
-                actual = labels.get((tag["kind"], tag["at"], tag["end"]))
-                resolve_actions([{**tag, "omitted": actual is None}], sounds, fps)
+                recap = _recap(tag, plan)
+                actual = (labels.get(("division", *recap["frames"])) if recap else
+                          labels.get((tag["kind"], tag["at"], tag["end"])))
+                if actual and (recap or tag).get("accent") != actual.get("accent"):
+                    actual = None
+                resolve_actions([{**tag, "omitted": actual is None}], sounds, fps, plan=plan)
                 if actual:
                     actual["sound_marks"] = tag["sound_marks"]
 
 
-def resolve_actions(scenes, sounds, fps):
+def resolve_actions(scenes, sounds, fps, *, plan=None):
     """Reject detached effects, and withdraw only the associated sound if a pair lost its foreground."""
     for scene in scenes:
         marks = scene.get("sound_marks", [])
         if not marks:
             continue
-        expected = dict(events(scene))
+        expected = dict(events(scene, plan))
         withdrawn = scene.get("omitted") or (scene.get("move") == "sample" and scene.get("fallback"))
         seen = set()
         for mark in marks:

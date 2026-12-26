@@ -838,12 +838,17 @@ def compile_video_timeline(
     placements = plan_broll(settings, broll, fps=fps, total_frames=current, width=width, height=height,
                             seen_stock_scenes=seen_stock_scenes)
     scenes, presenters = [], []
+    selected_motion = []
     if speaker_edit:
+        from .scene_director import validate_plan
+        selected_motion = validate_plan(speaker_edit)
         from .speaker_scenes import bind_scenes
         bind_scenes(speaker_edit, placements)
         # Hold on to rejected decisions for sound withdrawal and the editor's report.
         # Layout, pacing, serialization and native readback all need the same surviving list.
         scenes = [row["speaker_scene"] for row in placements if "speaker_scene" in row]
+        if selected_motion and (len(scenes) != len(placements) or layouts or video or text):
+            raise ProductionError("主讲动效不能与独立补镜、分屏、图卡或手工叠加层混用，请重新装配")
         if any(s["style"] == "workroom" for s in scenes):
             from .scene_presenter import foregrounds
             placements, presenters = foregrounds(settings, [(clip, mat.is_photo) for clip, mat in visual_data],
@@ -1012,6 +1017,12 @@ def compile_video_timeline(
                 if any(s.get("move") == "board" for s in scenes):
                     from .scene_depth import lift_boards
                     lift_boards(settings, tracks, placements, speaker_review)
+                if selected_motion:
+                    from .scene_bridges import compile_motion
+                    cuts, titles = compile_motion(settings, folder, speaker_edit, tracks, tags,
+                                                  speaker_review, selected_motion)
+                    tracks.extend(_lanes("video", "叙事转场", cuts))
+                    tracks.extend(_lanes("video", "题签动效", titles))
                 tracks.extend(_lanes("text", "口播题签", tags))
                 caption_safety = protect_captions(caption_items, tracks, width, height, cache=samples)
             else:

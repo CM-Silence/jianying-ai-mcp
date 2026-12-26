@@ -20,6 +20,7 @@ from .common import run_tool
 
 
 def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[str, Any]:
+    from ..scene_director import BANKS
     browser = runtime_home() / "browsers"
     fonts = [font_path(False), font_path(True)]
     observer = observer_status(settings)
@@ -27,6 +28,7 @@ def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[
         "package_version": __version__,
         "talking_head": {
             "tool": "produce_talking_head", "recipe_version": VERSION,
+            "motion_library": {bank: len(choices) for bank, choices in BANKS.items()},
             "required": ["sources", "episode_title"], "mp4": {"delivery": "mp4"},
             "source_scope": "只提供实拍时省略，继承本机目录许可。按 source_report 核对实际使用与降级。",
         },

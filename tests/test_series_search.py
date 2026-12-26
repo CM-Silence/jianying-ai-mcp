@@ -1,6 +1,7 @@
 """Different stories use the same scene treatments. No test downloads anything or needs a login."""
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -189,6 +190,34 @@ class CurrentLibrary(unittest.TestCase):
         self.assertEqual([x.resource_key for x in result.illustrations], ["100002", "100003"])
         self.assertIn("裁掉", self.audit["stock"]["assets"][0]["attempts"][0]["reason"])
         self.assertEqual(self.audit["library_groups"][0]["purpose"], "division")
+
+    def test_offline_reuses_only_a_verified_local_file_under_the_same_permission(self):
+        self.add("咖啡研磨", candidate(21, "手工研磨咖啡豆"))
+        path = Path(self.edit().illustrations[0].source)
+        self.get.reset_mock()
+        self.lookup.reset_mock()
+        with patch.dict(os.environ, JIANYING_STOCK_OFFLINE="1"), patch.object(
+                search, "parse_media_info", return_value={"media_info": {"display_width": 1920, "display_height": 1080}}):
+            self.assertEqual(self.edit().illustrations[0].source, str(path))
+            self.assertEqual(self.audit["stock"]["assets"][0]["via"], "cache")
+            self.audit["source_policy"] = {"source_scope": "provided_only", "library": "disabled"}
+            self.assertFalse(self.edit().illustrations)
+            self.audit["source_policy"] = {"source_scope": "workflow", "library": "search"}
+            path.write_bytes(b"altered")
+            self.assertFalse(self.edit().illustrations)
+        self.get.assert_not_called()
+        self.lookup.assert_not_called()
+
+    def test_incomplete_pair_releases_reservation_and_reuses_the_checked_download(self):
+        self.job = self.job.model_copy(update={"required_terms": {"claim": ["团队定标准", "个人做图"]}})
+        claim = clip("claim", "设计师团队定标准", "个人做图", "边界清楚")
+        self.add("设计团队", candidate(2, "设计团队讨论色板"))
+        group = plan_groups(self.job, [claim])[0]
+        library = search.Library(self.settings, self.audit)
+        self.assertFalse(library.group(group))
+        self.assertFalse(library.used)
+        self.assertFalse(library.group(group))
+        self.assertEqual(self.get.call_count, 1)
 
     def test_only_current_authorized_scope_can_search_and_no_operations_are_covered(self):
         self.audit["source_policy"] = {"source_scope": "provided_only", "library": "disabled"}

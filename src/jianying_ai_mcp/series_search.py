@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -94,11 +95,10 @@ def _verify_file(settings, kind: str, query: str, row: dict, *, local=False):
     identity = {"candidate_id": cid, "resource_key": row["resource_key"], "asset_type": kind,
                 "title": row["title"], "query": query}
     if local:
-        # A failed search may use only previously verified music from this work root.
-        # Never call the downloader (which itself may reconnect) on the offline path.
+        # The offline path never calls the downloader, even to probe its cache.
         digest = _digest(path)
-        if kind != "music" or json.loads(digest_file.read_text("utf8")) != {**identity, "sha256": digest}:
-            raise ValueError("剪映本机配乐记录变化")
+        if json.loads(digest_file.read_text("utf8")) != {**identity, "sha256": digest}:
+            raise ValueError("剪映本机素材记录变化")
         return path, digest, parse_media_info(settings, str(path))["media_info"]
     result = get_web_stock(settings, cid, open_login_if_needed=False)
     if result.get("status") in _RETRY:
@@ -125,17 +125,17 @@ def _verify_file(settings, kind: str, query: str, row: dict, *, local=False):
     return path, digest, result["media_info"]
 
 
-def _local_music(settings, query):
+def _verified_rows(settings, kind, query):
     root = settings.work_root.resolve() / "stock_web"
     folder = root / "episode_verified"
     if folder.resolve() != folder:
         return
-    for file in folder.glob("*.json"):
+    for file in sorted(folder.glob("*.json")):
         if not re.fullmatch("[0-9a-f]{32}", file.stem) or file.resolve() != file:
             continue
         try:
             saved = json.loads(file.read_text("utf8"))
-            if saved.get("asset_type") == "music" and saved.get("query") == query:
+            if saved.get("asset_type") == kind and saved.get("query") == query:
                 record = root / "candidates" / file.name
                 if record.resolve() == record:
                     row = json.loads(record.read_text("utf-8-sig"))
@@ -151,13 +151,18 @@ class Library:
     def __init__(self, settings, audit):
         self.settings = settings
         self.audit = audit
-        self.log = audit["stock"] = {"source": "jianying", "mode": "search", "assets": [],
-                                     "status": "review_before_publication"}
+        self.offline = os.environ.get("JIANYING_STOCK_OFFLINE") == "1"
+        self.log = {"source": "jianying", "mode": "search", "assets": [], "offline": self.offline,
+                    "status": "review_before_publication"}
         self.listed, self.files, self.used = {}, {}, set()
         self.blocked = None
 
     def _rows(self, kind, query):
         key = (kind, query)
+        if self.offline:
+            if key not in self.listed:
+                self.listed[key] = list(_verified_rows(self.settings, kind, query))
+            return self.listed[key]
         if self.blocked:
             raise ValueError(self.blocked)
         if key not in self.listed:
@@ -185,7 +190,7 @@ class Library:
         log = {"item": name, "type": kind, "attempts": attempts}
         self.log["assets"].append(log)
         for query in subject.queries:
-            local = False
+            local = self.offline
             try:
                 rows = self._rows(kind, query)
             except _ERRORS as exc:
@@ -194,7 +199,7 @@ class Library:
                 if kind != "music" or reason not in (_BLOCK | _RETRY) - {"authorization_required"}:
                     continue
                 local = True
-                rows = list(_local_music(self.settings, query))
+                rows = list(_verified_rows(self.settings, kind, query))
                 if not rows:
                     continue
             matches = [(key, row) for row in rows if (key := _rank(row, kind, subject, minimum)) is not None]
@@ -234,6 +239,7 @@ class Library:
 
     def group(self, group: Group):
         selected = []
+        reserved = self.used.copy()
         for index, shot in enumerate(group.shots):
             def picture(path, _digest, info, row):
                 detail = " ".join(row["title"].split())[:90]
@@ -254,6 +260,7 @@ class Library:
             asset = self.select("video", shot.subject.queries[0], shot.subject,
                                 4 if group.purpose == "setting" else 3, picture)
             if not asset:
+                self.used = reserved
                 if len(group.shots) > 1:
                     self.audit["notes"].append("成组镜头缺一侧，整组保留主讲")
                 return []
@@ -271,27 +278,10 @@ class Library:
         def sample(path, digest, _info, row):
             return ActionSound(source=str(path), resource_key=row["resource_key"], rights="cleared",
                                sample=sound_window(path, digest, action))
-        return self.select("sound", action, _PAPER if action in ("fold", "slide", "paper") else _TAP, .12, sample)
+        return self.select("sound", action, _PAPER if action in ("fold", "slide", "paper", "turn") else _TAP, .12, sample)
 
 
-def _contacts(job, clips, pictures, modules):
-    kinds = {item.explains.kind for item in pictures if item.explains}
-    if "division" in kinds:
-        yield "paper"
-    if "setting" in kinds:
-        yield "fold"
-        yield "slide"
-    if "palette" in kinds:
-        yield "sample"
-    if modules.get("numbered_steps"):
-        yield "press"
-    if len(job.required_terms.get("question", [])) == 3:
-        yield "choice"
-    if any(c.role == "evidence" and c.text.startswith("先") for c in clips):
-        yield "stamp"
-
-
-def enrich(settings, job, clips, audit, spec):
+def enrich(settings, job, clips, audit, spec, *, library=None):
     """No search for a protected demonstration, an editor's locked choice or a restricted source."""
     modules = audit["modules"]
     policy = audit["source_policy"]
@@ -307,7 +297,8 @@ def enrich(settings, job, clips, audit, spec):
     audio = job.overrides.sound != "voice"
     if not pictures and not audio:
         return job
-    library = Library(settings, audit)
+    library = library or Library(settings, audit)
+    audit["stock"] = library.log
     library.log["pictures"] = "search" if pictures else "editor"
     actions, music, bank = job.illustrations, job.music, job.action_sounds
     if pictures:
@@ -322,6 +313,4 @@ def enrich(settings, job, clips, audit, spec):
             if music:
                 spec["bgm"] = {"source": music.source, "volume": .16, "duck_volume": .10, "loop": False}
                 modules["sound"] = "ducked"
-        if not bank and not job.accent and modules["motion"] == "speaker":
-            bank = {k: s for k in _contacts(job, clips, actions, modules) if (s := library.sound(k))}
-    return job.model_copy(update={"illustrations": actions, "music": music, "action_sounds": bank})
+    return job.model_copy(update={"illustrations": actions, "music": music, "action_sounds": dict(bank)})

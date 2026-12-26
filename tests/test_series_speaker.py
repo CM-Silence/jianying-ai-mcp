@@ -146,6 +146,44 @@ class SemanticEditingTests(TestCase):
         self.assertNotIn("matched_splice", audit["modules"])
         self.assertEqual(audit["modules"]["motion"], "still")
 
+    def test_explicit_case_subjects_can_turn_without_stock_but_never_on_a_file_change_alone(self):
+        job = self.job.model_copy(update={"subject": "按月租", "title": "车队按月租的结果"})
+        facts = [dict(role="result", source_id="a", first=3, topic=1),
+                 dict(role="evidence", source_id="a", first=4, topic=2),
+                 dict(role="claim", source_id="b", first=3, topic=3)]
+
+        def modules():
+            form = SeriesFacts(content_type="case", facts=facts)
+            clips = read_clips(self.settings, job, form)
+            pick = next(p for p in rank_recipes("case", clips, job.subject, []) if p["recipe"] == "outcome_first")
+            return build_spec(self.settings, job, clips, pick, "车队")[1]["modules"]
+
+        self.assertTrue(modules()["topic_cuts"])
+        self.assertEqual(modules()["motion"], "speaker")
+        job.overrides.scene_motion = "simple"
+        self.assertEqual(modules()["motion"], "still")
+        job.overrides.scene_motion = "auto"
+        facts[1].pop("topic")
+        self.assertEqual(modules()["motion"], "still")
+        job.overrides.motion_pins = {"transition.topic": "folio_curl"}
+        with self.assertRaisesRegex(NeedsReview, "可指定"):
+            modules()
+
+    def test_recap_accepts_a_spoken_pair_in_one_or_two_cues_but_keeps_negation(self):
+        def close(lines):
+            cues = [{"text": t, "start_ms": i*1800} for i, t in enumerate(lines)]
+            row = dict(role="condition", topic=2, join="new_topic", scene=2,
+                       frames=[200, 420], source_frames=[0, 220], continuous_source=False)
+            return [t["text"] for t in _direct(self.job, row, cues)["tags"] if t["kind"] == "close"]
+
+        self.assertEqual(close(["运量稳定", "可以找一个懂调度也懂得维修的人", "这样更合算"]),
+                         ["懂调度  +  懂得维修"])
+        self.assertEqual(close(["可以找一个懂调度", "也懂得维修的人", "这样更合算"]), ["懂调度  +  懂得维修"])
+        for text in ("并不需要", "或许要找", "没有必要找"):
+            self.assertEqual(close([text, "懂调度也懂得维修的人", "这样更合算"]), [])
+        self.assertEqual(close(["懂调度", "也懂调度", "这样更合算"]), [])
+        self.assertEqual(close(["懂调度", "也会维修", "这样更合算"]), [])
+
     def test_documented_topic_form_compiles_against_two_recordings(self):
         sample = Path(__file__).resolve().parents[1] / "examples/series/topic_form.json"
         form = SeriesFacts.model_validate_json(sample.read_text(encoding="utf-8"))

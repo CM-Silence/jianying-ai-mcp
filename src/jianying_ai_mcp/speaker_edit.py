@@ -150,6 +150,8 @@ def _camera(clip, plan, subject, previous):
 
     centre, height = edge(faces[-1], poses[-1])
     return {"centre": centre, "height": height, "entry": edge(faces[0], poses[0]),
+            "clear_edges": all(.216 <= .5 + (l-.5)*z + dx/2 and .5 + (r-.5)*z + dx/2 <= .784
+                               for l, _, r, _ in faces for _, z, dx, _ in poses),
             "end_pose": poses[-1][1:], "scale": [round(p[1], 4) for p in poses],
             "top": min(.5 + (t - .5) * z - dy / 2 for _, z, _, dy in poses for _, t, _, _ in faces),
             "bottom": max(.5 + (b - .5) * z - dy / 2 for _, z, _, dy in poses for _, _, _, b in faces)}
@@ -423,6 +425,11 @@ def direct(plans, tracks, captions, cache, width, height, fps, *, scenes=()):
             report["splices"].append(splice)
         report["camera"].append({"take": i, "frames": [a, b], "topic": plan["topic"], "join": plan["join"], "action": move,
                                  "scale": pose["scale"] if pose else []})
+        if pose:
+            report["camera"][-1]["clear_edges"] = pose["clear_edges"]
+            if plan.get("bridge_role") == "return":
+                centre, height_at_cut = pose["entry"]
+                report["camera"][-1]["entry_face"] = [centre, height_at_cut]
         for tag in plan["tags"]:
             begin, stop = tag["at"], tag["end"]
             span = stop - begin
@@ -541,7 +548,7 @@ def readback(content: dict, manifest: dict) -> dict:
     counts = {"pictures": 0, "labels": 0, "stems": 0, "keys": 0}
     for track in manifest["tracks"]:
         name = track["name"]
-        panel = name.startswith(("补充镜头", "白边人物", "分镜"))
+        panel = name.startswith(("补充镜头", "白边人物", "分镜", "题签动效 ", "叙事转场 "))
         if not panel and name not in ("主画面", "同题接话") and not name.startswith(("口播题签 ", "旁白 ", "音效 ")):
             continue
         rows = actual.get(name, [])

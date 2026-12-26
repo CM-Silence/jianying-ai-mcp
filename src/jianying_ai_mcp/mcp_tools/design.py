@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import Context
 from typing_extensions import NotRequired, TypedDict
@@ -32,8 +32,14 @@ def _rough_cut_issue(settings, spec):
     return None
 
 
-async def list_motion_recipes(ctx: Context) -> dict[str, Any]:
-    """列出可用的 HTML 动效配方及其数据字段和默认时长。"""
+async def list_motion_recipes(ctx: Context, category: Literal["html", "transition", "accent", "design"] = "html") -> dict[str, Any]:
+    """默认列出 HTML 配方。编辑可按转场、题签和分镜分类查看口播动作，生产由工具自动选配。"""
+    if category != "html":
+        from ..scene_director import catalogue
+        return await run_tool(ctx, ["读取口播动效"], lambda _settings: {
+            "category": category, "items": catalogue(category),
+            "usage": "仅供编辑审阅，按角色和风格选配。生产 Agent 只提交事实，勿传给 create_motion_clip。",
+        })
     return await run_tool(ctx, ["读取动效配方"], lambda _settings: {
         **list_recipes(), "production_guidance": making_guide("motion"),
     })

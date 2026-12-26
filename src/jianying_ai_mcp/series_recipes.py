@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-VERSION = "1.13"
+VERSION = "1.14"
 Content = Literal["decision", "tutorial", "case", "correction", "demo"]
 Role = Literal["question", "claim", "evidence", "condition", "step", "result", "myth", "operation", "cta"]
 Rights = Literal["cleared", "unknown", "denied"]
@@ -301,6 +301,9 @@ class Overrides(Record):
     card: Literal["none", "compare"] | None = None
     motion: Literal["still", "pair_reveal", "speaker"] | None = None
     scene_motion: Literal["auto", "simple"] = "auto"
+    motion_style: Literal["auto", "press", "optical", "stage", "workshop"] = "auto"
+    motion_variant: int = Field(default=0, ge=0, le=65535)
+    motion_pins: dict[str, str] = Field(default_factory=dict, max_length=15)
     illustration_policy: Literal["story", "legacy"] = "story"
     pace: Literal["original", "adaptive"] | None = None
     splice: Literal["auto", "cut"] = "auto"
