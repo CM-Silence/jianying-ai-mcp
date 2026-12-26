@@ -114,7 +114,7 @@ def _opening_evidence(source, cues, openings, retakes):
                 break
 
 
-def _write_batch_transcript(directory: Path, sources: list[dict], *, export_srt=False) -> dict:
+def _write_batch_transcript(directory: Path, sources: list[dict], *, export_srt=False, read=None) -> dict:
     target = directory / "transcripts.txt"
     total = 0
     unavailable = []
@@ -128,7 +128,7 @@ def _write_batch_transcript(directory: Path, sources: list[dict], *, export_srt=
             lines = []
             issue = None
             try:
-                cues = _read_transcript(source)
+                cues = (read or _read_transcript)(source)
                 if not cues:
                     issue = source.get("error") or source.get("transcript_warning")
                     if source.get("transcript_count") or source.get("transcript_status") == "unavailable":
@@ -194,13 +194,13 @@ def _source_summary(item: dict[str, Any]) -> dict[str, Any]:
     }}
 
 
-def _overview(sources: list[dict[str, Any]], char_budget: int) -> list[dict[str, Any]]:
+def _overview(sources: list[dict[str, Any]], char_budget: int, *, read=None) -> list[dict[str, Any]]:
     if not char_budget:
         return []
     available = [source for source in sources if source.get("transcript_count", 0)]
     char_per_cue = min(180, max(50, char_budget // max(1, min(24, len(available)))))
     selected = _spread(available, min(24, max(1, char_budget // char_per_cue)))
-    queues = [(source, _spread(_read_transcript(source), 3)) for source in selected]
+    queues = [(source, _spread((read or _read_transcript)(source), 3)) for source in selected]
     evidence = []
     remaining = char_budget
     for slot in range(3):
@@ -351,14 +351,26 @@ def analyze_media_batch(
     # Keep the full catalog locally. Only excerpts and path references enter the default response.
     catalog = directory / "batch.json"
     data = {"sources": items, "frames": frames}
+    # All views of *this* analysis use the same validated rows. Re-open the
+    # original reports at assembly time so an intervening edit is still caught.
+    transcripts = {}
+
+    def read(source):
+        sid = source["source_id"]
+        if sid not in transcripts:
+            transcripts[sid] = _read_transcript(source)
+        return transcripts[sid]
+
     onset_checks = []
     if episode_title:
-        from .series_onsets import question_onsets
+        from .series_onsets import apply_onsets, question_onsets
         for row in inputs:
             if row.get("transcript_source") != "whisper:local":
                 continue
-            changes = question_onsets(settings.ffmpeg_exe, row["media_path"], _read_transcript(row))
+            cues = read(row)
+            changes = question_onsets(settings.ffmpeg_exe, row["media_path"], cues)
             if changes:
+                apply_onsets(cues, changes)
                 row["question_onsets"] = changes
                 onset_checks.extend({"source_id": row["source_id"], **change} for change in changes)
         data["local_edit"] = {"title": episode_title, "include_jianying": policy["source_scope"] == "workflow"}
@@ -374,18 +386,18 @@ def analyze_media_batch(
         "transcript_cache_hits": sum(row.get("transcript_cache_hit", False) for row in inputs),
         "sources": [_source_summary(item) for item in items[:16]],
         "next_source_offset": 16 if len(items) > 16 else None,
-        "dialogue_evidence": _overview(items, transcript_chars),
+        "dialogue_evidence": _overview(items, transcript_chars, read=read),
         "asr_term_review": [{"source_id": item["source_id"], **issue} for item in items
                             for issue in item.get("asr_term_review", [])][:24],
         "asr_term_review_total": sum(len(item.get("asr_term_review", [])) for item in items),
         "preview_frames": frames,
-        **_write_batch_transcript(directory, items),
+        **_write_batch_transcript(directory, items, read=read),
     }
     if episode_title:
         from .series_intake import prepare_episode
         # Keep the next production call ahead of the (potentially very long)
         # media inventory. Editorial alternatives remain available in the transcript.
-        episode = prepare_episode(directory, data)
+        episode = prepare_episode(directory, data, read=read)
         episode["local_asr_context"] = asr_context
         if onset_checks:
             episode["question_onsets"] = onset_checks

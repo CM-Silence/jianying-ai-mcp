@@ -90,13 +90,15 @@ class ColdStart(TestCase):
         report = self.catalog["sources"][0]["analysis_report_path"]
         for scope in ("provided_only", "workflow", None):
             with (patch("jianying_ai_mcp.asset_batch.parse_media_info", return_value={"media_info": INFO}),
+                  patch("jianying_ai_mcp.asset_batch._read_transcript", wraps=_read_transcript) as read,
                   patch("jianying_ai_mcp.asset_batch.analyze_video",
                         return_value={"analysis_id": "new", "report_path": report, "transcript_status": "ready",
-                                      "transcript_total": 3}),
+                                      "transcript_total": 3, "transcript_source": "whisper:local"}),
                   patch("jianying_ai_mcp.series_search.get_web_stock", side_effect=AssertionError)):
                 result = analyze_media_batch(self.settings, [str(SOURCE)], episode_title="是否要买车",
                                              source_scope=scope, max_preview_frames=0)
             episode = result["episode"]
+            self.assertEqual(read.call_count, 1)
             self.assertEqual(episode["source_scope"], scope or "provided_only")
             self.assertEqual(episode["local_asr_context"], "本期主题为《是否要买车》。")
             intake = Intake.model_validate_json(Path(episode["intake_path"]).read_bytes())

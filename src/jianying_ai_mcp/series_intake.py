@@ -59,6 +59,11 @@ def _current_rows(intake):
                 yield src.source_id, n, cue
 
 
+def _candidate(rows, subject):
+    """Intake and subsequent verification must use identical priorities."""
+    return decision_candidate(rows, subject) or tutorial_candidate(rows, subject)
+
+
 def _candidate_key(job, candidate, rows):
     # Only this batch can reproduce the reference. All usable words and
     # clocks are bound, including alternate readings outside the selection.
@@ -72,7 +77,7 @@ def expand_candidate(job: Intake, resolved: Intake, request: SeriesFacts) -> Ser
     if job.batch_rights != "local_edit":
         raise ValueError("候选编号只适用于本批独立口播，编辑清单请直接交原话 facts")
     rows = list(_current_rows(resolved))
-    candidate = decision_candidate(rows, job.subject) or tutorial_candidate(rows, job.subject)
+    candidate = _candidate(rows, job.subject)
     if (not candidate or candidate["content_type"] != request.content_type
             or _candidate_key(job, candidate, rows) != request.candidate_id):
         raise ValueError("候选编号与本批原话或时码不符，请重新核对本期进料，或按原句手填 facts")
@@ -144,7 +149,7 @@ def _topic(title: str, lines: list[str]) -> str | None:
     return max(candidates, key=lambda w: (len(w), sum(w in t for t in lines)), default=None)
 
 
-def prepare_episode(directory: Path, catalog: dict) -> dict:
+def prepare_episode(directory: Path, catalog: dict, *, read=None) -> dict:
     """Only called on a newly analysed, explicitly requested local edit, never on batch lookup."""
     request = catalog["local_edit"]
     title = request["title"]
@@ -159,13 +164,13 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
                 omitted.append(sid)
                 continue
             try:
-                cues = _read_transcript(source)
+                cues = (read or _read_transcript)(source)
                 block, usable = [], []
                 for i, cue in enumerate(cues, 1):
                     line = cue["text"].strip()
                     review = cue.get("quality") == "review" or is_retake_marker(line)
                     if not review:
-                        usable.append(line)
+                        usable.append((sid, i, cue))
                     a, b = (_cue_clock(cue[k]) for k in ("start_ms", "end_ms"))
                     check = (f" [短段复核，原起点 {_cue_clock(cue['asr_start_ms'])}]"
                              if "asr_start_ms" in cue else "")
@@ -177,8 +182,7 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
                 omitted.append(sid)
                 continue
             out.write(f"[{sid}] {Path(source['media_path']).name}\n" + "\n".join(block) + "\n\n")
-            rows.extend((sid, i, cue) for i, cue in enumerate(cues, 1)
-                        if cue.get("quality") != "review" and not is_retake_marker(cue["text"]))
+            rows.extend(usable)
         lines = [(sid, i, cue["text"]) for sid, i, cue in rows]
         variants = _variants(lines)
         if variants:
@@ -202,7 +206,7 @@ def prepare_episode(directory: Path, catalog: dict) -> dict:
     path = directory / "intake.json"
     with atomic_text_writer(path) as stream:
         stream.write(intake.model_dump_json(indent=2, exclude_defaults=True))
-    if candidate := decision_candidate(rows, subject) or tutorial_candidate(rows, subject):
+    if candidate := _candidate(rows, subject):
         form = {"content_type": candidate["content_type"], "candidate_id": _candidate_key(intake, candidate, rows)}
         result["candidate_form"] = form
         # CLI and MCP both use the same typed arguments. These files contain
