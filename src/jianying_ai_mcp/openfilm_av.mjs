@@ -5,6 +5,18 @@ import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { writeFile } from 'node:fs/promises';
 
+async function capturePointFrame(page) {
+  // The pose is set by sample index. Retry only a transient loss of the
+  // Chromium compositor surface before appending any PNG to the stream.
+  try {
+    return await page.screenshot({omitBackground: true});
+  } catch (error) {
+    if (!error.message?.includes('Page.captureScreenshot): Unable to capture screenshot')) throw error;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    return page.screenshot({omitBackground: true});
+  }
+}
+
 async function transparentPoints(cli) {
   const {chromium} = createRequire(cli)('playwright-core');
   const chunks = [];
@@ -123,7 +135,7 @@ async function transparentPoints(cli) {
             set(selector, {opacity: text, transform: `translateY(${(1 - text) * .52}em)`});
           }
         }, {t: progress, style});
-        const png = await page.screenshot({omitBackground: true});
+        const png = await capturePointFrame(page);
         if (item.samples > 1) await writeFile(`point-${i}.pngstream`, png, {flag: frame === 0 ? 'w' : 'a'});
         if (frame === item.samples - 1) await writeFile(`point-${i}-hold.png`, png);
       }
