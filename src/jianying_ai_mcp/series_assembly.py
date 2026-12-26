@@ -416,7 +416,11 @@ def build_spec(settings: Settings, job: Intake, clips: list[Clip], pick: dict, n
     motion = ("pair_reveal" if card else "speaker" if can_direct and override.motion != "still" else "still")
     if override.motion and override.motion != motion:
         raise NeedsReview("图卡与动效不兼容")
-    if override.motion_pins and motion != "speaker":
+    # A library hit can still enable an eligible camera recipe after ranking.
+    # Reject hard conflicts now and check for an unfilled pin again after finish().
+    if override.motion_pins and (picture != "camera" or card or override.motion == "still"
+                                 or override.captions == "plain" or override.picture
+                                 or override.scene_motion == "simple" or override.illustration_policy != "story"):
         raise NeedsReview("当前配方没有可指定的主讲动效，请复核素材或取消动效指定")
     if override.pace == "adaptive" and (motion != "speaker" or picture != "camera"):
         raise NeedsReview("语速微调只用于全屏主讲，操作、补镜和图卡保留原速")

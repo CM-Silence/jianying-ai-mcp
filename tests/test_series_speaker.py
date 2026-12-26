@@ -166,8 +166,27 @@ class SemanticEditingTests(TestCase):
         facts[1].pop("topic")
         self.assertEqual(modules()["motion"], "still")
         job.overrides.motion_pins = {"transition.topic": "folio_curl"}
+        self.assertEqual(modules()["motion"], "still")  # No stock resolution yet.
+        job.overrides.motion = "still"
         with self.assertRaisesRegex(NeedsReview, "可指定"):
             modules()
+
+    def test_unmatched_pinned_action_cannot_silently_turn_into_a_static_draft(self):
+        cfg = replace(Settings.from_env(), work_root=self.root, draft_root=self.root / "draft")
+        if not cfg.ffmpeg_exe or not cfg.ffprobe_exe:
+            self.skipTest("需要 FFmpeg")
+        job = self.job.model_copy(update={"subject": "按月租", "title": "车队按月租的结果"})
+        job.overrides.motion_pins = {"design.division": "drafting_square"}
+        path = self.root/"job.json"
+        path.write_text(job.model_dump_json(), encoding="utf8")
+        form = SeriesFacts(content_type="case", facts=[
+            dict(role="result", source_id="a", first=3),
+            dict(role="evidence", source_id="a", first=4),
+            dict(role="claim", source_id="b", first=3)])
+        report = assemble(cfg, str(path), form, dry_run=True)
+        self.assertFalse(report["success"])
+        self.assertIn("指定动效", report["reason"])
+        self.assertIsNone(report["draft_path"])
 
     def test_recap_accepts_a_spoken_pair_in_one_or_two_cues_but_keeps_negation(self):
         def close(lines):

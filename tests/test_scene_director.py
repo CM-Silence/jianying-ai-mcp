@@ -77,15 +77,25 @@ class DirectorTests(unittest.TestCase):
         self.assertNotEqual(audit["modules"]["motion_style"], another["modules"]["motion_style"])
         for row in audit["illustrations"]:
             self.assertTrue(row.get("design"))
-        for v in range(80):
-            p, info = direct(motion_variant=v)
+        seen = {bank: set() for bank in BANKS}
+        for v in range(192):
+            clips = sequence()
+            # A longer return needs enough room before the next label. Exercise
+            # both dense and loose timing, with real steps and spoken questions.
+            clips[2]["tags"][0]["numbered_step"] = bool(v % 2)
+            if v % 3:
+                clips[2]["tags"][0].update(at=960, end=1026)
+            p, info = direct(clips, motion_variant=v)
             self.assertEqual(p[1]["illustrations"][0]["design"], p[1]["illustrations"][1]["design"])
             self.assertEqual(p[3]["illustrations"][0]["design"], p[3]["illustrations"][1]["design"])
             items = info["motion_direction"]["selections"]
             strong = [e["frames"][0] for e in items if e["energy"] == 3]
             self.assertTrue(all(y-x >= 360 for x, y in zip(strong, strong[1:])))
-            for ids in info["modules"]["motion_ids"].values():
+            for bank, ids in info["modules"]["motion_ids"].items():
+                seen[bank].update(ids)
                 self.assertFalse(any(a == b for a, b in zip(ids, ids[1:])), ids)
+        for bank, ids in seen.items():
+            self.assertEqual(ids, set(BANKS[bank]), bank)
 
     def test_no_visual_action_on_same_topic_splice_screens_or_protected_proof(self):
         for flag in (dict(continuous_source=True), dict(join="continue"), dict(topic=0),
