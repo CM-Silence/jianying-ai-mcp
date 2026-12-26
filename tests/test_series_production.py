@@ -171,6 +171,48 @@ class ProductionClientTest(TestCase):
                          reason="homophone_only")])
         self.assertTrue(result["review_required"])
 
+    def test_local_player_reuses_review_without_running_checks_again(self):
+        Path(self.video).touch()
+        self.export["dialogue_args_paths"] = [self.args(
+            "voice", expected=[dict(text="测试原话", start_ms=900, end_ms=2400)])]
+        self.dialogue.return_value = {"checks": [dict(
+            index=0, needs_manual_review=True, review_reason="homophone_only",
+            evidence=dict(start_ms=740, end_ms=2270, matched_text="测试异文"))]}
+        result = self.run_production(delivery="mp4")
+        page = Path(result["review_player_path"]).read_text(encoding="utf8")
+        self.assertIn("video.mp4", page)
+        self.assertIn("测试异文", page)
+        self.assertIn('"a": 0.56', page)
+        self.assertIn('"b": 2.58', page)
+        self.frames.assert_called_once()
+        self.dialogue.assert_called_once()
+        self.assertTrue(result["review_required"])
+        with patch("jianying_ai_mcp.series_player.write_player", side_effect=OSError("只读")):
+            second = self.run_production(delivery="mp4")
+        self.assertEqual(second["status"], "exported")
+        self.assertIn("review_player_notice", second)
+        self.assertTrue(Path(second["review_path"]).is_file())
+
+    def test_player_data_is_local_only_and_cannot_insert_html(self):
+        from jianying_ai_mcp.series_player import review_sections, write_player
+        path = self.root/"page.html"
+        for source in ("https://example.org/movie.mp4", "//host/share/file.mp4", "relative.mp4"):
+            with self.assertRaises(ValueError):
+                write_player(path, "题", [("片", source)], {})
+        title = "</script><img src=x>"
+        scenes = {"watch": [{"start_s": 2., "end_s": 5., "edge_watch": {
+            "loss": {"program_s": 3.5}, "reversal": {"program_s": 3.6}}}],
+            "motion": [{"start_s": 2., "end_s": 5., "name": title, "purpose": "题签", "id": "name"}]}
+        sections = review_sections({"action_check": {"probes": [{"at_s": .1, "match": None}]}}, [], scenes)
+        self.assertEqual(len(sections["画面"]), 1)
+        self.assertEqual(sections["声音"][0]["a"], 0)
+        self.assertEqual(sections["动效"][0]["b"], 5.5)
+        write_player(path, title, [("片", self.root/"# 甲.mp4")], sections)
+        page = path.read_text(encoding="utf8")
+        self.assertNotIn(title, page)
+        self.assertIn("%23%20", page)
+        self.assertNotIn("innerHTML", page)
+
     def test_mismatched_review_instructions_keep_draft_and_export_but_stop_checks(self):
         self.export["review_args_path"] = self.args("foreign", media_path="other.mp4")
         report = self.run_production(delivery="mp4")

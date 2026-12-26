@@ -221,7 +221,7 @@ async def produce_talking_head(
     trial 仅试编译，draft 新建可编辑草稿，mp4 另用后台引擎导出并在本机复核。均不覆盖、不发布。
     看 source_report 的素材范围、library_selections 实际采用和降级原因。按 candidate_facts、listen 和 review_path 复核。
     按 source_report.motion 查看实际动效。music_check 和 action_check 核对成片配乐与动作声。
-    review_summary.completed 中已完成的检查不必重跑。保留成片，按 review_flags 和 listen_ms 提示复听。
+    review_summary.completed 中已完成的检查不必重跑。附上 review_player_path 本机审片页，按 review_flags 和 listen_ms 复听。
     """
     return await run_tool(ctx, ["本机转写与核对事实", "按目录许可装配并返回本次结果"],
                           lambda s: produce(s, sources, episode_title, delivery=delivery, source_scope=source_scope),

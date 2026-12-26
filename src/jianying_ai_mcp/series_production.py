@@ -21,7 +21,8 @@ Delivery = Literal["trial", "draft", "mp4"]
 def _handoff(result: dict) -> dict:
     """Keep decisions and recoverable outputs ahead of potentially long transcripts in text clients."""
     first = ("success", "status", "reason", "review_required", "next_action", "next_tool", "mp4_path",
-             "draft_path", "review_path", "review_summary", "review_error", "review_flags", "source_report", "listen",
+             "draft_path", "review_path", "review_player_path", "review_summary", "review_error", "review_flags",
+             "source_report", "listen",
              "music_check", "action_check", "additional_focus_times", "intake_path", "cue_sheet_path", "scene_review")
     return {**{key: result[key] for key in first if key in result}, **result}
 
@@ -62,7 +63,7 @@ def _check_dialogue(settings: Settings, output: str, exported: dict) -> tuple[li
 _REVIEW_ERRORS = (KeyError, ValueError, TypeError, OSError, RuntimeError, IndexError)
 
 
-def _review(settings: Settings, exported: dict) -> dict:
+def _review(settings: Settings, exported: dict, *, title="口播成片", scenes=None) -> dict:
     """Preserve picture warnings even when the independent local speech check cannot run."""
     output = exported["output_path"]
     visual = _arguments(exported["review_args_path"], output)
@@ -101,6 +102,19 @@ def _review(settings: Settings, exported: dict) -> dict:
         result["review_path"] = str(file)
     except OSError as exc:
         result["review_error"] = str(exc)[:240]
+    # This convenience page is independent of the signed-off media and review data.
+    # A missing template or a player failure must never trigger a second export.
+    if Path(output).is_file():
+        from .series_player import review_sections, write_player
+        try:
+            sections = review_sections(result, listen, scenes or {}, exported.get("additional_focus_times", ()))
+            notice = "自动检查未完成，请查看复核记录并补审。" if result.get("review_error") else ""
+            if issues:
+                notice += "有待复核的画面或声音，请同时检查 review_flags。"
+            result["review_player_path"] = write_player(file.with_name("review.html"), title,
+                                                        [("本次成片", output)], sections, notice)
+        except _REVIEW_ERRORS as exc:
+            result["review_player_notice"] = "审片页未生成，仍可使用本次复核记录。" + str(exc)[:160]
     return {**result, "listen": listen}
 
 
@@ -151,7 +165,7 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
                     to_mp4_s=round(perf_counter()-started, 3))
     response.update({k: exported[k] for k in ("review_notice", "additional_focus_times") if k in exported})
     try:
-        response.update(_review(settings, exported))
+        response.update(_review(settings, exported, title=episode_title, scenes=response.get("scene_review")))
     except _REVIEW_ERRORS as exc:
         response.update(status="review_incomplete", review_error=str(exc)[:240],
                         next_action="成片已导出，自动复核未完成。对本次 MP4 调 review_export 并复听原话。")
@@ -172,7 +186,7 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
                             next_action="动作声未全部确认。按 action_check 和 scene_review 的动作落点复听成片。")
         else:
             response["next_action"] = ("画面和对白已自动检查，同一文件无需再调复核工具。按 source_report 核对来源与降级，"
-                                       "按 scene_review、review_path、listen 审看成片并复听。"
+                                       "用 review_player_path 定位片段，按 scene_review、review_path、listen 审看成片并复听。"
                                        "不得将技术完成当作发布签收。")
     response["total_s"] = round(perf_counter()-started, 3)
     return _handoff(response)

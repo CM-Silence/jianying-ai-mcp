@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>本机审片</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101722;color:#f0f3fb;font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1360px;margin:auto;padding:24px clamp(16px,4vw,60px)}
+header,.line,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:22px}
+small,.stamp,#clock{font:600 13px/1.4 Consolas,monospace;letter-spacing:.02em;color:#8be8d3}
+h1{margin:4px 0;font-size:clamp(22px,3vw,32px);line-height:1.25}
+#layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(360px,1fr);gap:clamp(18px,3vw,42px)}
+#viewer{position:sticky;top:12px;align-self:start}
+video{display:block;width:100%;height:min(70vh,860px);object-fit:contain;background:#080c12;border-radius:12px}
+.line{margin:14px 0 8px}
+#clock{margin-left:auto;font-size:16px}
+p{margin:10px 0 14px;color:#b8c6d9;font-size:14px}
+#notice{color:#ffdd9d}
+button{color:inherit;cursor:pointer;border:1px solid #354459;background:#1b2534;border-radius:9px;padding:9px 14px;font:inherit;font-size:14px}
+button:hover,button:focus-visible{border-color:#b4f0e1}
+button[aria-pressed=true]{background:#93eedb;border-color:#93eedb;color:#0b2928;font-weight:700}
+#tabs{padding-bottom:12px;border-bottom:1px solid #334058}
+#rows{display:grid;gap:9px}
+#rows button{text-align:left;display:grid;padding:14px 16px;gap:4px;font-size:16px}
+#rows button[aria-pressed=true]{background:#17323b;border-color:#61c4b3;color:#f1fffc}
+#rows span:last-child{font-size:13px;color:#b6c6da;font-weight:400}
+#rows b{overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:840px){main{padding:14px}#layout{grid-template-columns:1fr;gap:2px}#viewer{position:static}video{height:48vh}header{margin-bottom:14px}button{padding:8px 11px}}
+</style>
+<main>
+<header><div><small>JY &nbsp;/&nbsp; 本机审片</small><h1 id="title"></h1></div><nav id="films" aria-label="切换成片"></nav></header>
+<div id="layout">
+<section id="viewer">
+<video id="video" controls playsinline preload="metadata" aria-label="本次成片"></video>
+<div class="line">
+<button id="whole">整片播放</button><button id="loop" aria-pressed="false">循环选段</button>
+<button id="speed" aria-pressed="false">慢放 0.75×</button><span id="clock">00:00.00</span>
+</div>
+<p id="notice"></p>
+<p id="error" hidden>本地播放器未能加载文件。请用本机播放器打开对应 MP4，并按右侧时间核对。</p>
+</section>
+<section>
+<nav id="tabs" aria-label="复核类别"></nav>
+<p>点选时码播放该段。核对文字、声音与画面后再签收。此页仅供本机复核，不会发布或回写草稿。</p>
+<div id="rows"></div>
+</section>
+</div>
+</main>
+<script>
+const data=/* REVIEW */null;
+const el=id=>document.getElementById(id), video=el('video');
+let film=0, tab=Object.keys(data.sections)[0], current=null, loop=false, rate=1, pending=null;
+const pressed=(b,isOn)=>b.setAttribute('aria-pressed',String(isOn));
+function button(parent,label,click,on){
+  const b=document.createElement('button');
+  if(label)b.textContent=label;
+  b.onclick=click;pressed(b,on);parent.append(b);return b;
+}
+function clock(t){
+  const ticks=Math.max(0,Math.round(t*100));
+  return String(Math.floor(ticks/6000)).padStart(2,'0')+':'+String(Math.floor(ticks/100)%60).padStart(2,'0')+'.'+String(ticks%100).padStart(2,'0');
+}
+function play(){video.play().catch(()=>{});}
+function seek(t,autoplay){
+  if(video.readyState<1){pending={t,autoplay};return;}
+  video.currentTime=Math.min(t,video.duration);
+  video.playbackRate=rate;
+  if(autoplay)play();
+}
+video.onloadedmetadata=()=>{
+  if(pending){const p=pending;pending=null;seek(p.t,p.autoplay);}
+};
+video.onerror=()=>el('error').hidden=false;
+function loadFilm(n){
+  const t=video.currentTime||0,running=!video.paused;
+  film=n;video.pause();pending={t,autoplay:running};
+  el('error').hidden=true;video.src=data.films[film].url;
+  [...el('films').children].forEach((b,i)=>pressed(b,i===film));
+}
+function mark(){
+  [...el('rows').children].forEach((b,i)=>pressed(b,data.sections[tab][i]===current));
+}
+function draw(){
+  el('rows').replaceChildren();
+  if(!tab){el('tabs').hidden=true;return;}
+  [...el('tabs').children].forEach((b,i)=>pressed(b,Object.keys(data.sections)[i]===tab));
+  for(const row of data.sections[tab]){
+    const b=button(el('rows'),'',()=>{current=row;mark();seek(row.a,true)},current===row);
+    const time=document.createElement('span'),title=document.createElement('b'),note=document.createElement('span');
+    time.className='stamp';time.textContent=clock(row.a)+'  –  '+clock(row.b);
+    title.textContent=row.title;note.textContent=row.note;b.append(time,title,note);
+  }
+}
+function finish(){
+  if(!current)return;
+  if(loop)seek(current.a,true);
+  else{video.pause();current=null;mark();}
+}
+video.ontimeupdate=()=>{
+  el('clock').textContent=clock(video.currentTime);
+  if(current&&!video.seeking&&!video.paused&&video.currentTime>=current.b)finish();
+};
+video.onended=finish;
+el('whole').onclick=()=>{current=null;mark();seek(0,true)};
+el('loop').onclick=()=>{loop=!loop;pressed(el('loop'),loop)};
+el('speed').onclick=()=>{rate=rate===1 ? .75 : 1;video.playbackRate=rate;pressed(el('speed'),rate!==1)};
+el('title').textContent=data.title;document.title=data.title+' · 本机审片';
+el('notice').textContent=data.notice;
+data.films.forEach((x,i)=>button(el('films'),x.label,()=>loadFilm(i),i===0));
+el('films').hidden=data.films.length<2;
+for(const [key,rows] of Object.entries(data.sections)){
+  button(el('tabs'),key+'  '+rows.length,()=>{tab=key;draw()},key===tab);
+}
+draw();loadFilm(0);
+</script>
+</html>
