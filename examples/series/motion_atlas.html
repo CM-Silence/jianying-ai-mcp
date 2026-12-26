@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>口播动效图鉴 · 剪映 AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1efe8;color:#193335;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}body,button,select,input{font-family:system-ui,"Microsoft YaHei",sans-serif}button,select,input{border:1px solid #c5cdc6;font-size:14px;color:inherit;border-radius:7px;background:#fcfbf6;padding:9px 12px;min-height:42px;cursor:pointer}button:hover{border-color:#008477}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #ef9e2b;outline-offset:2px}button[aria-pressed=true],button.dark{color:#fdfbfa;background:#163d3b;border-color:#163d3b}header{display:flex;align-items:center;justify-content:space-between;padding:26px 0 18px;border-bottom:1px solid #ccd1c6;margin-bottom:20px}main{max-width:1540px;margin:auto;padding:0 clamp(14px,3.5vw,70px) 70px}h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3.4vw,39px);font-weight:810;letter-spacing:.045em;line-height:1.2}.eyebrow{font:bold 12px/1.75 ui-monospace,Consolas,monospace;color:#31756b;letter-spacing:.14em}.num{font-size:34px;font-weight:300;line-height:1.15;text-align:right}.sub{color:#536860;font-size:13px}.grid{display:grid;grid-template-columns:minmax(305px,370px) 1fr;align-items:start;gap:28px}aside{position:sticky;top:16px;background:#fffefa;border:1px solid #cdd3c7;border-radius:13px;overflow:hidden;box-shadow:0 4px 28px #25332807}.stage{background:#122b30;display:flex;align-items:center;justify-content:center;height:min(45vh,480px);min-height:245px}video{max-width:100%;width:100%;height:100%;object-fit:contain}aside section{padding:15px 19px}aside h2{font-size:22px;margin:5px 0 2px}aside p{margin-top:6px;font-size:14px}.actions,.bar,nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.actions{margin-top:13px}.actions button{min-height:36px;padding:6px 12px}.pill{display:inline-flex;align-items:center;font-size:12px;background:#e2eee5;color:#2b5e52;padding:4px 8px;border-radius:5px;margin:3px 4px 3px 0}nav button{font-weight:650}nav{margin-bottom:13px}.bar input{cursor:text;flex:1;min-width:125px}.bar select{max-width:175px}#pins{min-height:10px}#matches{margin:10px 0 0;border-radius:8px;background:#d8e8dc;padding:9px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px}#matches[hidden]{display:none}#matches button{min-height:31px;padding:4px 9px;white-space:nowrap}.group{display:flex;align-items:center;gap:9px;font-size:17px;margin:24px 0 10px}.group span{font:12px ui-monospace,monospace;color:#567769;border:1px solid #bbc8bb;border-radius:40px;padding:3px 8px}.cards{display:grid;gap:13px;grid-template-columns:repeat(auto-fill,minmax(151px,1fr))}button.card{display:block;text-align:left;background:#fffcf6;padding:0;overflow:hidden;border-radius:9px;border:1px solid #cbd2c9;color:#172e2d;transition:box-shadow .16s;min-width:0}.card img{width:100%;height:158px;object-fit:contain;display:block;background:#203b40}.card.accent img{height:auto;aspect-ratio:2.25}.card[aria-pressed=true],.card:hover{box-shadow:0 0 0 3px #117f70;border-color:#117f70}.card .copy{display:block;padding:10px 10px 12px}.card b{font-size:15px;display:block}.card em{display:block;font-size:12px;color:#487364;font-style:normal;margin-top:2px}.muted{font-size:13px;line-height:1.6;color:#536961;margin:11px 0}#key{display:block;overflow-wrap:anywhere;font:12px/1.65 ui-monospace,monospace;color:#526a63;margin-bottom:6px}footer{border-top:1px solid #cdd4c8;padding-top:16px;margin:32px auto}.help{background:#f6f3ea;border-radius:6px;padding:9px 10px;font-size:13px}#compat[hidden]{display:none}#nothing{padding:30px 15px} @media(max-width:780px){.grid{grid-template-columns:1fr;gap:19px}aside{position:relative;top:0}.stage{height:40vh}header{padding:16px 0}.cards{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}.num{font-size:23px}.copy b{font-size:14px}}
+</style>
+<main>
+<header><div><div class="eyebrow">JY &nbsp; / &nbsp; MOTION LIBRARY</div><h1>口播动效图鉴</h1></div><div><div id="stat" class="num"></div><div class="sub">当前匹配 / 全部动作</div></div></header>
+<div class="grid">
+<aside id="player">
+<div class="stage"><video id="demo" muted playsinline controls loop preload="metadata" aria-label="当前动作预览"></video></div>
+<section>
+<div class="eyebrow" id="kicker"></div>
+<h2 id="title"></h2>
+<span id="key"></span>
+<div id="tags"></div>
+<p id="describe"></p>
+<p id="usage" class="help"></p>
+<div class="actions"><button id="prev">上一个</button><button id="next">下一个</button><button id="speed">慢放 ½</button><button id="compat" class="dark">查看可搭配动作</button></div>
+</section>
+</aside>
+<div>
+<nav id="tabs" aria-label="动作类别"></nav>
+<div class="bar">
+<select aria-label="风格" id="look"><option value="">全部风格</option></select>
+<select aria-label="强度" id="level"><option value="">所有强度</option><option value="1">轻 · 1</option><option value="2">中 · 2</option><option value="3">强 · 3</option></select>
+<select aria-label="用途" id="use"><option value="">所有用途</option></select>
+<input type="search" id="term" placeholder="搜索动作名、描述或编号" aria-label="搜索"><button id="clear">清空筛选</button>
+</div>
+<div id="matches" hidden><span id="match-note"></span><button id="unpin">取消限定</button></div>
+<p class="muted">选中一个分镜，查看可搭配的转场和题签。实际装配还会核对原话、配图、间隔、人脸和字幕。用 ← → 浏览，空格暂停。</p>
+<div id="results"></div>
+</div>
+</div>
+<footer class="sub">本页用合成标尺图演示动作，人物占位用字母 A 表示。所有素材均在本地，示意视频无声。预览不反映实拍抠像质量、实际文字宽度或剪映最终混音。</footer>
+</main>
+<script>
+'use strict';
+const data=/* CATALOG */null;
+const $=id=>document.getElementById(id);
+const levels=['','轻','中','强'];
+const id=x=>x.bank+'-'+x.id;
+let tab='design',picked,filtered=[],pinned=null,slow=false;
+const play=()=>{$('demo').play().catch(()=>{})};
+function option(target,k,value){const o=new Option(value,k);$(target).add(o)}
+for(const [k,v] of Object.entries(data.looks))option('look',k,v);
+for(const v of new Set(data.items.flatMap(x=>x.uses)))option('use',v,v);
+for(const [k,v] of Object.entries({...data.types,'':'全部'})){
+ const b=document.createElement('button');b.dataset.k=k;b.textContent=v+'  '+data.items.filter(x=>!k||x.bank===k).length;
+ b.onclick=()=>{tab=k;if(k==='design')pinned=null;draw()};$('tabs').append(b);
+}
+function select(x,run=true){
+ if(!x)return;
+ picked=x;
+ const video=$('demo');video.poster=id(x)+'.jpg';video.src=id(x)+'.mp4';video.playbackRate=slow ? .5 : 1;
+ if(run)play();
+ $('title').textContent=x.name;$('key').textContent=x.bank+'.'+x.id;
+ $('kicker').textContent=x.type+'  /  '+x.group+'  /  '+levels[x.energy]+' '+x.energy;
+ $('describe').textContent=x.description;
+ $('tags').replaceChildren();
+ for(const u of x.uses){let a=document.createElement('span');a.className='pill';a.textContent=u;$('tags').append(a)}
+ let note=x.bank==='design'?({division:'整组要有两侧画面。进入与收起只选一处转场。',setting:'人物在最上层，第二个后景承接动作。预览展示前景展开。',detail:'小窗保留主讲。强动作用在实物变化上，避免同时换页。',palette:'须有实际取样点。色票飞出时不再叠题签或转场。'})[x.roles[0]]:
+ x.bank==='accent'?'字样为宽度示意。装配时保留可编辑文字，头顶空间不足时撤下。':
+ (x.ribbon?'先展示整幅转场，再展示同动作的两侧版本。':'需要真实画面。回主讲时会提前让出脸部。');
+ $('usage').textContent=(pinned&&x.compatible?x.compatible[pinned.id].map(k=>data.looks[k]):x.looks).join(' · ')+'。'+note;
+ $('compat').hidden=x.bank!=='design';
+ document.querySelectorAll('.card').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===id(x))));
+}
+function draw(){
+ const l=$('look').value,e=$('level').value,u=$('use').value,t=$('term').value.trim().toLowerCase();
+ filtered=data.items.filter(x=>(!tab||tab===x.bank)&&(!l||x.styles.includes(l))&&(!e||x.energy===Number(e))&&(!u||x.uses.includes(u))&&
+ (!pinned||x.compatible?.[pinned.id]&&(!l||x.compatible[pinned.id].includes(l)))&&
+ (!t||[x.name,x.id,x.description,x.group,...x.uses].join(' ').toLowerCase().includes(t)));
+ $('stat').textContent=filtered.length+' / '+data.items.length;
+ $('matches').hidden=!pinned;
+ if(pinned)$('match-note').textContent='已限定「'+pinned.name+'」同一页可用的动作';
+ for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.dataset.k===tab));
+ const groups=new Map();for(const x of filtered){let k=x.type+' · '+x.group;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(x)}
+ filtered=[...groups.values()].flat();
+ $('results').replaceChildren();
+ $('prev').disabled=$('next').disabled=!filtered.length;
+ if(!filtered.length){
+   if(pinned&&picked!==pinned)select(pinned,false);
+   $('demo').pause();
+   let tip=document.createElement('p');tip.id='nothing';
+   tip.textContent=pinned?'当前筛选下没有可与该分镜同页使用的动作。可先取消筛选，或只保留这个分镜。':'没有符合要求的动作，可以清空筛选。';
+   $('results').append(tip);return;
+ }
+ for(const [name,rows] of groups){
+   const h=document.createElement('h3');h.textContent=name;h.className='group';let n=document.createElement('span');n.textContent=rows.length;h.append(n);
+   const g=document.createElement('div');g.className='cards';$('results').append(h,g);
+   for(const x of rows){
+     const b=document.createElement('button'),im=new Image(),copy=document.createElement('span'),label=document.createElement('b'),meta=document.createElement('em');
+     b.className='card '+x.bank;b.dataset.key=id(x);im.src=id(x)+'.jpg';im.alt='';im.loading='lazy';
+     copy.className='copy';label.textContent=x.name;meta.textContent=levels[x.energy]+' · '+x.uses[0];copy.append(label,meta);b.append(im,copy);
+     b.onclick=()=>{select(x);if(matchMedia('(max-width:780px)').matches)$('player').scrollIntoView()};g.append(b)
+   }
+ }
+ if(!filtered.includes(picked)){select(filtered[0],!matchMedia('(prefers-reduced-motion: reduce)').matches)}
+ else document.querySelectorAll('.card').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===id(picked))));
+}
+function move(n){if(filtered.length)select(filtered[(filtered.indexOf(picked)+n+filtered.length)%filtered.length])}
+function reset(){for(const k of ['look','level','use','term'])$(k).value='';pinned=null}
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+$('compat').onclick=()=>{reset();pinned=picked;tab='';draw()};
+$('unpin').onclick=()=>{tab='design';picked=pinned;reset();draw();select(picked)};
+$('speed').onclick=()=>{slow=!slow;$('demo').playbackRate=slow ? .5 : 1;$('speed').textContent=slow?'恢复原速':'慢放 ½'};
+$('clear').onclick=()=>{reset();tab='';draw()};
+for(const k of ['look','level','use','term'])$(k).oninput=draw;
+document.addEventListener('keydown',ev=>{if(ev.target.matches('input,select,button,video'))return;
+ if(ev.key==='ArrowLeft')move(-1);if(ev.key==='ArrowRight')move(1);if(ev.code==='Space'){ev.preventDefault();if($('demo').paused)play();else $('demo').pause()}});
+draw();
+</script>
+</html>

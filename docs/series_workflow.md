@@ -1,10 +1,10 @@
-# 同栏目口播装配 · 1.13
+# 同栏目口播装配 · 1.14
 
 目标是尽快拿到一份可以按时间码审的首稿。主编先定栏目承诺、可用素材范围和权限。生产 Agent 核对原话，工具确定剪序和模块。每期只编译选中的版本。开场对照、视觉实验及规则更新留在开发期。
 
 **已有清单的栏目升级时**，原生产表单照用。旧条目缺 `explains` 会自动略过。编辑只给能回答具体问题的画面补登记。新片默认保留完整人物，子题切换沿用原机位。复刻旧片用原锁，沿用当时确定的镜头。
 
-[最小事实表](../examples/series/form.json) · [按主题选段](../examples/series/topic_form.json) · [进料示例](../examples/series/intake.json) · [编辑依据](series_research.md) · [开场对照](series_validation.md) · [口播与接话实验](series_speaker.md) · [动态分镜和示意素材](series_scenes.md)
+[最小事实表](../examples/series/form.json) · [按主题选段](../examples/series/topic_form.json) · [进料示例](../examples/series/intake.json) · [编辑依据](series_research.md) · [开场对照](series_validation.md) · [口播与接话实验](series_speaker.md) · [动态分镜和示意素材](series_scenes.md) · [动效分类、禁配与图鉴](series_motion.md)
 
 ## 从实拍开始
 
@@ -19,6 +19,7 @@
 命令行用 `--source-scope` 指定本次额外的来源要求。默认优先使用安装目录下的 `mcp-production.json`，没有时沿用标准配置。要明确工作区可加 `--config 本机配置路径`。同一次委托使用一种入口即可。
 
 - 完整候选来自本批原话。先看 `status`、`source_report`、`draft_path` 和 `mp4_path`。按 `candidate_facts`、`review_path`、`listen` 和 `additional_focus_times` 看成片与复听。保留 `review_required` 待编辑签收。遇到 `review_incomplete` 时按本次实际 MP4 补审，遇到 `motion_review_required` 暂停交付。遇到 `music_review_required` 时，先看 `source_report.music_notice` 和 `music_check`，保留已生成的草稿与成片。
+- 一键成片回执中的 `review_player_path` 是本机审片页。可按对白、动效、声音和画面定位、循环或慢放。它引用当前 MP4，需保留相对位置。页面缺失时仍可用 `review_path` 审片。完整成片的 `review_summary.completed` 记录已做检查，同一文件只补缺项。看 `source_report.motion` 的实际采用和撤下数量，`scene_review.motion` 与 `omitted_motion` 有动作时间和降级原因。遇到 `picture_review_required` 定位 `review_flags` 对应画面。遇到 `action_review_required` 看 `action_check.probes` 中 `match` 为空的时点并复听。近音异文保留原字，`listen_ms` 包含原字幕和二次识别的并集与气口。
 - 缺完整候选时停在 `review_required`，按 `next_action` 核对原题、原声和缺失的证据。可用该批 `cue_sheet_path` 与 `intake_path` 接着填[事实表](#agent-每期只交这些)。不重编台词，不去别的项目借稿。
 
 ### 栏目目录与剪映素材
@@ -64,7 +65,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 
 ### 从建稿到审片
 
-如需 MP4，独立口播建稿通过原生字幕回读后，按下面的次序传递参数。CLI 沿用同一份配置，每次把右栏指定的文件交给 `--args-file`。
+用分步入口建稿、还没导出 MP4 时，通过原生字幕回读后按下表传递参数。一键成片已包括导出和本地复核。CLI 沿用同一份配置，每次把右栏指定的文件交给 `--args-file`。
 
 | MCP 工具 | 参数文件 |
 | --- | --- |
@@ -72,7 +73,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | `review_export` | 导出回执的 `review_args_path`，含成片路径、动作和边缘抽检时点 |
 | `verify_audio_dialogue` | 导出回执的 `dialogue_args_paths`，每个文件调用一次。本机按原句核对原生字幕，仅合并同一句的分页 |
 
-生成参数不会触发审片或发布。另看 `additional_focus_times` 中未覆盖的抽检时点。手动修改草稿后，内容指纹不同就不再使用此前的对白表。有 `review_notice` 或没有配套参数时，沿用草稿名导出和按实际成片路径审片的流程。匹配文字仅用于定位，听感、近音字和人物遮挡仍要单独核实。
+分步导出会核对已计划的配乐和动作声。生成参数不会自行触发画面和对白检查，也不会发布。另看 `additional_focus_times` 中未覆盖的抽检时点。手动修改草稿后，内容指纹不同就不再使用此前的对白表。有 `review_notice` 或没有配套参数时，沿用草稿名导出和按实际成片路径审片的流程。匹配文字仅用于定位，听感、近音字和人物遮挡仍要单独核实。
 
 ### 独立验收
 
@@ -212,8 +213,8 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 2. 用原有 `plan_script(rough_cut_only=True)` 检查每种可用顺序。主题能否在首段落地优先。直接问答衔接困难时才考虑条件先行。再比较需复听的接话数、实证画面与图卡匹配情况。仍同等合适时，按最近三期同栏目、不同期号成功装配记录的开场、证据角色及呈现方式、收尾计重复分，最近一期权重最高，依次 3、2、1，最后按目录顺序。试编译只在批内模拟历史。重做同一期和复刻不挤占历史位置。实际签收另记。
 3. 仅对选中剪序执行完整 `plan_script → execute_script → publish_episode → compile_episode → build_manifest`。保留原模板的构图检查与源字幕校验。短完整问句按原话处理，不硬套库存场景的四秒下限。二选一按主题超过 4 秒、判断锚句超过 10 秒或单镜短于 1.5 秒提示复看，均不自动删片。
 4. 打开 `checks.listen`，优先连播每个 `at` 前后各一秒。`at` 是成片秒数，`left` 和 `right` 分别是两侧原片编号与源秒数。跨字幕警告只能定位到一拍时，列出两端供复听。再看 `checks.anchor_cues_s`、`joins`、`fast_captions` 与 `receipt_path`，在真机看主体、字幕、示范按钮和证据。`claim_s` 是被标为判断的原话开头，关键词时点是包含该词的字幕入点，二者都不等于听完或看懂。`success` 只说明请求的技术阶段完成，`review_required` 始终保留。批次中合法表单若缺事实，只阻止该期。结构错误先由 MCP 参数校验拒绝。
-5. `work_root/production/series/job-*/lock.json` 记录配方版本、表单、进料、模块、候选、排除原因、历史、成片帧与源帧、脚本和输入的 SHA-256。源帧和成片帧均左闭右开。`script_path` 与 `script_table_path` 可编辑，手改前复制。`replay_series_episode(lock_path=..., dry_run=false)` 支持 1.0 至 1.10.1，校验原件并用新名字写稿，不重选剪序。共用清单在装配时写入快照。带 `scene_state` 的锁还检查实际构图、人物区间、动作声、取色位置与降级结果，不符时返回 `scene_replay_review`。原件、脚本变化或版本不兼容时重新装配。复刻依赖本机字体、媒体和兼容运行时，不承诺不同机器的编码字节相同。
-6. 任何一步都不会替用户发布或覆盖旧稿。编辑签收后仍用现有 `export_jianying_mp4`，再用 `review_export` 核验时长、重点帧、黑绿帧和音频。若 `alternating_segments` 非空，先暂停播放和交付，按时码排查跳动。不要用 MP4 成功率代替首版直发率。历史和回执含本地原话与路径，留在本机。
+5. `work_root/production/series/job-*/lock.json` 记录配方版本、表单、进料、模块、候选、排除原因、历史、成片帧与源帧、脚本和输入的 SHA-256。源帧和成片帧均左闭右开。`script_path` 与 `script_table_path` 可编辑，手改前复制。`replay_series_episode(lock_path=..., dry_run=false)` 支持当前 1.14 和已发布的 1.0 至 1.13 锁格式，校验原件并用新名字写稿，不重选剪序。共用清单在装配时写入快照。带 `scene_state` 的锁还检查实际构图、人物区间、动作声、取色位置与降级结果。1.14 另存 `motion_direction` 的选配依据与 `motion_state` 的实际落轨。复刻不重新抽取动作。不符时返回 `scene_replay_review`。原件、脚本变化或版本不兼容时重新装配。复刻依赖本机字体、媒体和兼容运行时，不承诺不同机器的编码字节相同。
+6. 任何一步都不会替用户发布或覆盖旧稿。编辑签收后仍用现有 `export_jianying_mp4`，分步导出后再用 `review_export` 核验时长、重点帧、黑绿帧和音频。若 `alternating_segments` 非空，先暂停播放和交付，按时码排查跳动。不要用 MP4 成功率代替首版直发率。历史和回执含本地原话与路径，留在本机。
 
 同栏目默认用 `source_proxy=batch` 准备正向代理。在至少 8 个逻辑处理器且所有主画面为普通口播的机器上，最多同时处理两份不同源文件。同一文件内的多段、复杂画面、单源及较小机器走原串行路径。旧白边人物模式在至少 16 个逻辑处理器、至少 9 帧时可并行估计两帧的轮廓。完整主讲模式始终按源片顺序推理，仅对相邻帧的运动估计和边缘处理使用最多 4 个工作线程。人物缓存按原文件摘要、时段、模型和算法版本区分。自由剪辑仍默认 `auto`。
 

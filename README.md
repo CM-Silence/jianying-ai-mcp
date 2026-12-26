@@ -6,7 +6,7 @@
 
 适用于 WorkBuddy、Claude Code、VS Code、OpenCode、Codex 和其他支持本地 MCP 的客户端。把下面这段发给能运行本机 PowerShell 的 Agent。
 
-> 请按 https://github.com/CM-Silence/jianying-ai-mcp/blob/codex/cold-start-editing/README.md 的「给 AI 的安装指令」安装剪映 AI MCP v1.0.0。识别当前客户端，只为它接入 MCP，保留已有设置。启用完整人物模型，支持 Skill 时安装 jianying-ai-editor。实际调用 get_jianying_capabilities，分别报告本机服务、客户端加载、离线转写、人物模型和后台导出的状态。不要读取我的素材或更改素材库许可。
+> 请按 https://github.com/CM-Silence/jianying-ai-mcp/blob/codex/cold-start-editing/README.md 的「给 AI 的安装指令」安装剪映 AI MCP v1.0.0，使用当前分支的口播配方 1.14。识别当前客户端，只为它接入 MCP，保留已有设置。启用完整人物模型，支持 Skill 时安装 jianying-ai-editor。实际调用 get_jianying_capabilities，报告本机服务、客户端加载、离线转写、人物模型和后台导出状态，并核对 talking_head.recipe_version 与 motion_library。不要读取我的素材或更改素材库许可。
 
 **已有仓库** 在根目录运行通用安装命令，然后按[客户端配置表](#其他客户端)接入。所有客户端可共用同一套运行时。
 
@@ -27,16 +27,18 @@
 ```powershell
 $repo = Join-Path $HOME 'jianying-ai-mcp'
 if (Test-Path -LiteralPath $repo) { throw '目录已存在，请按下文检查已有安装' }
-git clone --branch v1.0.0 --depth 1 https://github.com/CM-Silence/jianying-ai-mcp.git $repo
+git clone --branch codex/cold-start-editing --depth 1 https://github.com/CM-Silence/jianying-ai-mcp.git $repo
 if ($LASTEXITCODE -ne 0) { throw '克隆失败，请检查网络、仓库权限和目标目录' }
 Set-Location -LiteralPath $repo -ErrorAction Stop
 .\install.ps1 -WholePresenter
 if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 ```
 
-成功后继续接入当前客户端。通用命令生成配置文件，不自动注册服务。标签检出显示 `detached HEAD` 属于正常现象。
+成功后继续接入当前客户端。通用命令生成配置文件，不自动注册服务。安装后检查 `talking_head.recipe_version` 为 `1.14`，`talking_head.motion_library` 中 `design`、`transition`、`accent` 各 40 项。记录 `git rev-parse HEAD` 方便复现。
 
-**已有仓库** 先在原目录检查 `git remote -v`、`git status -sb` 和 `git describe --tags --exact-match HEAD`。版本相符时复用。若本地版本不同，保留现有分支和修改，可将上面的目标改为新的空目录 `jianying-ai-mcp-v1.0.0`。切换安装位置后重新生成配置，核对客户端实际使用的路径。
+产品版本仍为 v1.0.0。上面的命令跟随当前开发分支。要复刻最初发布的版本，把克隆参数改成 `--branch v1.0.0`，该标签不含 1.14 配方。
+
+**已有仓库** 先在原目录检查 `git remote -v`、`git status -sb` 和 `git rev-parse HEAD`。分支和版本相符时复用。在当前开发分支且工作区干净时可用 `git pull --ff-only` 更新，再运行安装命令。若本地版本不同，保留现有分支和修改，可将上面的目标改为新的空目录 `jianying-ai-mcp-v1.0.0`。切换安装位置后重新生成配置，核对客户端实际使用的路径。
 
 `-WholePresenter` 从[上游发行页](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)下载约 15 MB 的人物模型并校验摘要，见[第三方说明](THIRD_PARTY_NOTICES.md)。无需人物分层时可省略。缺少模型时保留主讲原画。
 
@@ -148,7 +150,7 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 装配时，工具按口播中的具体动作检索剪映官方库。讲研磨就查磨豆动作，讲打包就查封箱或包装。先验权限、回执和实际画幅，再决定能否入镜。成对镜头缺一侧就保留主讲。即使没有补镜，适用的短题签和获准的配乐也能独立使用。制作过程中只向剪映发送通用检索词，团队原片、字幕、标题和抽帧留在本机。
 
-按 `source_report.library_selections` 的 `used` 看实际用到的素材，按 `music_check` 查看成片中的配乐检测。出现 `music_review_required` 时保留现有草稿和 MP4，复听提示时段。按 `candidate_facts`、`review_path` 和 `listen` 检查原话、分镜与接话。缺关键事实时停在本批 `intake_path`，核对 `cue_sheet_path` 后用 `assemble_series_episode` 补交[事实表](docs/series_workflow.md#agent-每期只交这些)。需在建稿前先审原话，用 `analyze_media_batch` 分步操作。只盘点时省略原题和素材范围。
+按 `source_report.library_selections` 的 `used` 看实际用到的素材，按 `music_check` 和 `action_check` 核对成片中的配乐与动作声。打开 `review_player_path` 指向的离线审片页，点击时码可播放、慢放或循环。查看 `review_summary.completed`，无需对同一文件重跑已完成的检查。复听用 `listen_ms`，缺失时看该句起止。按 `candidate_facts`、`review_path` 和 `listen` 检查原话、分镜与接话。缺关键事实时停在本批 `intake_path`，核对 `cue_sheet_path` 后用 `assemble_series_episode` 补交[事实表](docs/series_workflow.md#agent-每期只交这些)。需在建稿前先审原话，用 `analyze_media_batch` 分步操作。只盘点时省略原题和素材范围。
 
 本地制作权限仅限这批素材。独立口播跳过往期配方记录。剪映库只收到预置通用检索词，文件指纹或适用范围不符就弃用。发布前仍需确认使用权。见[从实拍开始](docs/series_workflow.md#从实拍开始)和[如何独立验收](docs/series_workflow.md#独立验收)。
 
@@ -156,7 +158,9 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 **按内容分镜。** 参考[两条录音的表单](examples/series/topic_form.json)。一条录音中途换问题，用 `subtopics` 标新问题的第一条源字幕。两条录音接着讲同一件事，共用 `topic`。先对照 `topics` 看内容顺序，再按 `checks.listen` 复听接话。研发记录包含[编辑依据](docs/series_research.md)、[开场对照](docs/series_validation.md)和[口播构图与接话实测](docs/series_speaker.md)。
 
-**这段话讲完了吗？** 配方 1.13 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。独立人物层默认加 24 像素平滑白边，按 1080 像素画布宽度换算。编号完整的教程可按原声出现步骤序号。没有合适示意画面时，可在结果字幕上方短暂保留原话中的条件。动作声只跟已核准的动作，取消动作也会撤下对应音效。
+**有哪些动效？** 配方 1.14 可选 40 个分镜、40 个转场和 40 个题签特效。全片保持一套视觉风格，按原话、素材、强度与读时筛选。改变录制文件不会自动换页。没有补镜时仍可使用合适的原话题签和话题转场。生产 Agent 不选动作、不写 HTML。按 `source_report.motion` 查看实际采用项。见[分组、禁配与离线动效图鉴](docs/series_motion.md)。
+
+**这段话讲完了吗？** 配方 1.14 把分工两侧留到小结，把条件与结果留在同一组画面。只有一句细节时用主讲旁的小窗或沿用原画。两种条件切换后景时，主讲、手势和原声连续。独立人物层默认加 24 像素平滑白边，按 1080 像素画布宽度换算。编号完整的教程可按原声出现步骤序号。没有合适示意画面时，可在结果字幕上方短暂保留原话中的条件。动作声只跟已核准的动作，取消动作也会撤下对应音效。
 
 栏目编辑可把[细节与变化](examples/series/illustrations.json)或[分工、条件、配色和动作声](examples/series/continuity.json)登记到 `illustration_catalog_path` 指定的本地清单。没有合适素材也能装配。生产 Agent 仍填同一份事实表，按 `checks.scene_review.watch` 复看新增信息、字幕和声音落点。详见[搭配规则与实测](docs/series_scenes.md)。
 
