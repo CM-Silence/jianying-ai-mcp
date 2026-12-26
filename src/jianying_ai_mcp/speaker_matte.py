@@ -71,7 +71,7 @@ def _network():
         raise NoPortraitDetected("本机无法加载时序人像模型") from exc
 
 
-def _infer(network, images):
+def _infer(network, images, *, warmup=8):
     """Reset memory per recording. Warm the first frame from the same side of the edit."""
     state = [np.zeros((1, 1, 1, 1), np.float32)] * 4
     names = [n.name for n in network.get_inputs()]
@@ -91,13 +91,17 @@ def _infer(network, images):
         return image, gray, (alpha[0, 0].clip(0, 1)*255).round().astype(np.uint8)
 
     images = iter(images)
-    first = list(islice(images, 8))
-    for frame in reversed(first[1:]):
-        infer(frame)
-    for frame in chain(first, images):
-        yield infer(frame)
+    first = deque(islice(images, warmup))
     if not first:
         raise NoPortraitDetected("主讲没有可读帧")
+    # Use only frames from this continuous answer. Release each buffered
+    # image as soon as it has run forwards, even on very long takes.
+    for frame in islice(reversed(first), len(first)-1):
+        infer(frame)
+    while first:
+        yield infer(first.popleft())
+    for frame in images:
+        yield infer(frame)
 
 
 def _temporal(current, left, right):
@@ -182,9 +186,9 @@ def _ordered(windows, workers):
             yield pending.popleft().result()
 
 
-def whole_frames(images, *, observe=None):
+def whole_frames(images, *, observe=None, warmup=8):
     """Yield the visible body in the original coordinates. Pass a new stream at every cut."""
-    predictions = iter(_infer(_network(), images))
+    predictions = iter(_infer(_network(), images, warmup=warmup))
     workers = min(4, (os.cpu_count() or 1)//4)
     for i, (image, left, alpha) in enumerate(_ordered(_windows(predictions), workers)):
         if observe is not None and left is not None:

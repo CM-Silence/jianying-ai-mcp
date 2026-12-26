@@ -57,7 +57,7 @@ def _check_face(image):
     return bool(region.size and np.mean(region >= 192) > .985)
 
 
-def _render(settings, folder, actor, outline_px=0):
+def _render(settings, folder, actor, outline_px=0, warmup=8):
     info = parse_media_info(settings, actor["source"])["media_info"]
     if info["type"] != "video" or info["display_width"]*16 != info["display_height"]*9:
         raise NoPortraitDetected("完整主讲分层需要原生竖屏实拍")
@@ -93,7 +93,7 @@ def _render(settings, folder, actor, outline_px=0):
     def layers(pipe):
         probes = {3, count//4, count//2, 3*count//4, count-4}
         previous = None
-        for i, image in enumerate(whole_frames(images(pipe), observe=track)):
+        for i, image in enumerate(whole_frames(images(pipe), observe=track, warmup=warmup)):
             if i in probes:
                 checks.append(_check_face(image))
             alpha = image[:, :, 3]
@@ -119,13 +119,15 @@ def _render(settings, folder, actor, outline_px=0):
     review = {"frames_checked": count, "face_probes": sum(checks), "edge_watch": peaks,
               "max_aligned_change": round(max_jump, 5), "model_hash": MODEL_HASH,
               "lower_area_range": [round(float(f(coverage)), 5) for f in (min, max)],
-              "outline_px": outline_px, "sha256": _digest(path)}
+              "outline_px": outline_px, "warmup_frames": min(warmup, count)-1, "sha256": _digest(path)}
     (folder/"review.json").write_text(json.dumps(review), encoding="utf8")
 
 
-def _foreground(settings, actor, *, outline_px=0):
+def _foreground(settings, actor, *, outline_px=0, warmup=8):
     # These paths can change between equivalent proxy builds. Key by the source's content.
     key = ["whole-v2", MODEL_HASH, _digest(Path(actor["source"])), actor["source_start"], actor["source_duration"]]
+    if warmup != 8:
+        key.extend(["backward-warmup", warmup])
     if outline_px:
         key.extend(["smooth-outline-v2", outline_px])
     cache = settings.work_root / "speaker_matte"
@@ -135,7 +137,7 @@ def _foreground(settings, actor, *, outline_px=0):
         with TemporaryDirectory(dir=cache) as tmp:
             stage = Path(tmp)/"stage"
             stage.mkdir()
-            _render(settings, stage, actor, outline_px)
+            _render(settings, stage, actor, outline_px, warmup)
             try:
                 stage.rename(dest)
             except OSError:
@@ -166,7 +168,8 @@ def foregrounds(settings, primary, rows):
         a, b = scene["frames"][0], partner["frames"][1]
         try:
             layer, review = _foreground(settings, _body_span(primary, a, b),
-                                        outline_px=scene.get("presenter_outline_px", 0))
+                                        outline_px=scene.get("presenter_outline_px", 0),
+                                        warmup=32 if scene.get("design") else 8)
         except (NoPortraitDetected, ProductionError, ImportError, OSError, ValueError, cv2.error) as exc:
             message = str(exc) if isinstance(exc, NoPortraitDetected) else "无法生成独立人物层"
             for part in (scene, partner):

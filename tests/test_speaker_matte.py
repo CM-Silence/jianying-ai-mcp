@@ -82,6 +82,10 @@ class WholePresenterTests(TestCase):
             shots = (np.full((8, 5, 3), n, np.uint8) for n in values)
             self.assertEqual([im[0,0,0] for im, _, _ in matte._infer(net, shots)], values)
         self.assertEqual(net.hits, [(3,0), (2,1), (1,2), (2,3), (3,4), (8,0), (7,1), (8,2)])
+        net = Model()
+        shots = (np.full((8, 5, 3), n, np.uint8) for n in range(40))
+        self.assertEqual([im[0,0,0] for im, _, _ in matte._infer(net, shots, warmup=32)], list(range(40)))
+        self.assertEqual([n for n, _ in net.hits[:31]], list(range(31, 0, -1)))
 
     def test_a_moving_tip_survives_and_a_one_frame_hole_is_filled(self):
         current = np.array([[255, 0, 0, 255, 0]], np.uint8)
@@ -166,6 +170,11 @@ class WholePresenterTests(TestCase):
             active, front = scene.foregrounds(None, camera, rows)
             self.assertEqual((active, front), (rows, [actor]))
             cut.assert_called_once()
+            self.assertEqual(cut.call_args.kwargs["warmup"], 8)
+            for row in rows:
+                row["speaker_scene"]["design"] = "studio_wings"
+            scene.foregrounds(None, camera, rows)
+            self.assertEqual(cut.call_args.kwargs["warmup"], 32)
         self.assertEqual(rows[1]["speaker_scene"]["presenter_frames"], [30, 150])
         with patch.object(scene, "_foreground", side_effect=NoPortraitDetected("无可用人物")):
             self.assertEqual(scene.foregrounds(None, camera, rows), ([], []))
