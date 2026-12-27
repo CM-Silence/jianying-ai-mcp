@@ -7,7 +7,7 @@ import re
 import shutil
 import sys
 import sysconfig
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.metadata import version
 from pathlib import Path
@@ -82,6 +82,22 @@ class Settings:
             jianying_stock_root=Path(os.environ["JIANYING_STOCK_ROOT"]).expanduser().resolve()
             if os.environ.get("JIANYING_STOCK_ROOT") else None,
         )
+
+
+def workspace_settings(settings: Settings, root: str | Path | None) -> Settings:
+    """Keep one project's outputs together without changing global settings."""
+    if root is None:
+        return settings
+    base = Path(root).expanduser()
+    if not base.is_absolute() or base.drive.startswith("\\\\"):
+        raise ValueError("工作目录必须是本机绝对路径")
+    base = base.resolve()
+    if base.drive.startswith("\\\\") or base == base.parent:
+        raise ValueError("请为本次剪辑指定本机独立文件夹")
+    work, drafts = (base / "work").resolve(), (base / "drafts").resolve()
+    if work != base / "work" or drafts != base / "drafts":
+        raise ValueError("工作与草稿子目录不能重定向")
+    return replace(settings, work_root=work, draft_root=drafts)
 
 
 def default_draft_root() -> Path:

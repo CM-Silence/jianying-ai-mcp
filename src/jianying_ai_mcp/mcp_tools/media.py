@@ -10,6 +10,7 @@ from ..broll_library import (Availability, SourcePool, bind_stock_selection, get
                              search_broll_shots as search_shots, stock_inventory)
 from ..audio_production import master_video_audio as make_audio_master
 from ..audio_production import verify_audio_dialogue as verify_dialogue
+from ..config import workspace_settings
 from ..export_review import review_export as inspect_export
 from ..media_info import parse_media_info as probe_media_file
 from ..media_prepare import prepare_media_assets as prepare_assets
@@ -171,16 +172,19 @@ async def review_export(
     max_frames: int = 12,
     target_loudness: float | None = None,
     focus_times: list[float] | None = None,
+    workspace: str | None = None,
 ) -> dict[str, Any]:
     """逐帧筛查黑绿场和隔帧跳动，另抽检首尾和中间帧。alternating_segments 非空时暂停播放和交付。
 
     将 summary_review.cards 每页的 review_at_s 传入 focus_times，核对实际片尾。
+    独立工作区另行抽检时沿用同一 workspace，抽帧保存在其 work/export_reviews 内。
     """
     return await run_tool(
         ctx,
         ["检查本地成片", "返回隔帧跳动、抽帧、黑绿场和响度"],
         lambda settings: inspect_export(
-            settings, media_path, start=start, end=end, max_frames=max_frames, target_loudness=target_loudness, focus_times=focus_times,
+            workspace_settings(settings, workspace), media_path, start=start, end=end,
+            max_frames=max_frames, target_loudness=target_loudness, focus_times=focus_times,
         ),
         threaded=True,
     )

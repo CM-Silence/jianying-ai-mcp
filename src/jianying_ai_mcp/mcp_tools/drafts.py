@@ -6,6 +6,7 @@ from typing import Any
 
 from mcp.server.fastmcp import Context
 
+from ..config import workspace_settings
 from ..draft_ops import (
     ManifestError,
     analyze_reference_draft as analyze_reference,
@@ -38,18 +39,21 @@ async def analyze_reference_draft(
     ctx: Context,
     include_text: bool = False,
     include_edit_details: bool = False,
+    workspace: str | None = None,
 ) -> dict[str, Any]:
     """提取参考草稿蓝图。type_index 可直接用于批量替换的 track_index。
 
     include_edit_details 增加源时间、倍速、音量、构图、文字样式、入场动画及关键帧。
     同时打开 include_text 可读取 line_layout，比较原文行与预测显示行，按时码定位疑似原生自动拆词。
     时间单位为微秒。include_text 单独控制是否返回字幕正文。
+    项目有独立工作目录时传相同 workspace，draft_name 仍是 drafts 下的目录名。
     """
     return await run_tool(
         ctx,
         ["读取参考草稿", "提取轨道与节奏", "保存剪辑蓝图"],
         lambda settings: analyze_reference(
-            settings, draft_name, include_text=include_text, include_edit_details=include_edit_details,
+            workspace_settings(settings, workspace), draft_name,
+            include_text=include_text, include_edit_details=include_edit_details,
         ),
     )
 
