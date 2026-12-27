@@ -84,7 +84,7 @@ class ProductionClientTest(TestCase):
         tools = {t.name: t.parameters for t in production_server()._tool_manager.list_tools()}
         self.assertEqual(set(tools), {"produce_talking_head", "get_media_batch_context", "assemble_series_episode",
                                      "export_jianying_mp4", "review_export", "verify_audio_dialogue",
-                                     "get_jianying_capabilities"})
+                                     "get_jianying_capabilities", "inspect_screen_recording", "produce_screen_video"})
         entry = tools["produce_talking_head"]
         self.assertEqual(entry["required"], ["sources", "episode_title"])
         self.assertEqual(set(entry["properties"]), {"sources", "episode_title", "delivery", "source_scope"})

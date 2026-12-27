@@ -1,6 +1,8 @@
 # 剪映 AI 编辑 MCP + Skill · v1.0.0
 
-在 Windows x64 上，让 Agent 从本机素材生成可编辑的剪映草稿。支持离线转写、批量口播、分镜、字幕、混音和 MP4 导出。
+在 Windows x64 上，让 Agent 从本机素材生成可编辑的剪映草稿。支持离线转写、批量口播、软件教程、恐怖游戏介绍、分镜、字幕、混音和 MP4 导出。
+
+**现有录屏直接开工**　先读[录屏工作流](docs/screen_workflow.md)。软件用 `software`，恐怖游戏用 `horror`。调用 `inspect_screen_recording`，有定稿就传本期的 `script_lines`，先看逐句候选与原片。再用事实表调用 `produce_screen_video`，先 `plan` 后 `preview`。两个工具传同一个 `workspace`，例如 `E:/剪辑/本期`。真实剪映曼波配音另行接回。已有真人口播继续用 `produce_talking_head`。
 
 ## 一句话交给 Agent
 
@@ -44,7 +46,7 @@ if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 
 ### 2. 接入当前客户端
 
-先选一个服务。默认使用完整服务 `mcp-stdio.json`。只做口播装配可用 `mcp-production.json`，它保留 7 个工具，包括制作、补事实、导出和复核。两者使用同一个服务名 `jianying-ai`，只注册一次。
+先选一个服务。默认使用完整服务 `mcp-stdio.json`。只做口播或录屏装配可用 `mcp-production.json`，它保留 9 个工具，包括制作、补事实、导出和复核。两者使用同一个服务名 `jianying-ai`，只注册一次。
 
 在安装仓库根目录执行下面的命令，读取本机生成的配置。自定义了 `JIANYING_RUNTIME_HOME` 时沿用该路径。
 

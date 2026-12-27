@@ -21,11 +21,15 @@ from .common import run_tool
 
 def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[str, Any]:
     from ..scene_director import BANKS
+    from ..screen_director import ROLES, REVISION, inventory
     browser = runtime_home() / "browsers"
     fonts = [font_path(False), font_path(True)]
     observer = observer_status(settings)
     shared = {
         "package_version": __version__,
+        "screen_video": {"inspect": "inspect_screen_recording", "tool": "produce_screen_video",
+                         "recipe_version": REVISION, "genres": {g: dict(inventory(g)) for g in ROLES},
+                         "voice": "剪映曼波讲故事，未接入时仅导出画面校样"},
         "talking_head": {
             "tool": "produce_talking_head", "recipe_version": VERSION,
             "motion_library": {bank: len(choices) for bank, choices in BANKS.items()},

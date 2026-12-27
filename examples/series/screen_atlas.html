@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: file:; media-src 'self' file:">
+<title>录屏配方 · 动态样片</title>
+<style>
+*{box-sizing:border-box}body{--accent:#a5f2db;--second:#c4b6ff;background:#10121a;color:#f6f7fa;font:15px/1.55 "Segoe UI","Microsoft Yahei",sans-serif;margin:0}
+body.game{--accent:#f7c077;--second:#f58d84}main{width:min(1420px,94vw);margin:32px auto 64px}h1{font-size:clamp(28px,3.4vw,50px);letter-spacing:-.045em;line-height:1.18;margin:12px 0 8px}p{margin:9px 0}small,.sub{font-size:13px;color:#a5aabc}a{color:var(--accent);text-decoration:none}
+.flex{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}.brand{font-size:12px;letter-spacing:.16em;color:var(--accent);font-weight:bold}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}button,input,select{font:inherit;background:#1c202c;border:1px solid #36394a;color:#d3d5e5;border-radius:9px;padding:8px 15px;cursor:pointer}input{cursor:text;width:165px}button:hover,select:hover,button:focus-visible{border-color:var(--accent)}button[aria-pressed=true]{color:#10121a;background:var(--accent);border-color:var(--accent)}section{margin-top:25px}
+.check{padding:16px 20px;border-radius:16px;background:#191d29;border:1px solid #34374a}.check label{font-size:12px;color:#b9bece;display:flex;gap:6px;align-items:center}select{font-size:14px;padding:8px 12px;max-width:210px}.check strong{color:var(--accent);font-size:14px}.check strong.block{color:#ff9292}
+#total{font-size:1.36em;font-weight:650;color:var(--second)}#grid{margin-top:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(311px,100%),1fr));gap:17px}article{border-radius:14px;overflow:hidden;border:1px solid #2d3143;background:#191d28}
+article section{margin:0;padding:12px 14px 15px}article button{font-size:12px;padding:4px 8px}article h2{margin:0;font-size:17px;font-weight:600}video{display:block;width:100%;aspect-ratio:16/9;background:#0a0c13}article p{font-size:13px;color:#bdc3d5;min-height:36px}.pill{color:var(--second);font-size:12px}.pin{outline:1px solid var(--accent)}.num{color:#898ea2;font:13px monospace;margin-right:7px}.notes{font-size:13px;color:#adb3c5;margin-top:20px}.warn{color:#ffe193}@media(max-width:720px){main{margin-top:15px}select{max-width:80vw}.check{padding:14px}.check .row{align-items:flex-start;flex-direction:column}.check label{justify-content:space-between;width:100%}.check select{width:75%}}
+</style><body><main>
+<div class="flex"><span class="brand">JY · SCREEN MOTION</span><span class="sub">离线图鉴</span></div>
+<div class="flex"><div><h1>让画面说明这一句</h1><p class="sub">使用合成测试画面核对分镜、转场和文字点缀。每段可单独播放，画面均无声。</p></div>
+<div id="genres" class="row"><button data-k="software">软件演示</button><button data-k="horror">恐怖游戏</button></div></div>
+<section class="check">
+<div class="flex"><div><span class="brand">搭配核对</span>　<span id="total"></span> <small>组通过结构限制</small></div><strong id="verdict"></strong></div>
+<p class="row" id="choices"></p><small id="detail"></small>
+</section>
+<section class="flex"><div class="row" id="groups"></div><div class="row"><select id="scope" aria-label="分类"><option value="">全部来源</option><option value="specific">本题材专属</option><option value="common">两类通用</option></select><input id="filter" type="search" placeholder="搜索名称或用途" aria-label="搜索样片"><small id="num"></small></div></section>
+<div id="grid"></div>
+<p class="notes">这里只检验是否存在适用的镜头用途、动势组合和素材条件。单片会继续检查时长、是否换题、焦点、比较证据、实录声音及突发预警。同题不强制转场。样片只比较视觉动作，生产时由配方选择，页面不会改动草稿。</p>
+</main><script>
+const lib=/* CATALOG */null;
+let g='software',group='designs',choices={},playing=null;
+const $=id=>document.getElementById(id), names={designs:'分镜',transitions:'转场',accents:'文字点缀'};
+const roles={action:'操作',choice:'选择',result:'结果',opening:'开场',context:'背景',play:'实机',clue:'线索',reset:'重来',pause:'停顿',end:'收尾',compare:'对照',item:'要点',condition:'条件',division:'分段',pair:'成对',topic:'换题',detail:'细节',setting:'场景',return:'返回'};
+const req={proof:'需要关联的前序画面',columns:'需要核对过的等宽三栏结果',focus:'需要实际焦点框'};
+function node(tag,txt,cls){const n=document.createElement(tag);n.textContent=txt||'';if(cls)n.className=cls;return n}
+function label(item){return item.name+' · '+(item.genres.length===1?'专属':'通用')}
+function check(){const b=lib[g],s=b.designs[choices.designs],tr=Object.keys(b.transitions).indexOf(choices.transitions),ac=Object.keys(b.accents).indexOf(choices.accents),ok=s.pairs[tr][ac]==='1';
+const a=b.accents[choices.accents],t=b.transitions[choices.transitions],sonic={fear_footfall:'脚步',fear_knock:'敲击',fear_drizzle:'雨声'};
+let why=t.family===a.family?'同类动作叠加':t.energy+a.energy+s.energy>6||s.energy>=2&&Math.max(t.energy,a.energy)>=3?'动势过强':'镜头用途或素材条件不符';
+$('verdict').textContent=ok?'可进入时长与证据检查':'禁配 · '+why;$('verdict').className=ok?'':'block';
+$('detail').textContent=[req[s.needs]||'需核对实际现场画面',sonic[choices.accents]?'需有实录'+sonic[choices.accents]:'',choices.transitions==='ui_compare'?'需有前后对照证据':'','动作强度 '+[s.energy,t.energy,a.energy].join(' / '),'进入点错开，避免互相遮挡'].filter(Boolean).join('　·　');
+document.querySelectorAll('article').forEach(el=>el.classList.toggle('pin',el.dataset.k===choices[group]))}
+function draw(){if(playing)playing.pause();$('grid').replaceChildren();const b=lib[g],q=$('filter').value.trim().toLowerCase(),scope=$('scope').value;
+document.querySelectorAll('#groups button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.k===group)));
+let count=0;for(const [i,[key,m]] of Object.entries(b[group]).entries()){
+ const note=m.description||m.roles.map(r=>roles[r]||r).join(' · ')+(req[m.needs]?'　'+req[m.needs]:'');
+ if(scope&&((scope==='specific')!==(m.genres.length===1))||q&&!(key+m.name+note).toLowerCase().includes(q))continue;
+ const card=node('article');card.dataset.k=key;const v=node('video');v.controls=true;v.preload='none';v.muted=true;v.playsInline=true;v.poster=m.file.replace('.mp4','.jpg');v.src=m.file;v.title=m.name;
+ v.addEventListener('play',()=>{if(playing&&playing!==v)playing.pause();playing=v});
+ card.append(v);const block=node('section'),head=node('div','','flex'),line=node('h2');
+ line.append(node('span',String(i+1).padStart(2,'0'),'num'),document.createTextNode(m.name));head.append(line,node('span',m.genres.length===1?'题材专属':'通用','pill'));block.append(head,node('p',note));
+ const row=node('div','','flex'),apply=node('button','放入搭配核对');apply.onclick=()=>{choices[group]=key;$('sel-'+group).value=key;check();$('choices').scrollIntoView({block:'center'})};
+ row.append(node('small','强度 '+m.energy+(m.frames?'　·　'+m.frames+' 帧':'')),apply);block.append(row);card.append(block);$('grid').append(card);count++}
+ $('num').textContent=count+' 项';check()}
+function refresh(){document.body.className=g==='horror'?'game':'';const b=lib[g];$('choices').replaceChildren();$('groups').replaceChildren();
+ document.querySelectorAll('#genres button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.k===g)));
+ $('total').textContent=b.compatible_before_timing.toLocaleString('zh-CN');
+ for(const [key,word] of Object.entries(names)){
+  const labelEl=node('label',word),select=node('select');select.id='sel-'+key;
+  for(const [k,m] of Object.entries(b[key]))select.add(new Option(label(m),k));
+  select.onchange=()=>{choices[key]=select.value;check()};choices[key]=select.value;labelEl.append(select);$('choices').append(labelEl);
+  const btn=node('button',word+' '+Object.keys(b[key]).length);btn.dataset.k=key;btn.onclick=()=>{group=key;$('filter').value='';draw()};$('groups').append(btn)}
+ $('filter').value='';draw()}
+document.querySelectorAll('#genres button').forEach(btn=>btn.onclick=()=>{g=btn.dataset.k;refresh()});$('filter').oninput=draw;$('scope').onchange=draw;refresh();
+</script></body></html>
