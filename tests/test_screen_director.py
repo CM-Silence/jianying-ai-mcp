@@ -28,6 +28,13 @@ def brief(*items, game=False):
 
 
 class DirectorTest(TestCase):
+    def test_decimal_source_interval_keeps_its_bounds_late_in_a_recording(self):
+        for end in (172.2, 217.0):
+            self.assertEqual(Fact.model_validate(shot(start=172., end=end)).end, end)
+        for end in (172.199999, 217.000001):
+            with self.assertRaisesRegex(ValueError, "有效区间"):
+                Fact.model_validate(shot(start=172., end=end))
+
     def test_long_programs_keep_all_beats_without_a_short_form_ceiling(self):
         facts = [shot(start=i*4., end=i*4.+3.9, topic=f"第{i//25}步", line=f"保留操作{i}。")
                  for i in range(120)]

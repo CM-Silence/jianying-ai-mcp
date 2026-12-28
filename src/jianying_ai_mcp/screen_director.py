@@ -59,7 +59,8 @@ class Fact(BaseModel):
 
     @model_validator(mode="after")
     def geometry(self):
-        if not .2 <= self.end-self.start <= 45:
+        # Decimal source times such as 172.2 - 172.0 can fall just below 0.2.
+        if not .2 <= round(self.end-self.start, 9) <= 45:
             raise ValueError("每条事实需提供原片 0.2 至 45 秒的有效区间")
         for rect in [self.area, self.focus]:
             if rect is not None:

@@ -119,6 +119,12 @@ def _review(settings, folder, plan, video):
     shots = plan["shots"]
     focus = [(r["at"]+r["frames"]*.55)/FPS for r in shots]
     focus = focus[::max(1, (len(focus)+15)//16)]
+    # Uniform sampling can skip the exact shot where a clue is claimed.
+    # Reserve up to 12 more samples, leaving room for both endpoints.
+    if plan.get("genre") == "horror":
+        details = [(r["at"]+r["frames"]*.55)/FPS for r in shots
+                   if r["fact"]["role"] == "clue" or r["fact"].get("surprise")]
+        focus = sorted(set(focus + details[::max(1, (len(details)+11)//12)]))
     # review_export always reserves the first and final frames, even for explicit focus times.
     check = review_export(settings, video, max_frames=max(6, len(focus)+2), focus_times=focus)
     rows = []

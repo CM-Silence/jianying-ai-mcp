@@ -427,6 +427,22 @@ class EvidenceTest(TestCase):
         screen[screen == 28] = 7
         self.assertIsNone(highlight_position(screen, mark))
 
+    def test_bright_occluder_is_not_evidence_of_a_small_spot_on_the_frozen_frame(self):
+        row = {"fact": fact(role="clue", line="左下角有白点。", still=True, area=None,
+                            focus=(.25, .25, .45, .45)), "index": 3}
+        screen = np.full((540, 960, 3), 12, np.uint8)
+        screen[160:350, 260:600] = 244
+        warnings, blockers = _check(row, [screen], "horror")
+        self.assertFalse(blockers)
+        self.assertTrue(any("定格起点" in w and "第 3" in w for w in warnings))
+        row["fact"]["line"] = "左下角有菜单。"
+        self.assertEqual(_check(row, [screen], "horror"), ([], []))
+        row["fact"]["line"] = "右侧有两个白点。"
+        screen.fill(12)
+        for x in (420, 445):
+            cv2.circle(screen, (x, 225), 2, (170,)*3, -1)
+        self.assertEqual(_check(row, [screen], "horror"), ([], []))
+
     def test_only_tight_silent_stable_results_may_drop_a_scroll_away(self):
         img = frame()
         end = np.roll(img, 90, axis=0)
@@ -450,6 +466,24 @@ class EvidenceTest(TestCase):
                 actual = review.call_args.kwargs
                 self.assertGreaterEqual(actual["max_frames"], len(actual["focus_times"])+2)
                 self.assertLessEqual(actual["max_frames"], 30)
+
+    def test_game_review_checks_clue_freezes_skipped_by_uniform_sampling(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("jianying_ai_mcp.screen_production.review_export",
+                                                         return_value={}) as review:
+            shots = [{"at": i*60, "frames": 60, "reason": "原片", "fact": fact(label="", role="play")}
+                     for i in range(65)]
+            plan = {"title": "示例", "genre": "horror", "shots": shots, "blockers": [], "warnings": []}
+            for i in (12, 32, 52):
+                shots[i]["fact"].update(role="clue", still=True)
+            _review(None, Path(tmp), plan, str(Path(tmp)/"clip.mp4"))
+            times = review.call_args.kwargs["focus_times"]
+            self.assertEqual(times, sorted(set(times)))
+            for i in (12, 32, 52):
+                self.assertIn((i*60+60*.55)/30, times)
+            for s in shots:
+                s["fact"]["role"] = "clue"
+            _review(None, Path(tmp), plan, str(Path(tmp)/"clip.mp4"))
+            self.assertLessEqual(review.call_args.kwargs["max_frames"], 30)
 
 
 @skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires local FFmpeg")

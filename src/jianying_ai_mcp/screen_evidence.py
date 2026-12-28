@@ -97,24 +97,28 @@ def _bright_direction(text):
 
 
 def _check_placement(fact, sample):
-    """Only flag explicit spatial claims about a small bright detail."""
+    """Return a direction conflict and whether a claimed bright detail went undetected."""
     text = fact.line or fact.line_tail
     target = _bright_direction(text)
-    if not target or len(target) != 2:
-        return None
+    if not target:
+        return None, False
     x, y, u, v = fact.local_focus()
+    detected = False
     for mark in dark_details(sample):
         a, b, w, h = mark
         if not (x <= a+w/2 <= x+u and y <= b+h/2 <= y+v):
             continue
+        detected = True
+        if len(target) != 2:
+            break
         measured = highlight_position(sample, mark)
         if not measured:
             continue
         opposite = dict(zip("左右上下", "右左下上"))
         if any(opposite[ch] in measured["placement"] for ch in target):
             return (f"旁白说「{target}」，亮点在候选矩形的{measured['placement']}侧。请复查参照物、"
-                    "dark_candidates 的 placement 及前后动作，不能凭亮点猜测对象")
-    return None
+                    "dark_candidates 的 placement 及前后动作，不能凭亮点猜测对象"), False
+    return None, not detected
 
 
 def _check(row, samples, genre):
@@ -125,13 +129,18 @@ def _check(row, samples, genre):
         if fact.role == "clue" and not fact.focus:
             warnings.append(f"第 {idx} 段线索没有 focus，请在原图定位，避免观众错过暗处细节")
         if fact.role == "clue" and fact.focus and not fact.sound and not fact.surprise:
-            if position := _check_placement(fact, samples[0]):
+            position, missing = _check_placement(fact, samples[0])
+            if position:
                 blockers.append(f"第 {idx} 段{position}")
             details = [crop(frame, fact.local_focus()) for frame in samples]
             dim = [np.max(cv2.cvtColor(d, cv2.COLOR_BGR2GRAY)) < 54 for d in details]
             if all(dim):
                 warnings.append(f"第 {idx} 段线索取样中没有明显亮点。核对 dark_candidates 与前后动作，"
                                 "特别检查是否在事件之后才定格")
+            elif fact.still and missing:
+                warnings.append(f"第 {idx} 段定格起点 {fact.start:g} 秒的焦点内未检出所述亮点。"
+                                "即使画面明亮也可能是遮挡。逐帧核对 candidate_sheets 对应局部和起始帧，"
+                                "勿用相邻时刻代替实际可见的一帧")
             elif dim[-1] and not fact.still:
                 note = (f"第 {idx} 段的局部亮点在末尾取样中消失。回看原片确认时码和位置，"
                         "只展示静态细节时可把起点选在可见的一帧并用 still 定格")
