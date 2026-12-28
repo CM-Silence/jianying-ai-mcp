@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryFile
+import wave
 
 import cv2
 import numpy as np
@@ -23,7 +24,7 @@ from .sound_design import synthesize_sfx
 CANVAS = (1920, 1080)
 
 
-def _frames(settings, folder, source, meta, fact, count):
+def _frames(settings, folder, source, meta, fact, count, *, rate=FPS):
     """Convert variable-rate sources on their timestamp clock before making cuts.
 
     Inward rounding keeps even the last pixel outside the approved area out of
@@ -37,7 +38,7 @@ def _frames(settings, folder, source, meta, fact, count):
     n = 1 if fact.still else count
     command = [str(settings.ffmpeg_exe), "-nostdin", "-loglevel", "error", "-ss", f"{fact.start:.6f}",
                "-protocol_whitelist", "file,pipe", "-noautorotate", "-i", str(source), "-an", "-sn",
-               "-vf", f"fps={FPS}:round=near,format=bgr24,crop={right-left}:{bottom-top}:{left}:{top}:exact=1",
+               "-vf", f"fps={rate}:round=near,format=bgr24,crop={right-left}:{bottom-top}:{left}:{top}:exact=1",
                "-frames:v", str(n), "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"]
     size = (right-left)*(bottom-top)*3
     with TemporaryFile(dir=folder) as log, _pipe(command, log, stdout=subprocess.PIPE) as process:
@@ -102,6 +103,8 @@ def compose_frame(row, frame, t, genre, proof, *, size=CANVAS):
         return stage.out
     if proof is not None and focus:
         frame, focus = crop(frame, focus), None
+    if row.get("lift_shadows"):
+        frame = _shadow_detail(frame)
     picture = render_design(row["design"], frame, t, genre=genre, focus=focus, proof=proof, size=size)
     if row.get("reserve_caption"):
         # Keep every control. A single stable inset avoids chasing the HUD with moving subtitles.
@@ -109,6 +112,13 @@ def compose_frame(row, frame, t, genre, proof, *, size=CANVAS):
         stage.panel(picture, (.085, .014, .83, .83), radius=.009)
         return stage.out
     return picture
+
+
+def _shadow_detail(frame):
+    """A single monotone curve for a verified dark still. Preserve black and white points."""
+    values = np.arange(256, dtype=np.float32)
+    curve = np.rint(values + .69*values*(1.-values/255.)**3).astype(np.uint8)
+    return cv2.LUT(frame, curve)
 
 
 def _picture(settings, folder, source, meta, row, genre, previous, references):
@@ -123,7 +133,8 @@ def _picture(settings, folder, source, meta, row, genre, previous, references):
     native = _camera(key, f, length)
     area = f.area or FULL
     aspect = area[2]*meta["width"]/(area[3]*meta["height"])
-    if row.get("reserve_caption") or row.get("panel_focus") or abs(aspect/(CANVAS[0]/CANVAS[1])-1) > .015:
+    if (row.get("reserve_caption") or row.get("panel_focus") or row.get("lift_shadows")
+            or abs(aspect/(CANVAS[0]/CANVAS[1])-1) > .015):
         native = None
     final = None
 
@@ -188,10 +199,21 @@ def _label(row, shot, game):
     side = row["design"] == "caption_side" or row.get("cover")
     if side:
         center = (.225, .47)
+    elif row["design"] == "navigator":
+        center = (.847, .097)
     elif f["focus"]:
         x, y, w, h = Fact.model_validate(f).local_focus()
         if x < .31 and y < .22:
             center = (.847, .097)
+    if row.get("pair_labels"):
+        at = TRANSITIONS[row["transition"]]["frames"] if row["transition"] else 0
+        for i, text in enumerate(row["pair_labels"]):
+            shot["overlays"].append({
+                "text": text, "offset_frame": at, "frames": row["frames"]-at,
+                "clip": {"transform_x": (-.465, .465)[i], "transform_y": -.61},
+                "style": {"size": 4.65, "bold": True, "align": 1,
+                          "color": [.71, 1., .92] if i else [.92, .9, 1.]},
+                "border": {"width": 18, "color": [.018, .02, .05], "alpha": .92}})
     if phrases := row.get("opening_phrases"):
         label = ""
         for i, part in enumerate(phrases):
@@ -309,9 +331,10 @@ def _captions(row):
 def _source_audio(settings, folder, source, row, voice):
     """Only retain the actual game interval. Protect transients, never extend audio over a hold."""
     fact = row["fact"]
-    length = row["source_frames"]/FPS
+    frames = min(row["source_frames"], row["frames"])
+    length = frames/FPS
     fade = min(.025, length/5)
-    target = folder/f"live-{row['index']:03d}.wav"
+    target = folder/f"source-audio-{row['index']:03d}.wav"
     gain = .40 if fact["surprise"] else (.50 if voice else .82)
     fx = (f"afade=t=in:d={fade},afade=t=out:st={length-fade:.6f}:d={fade},"
           "acompressor=threshold=0.14:ratio=3:attack=8:release=120:makeup=1,"
@@ -320,7 +343,14 @@ def _source_audio(settings, folder, source, row, voice):
             "-protocol_whitelist", "file,pipe", "-i", str(source), "-t", str(length),
             "-vn", "-af", fx, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(target)]
     subprocess.run(args, capture_output=True, check=True, timeout=75)
-    return {"source": str(target), "start_frame": row["at"], "volume": gain}
+    cue = {"source": str(target), "start_frame": row["at"], "volume": gain}
+    # A 101-frame take is exactly 161600 samples, but a millisecond-rounded
+    # duration (3367 ms) would be rounded up a second time to 102 frames.
+    # Lock complete takes to the picture clock. Keep short EOF audio natural.
+    with wave.open(str(target), "rb") as audio:
+        if audio.getnframes()*FPS >= frames*audio.getframerate():
+            cue["frames"] = frames
+    return cue
 
 
 def _punctuate(settings, row, cues, cache, game):

@@ -41,6 +41,44 @@ def frame():
 
 
 class EvidenceTest(TestCase):
+    def test_same_result_scrolled_out_of_frame_is_distinct_from_a_new_version(self):
+        from jianying_ai_mcp.screen_evidence import _scrolled_repeat
+        rng = np.random.default_rng(25)
+        page = rng.integers(0, 255, (215, 192, 3), dtype=np.uint8)
+        first, later = page[:144].copy(), page[60:204].copy()
+        self.assertTrue(_scrolled_repeat(first, later))
+        self.assertTrue(_scrolled_repeat(later, first))
+        self.assertFalse(_scrolled_repeat(first, first))
+        later[2:32] = 0  # One matching strip no longer explains the full overlap.
+        self.assertFalse(_scrolled_repeat(first, later))
+        later[:38] = first[:38]  # A common header alone must not identify a version.
+        self.assertFalse(_scrolled_repeat(first, later))
+        self.assertFalse(_scrolled_repeat(first*0, later*0))
+
+    def test_change_between_identical_anchors_and_menu_sampling_need_review(self):
+        from jianying_ai_mcp.screen_evidence import _change_peak, _review_recurring
+        a, b = frame(), np.flipud(frame())
+        self.assertIsNone(_change_peak([a, b, a], [a, b, a]))
+        self.assertEqual(_change_peak([a, a, b, a], [a, a, a])[0], 2)
+        plan = {"candidates": {"recurring_regions": [{"windows": [[0, 23], [30, 31]]}]}, "warnings": [],
+                "shots": [{"index": i+1, "fact": fact(start=i*5., end=i*5.+4, still=False, role="play")}
+                          for i in range(4)]}
+        _review_recurring(plan)
+        self.assertEqual(len(plan["warnings"]), 1)
+        self.assertIn("菜单", plan["warnings"][0])
+
+    def test_nonadjacent_looks_and_three_similar_samples_only_request_review(self):
+        from jianying_ai_mcp.screen_evidence import _near_identical, _review_repeats
+        self.assertTrue(_near_identical(frame(), frame()))
+        self.assertFalse(_near_identical(frame(), np.flipud(frame())))
+        data = [({"index": i, "caption_text": str(i), "frames": 58}, frame()) for i in range(1, 4)]
+        plan = {"genre": "horror", "warnings": []}
+        _review_repeats(plan, data)
+        self.assertIn("菜单", plan["warnings"][0])
+        data[1] = data[1][0], None
+        _review_repeats(plan, data)
+        self.assertEqual(len(plan["warnings"]), 1)
+
     def test_stable_result_panel_fit_contains_focus_without_mutating_facts(self):
         panel = (.3, .24, .36, .43)
         original = fact(focus=(.4, .13, .35, .43), area=(0., 0., 1., 1.))
@@ -170,7 +208,7 @@ class EvidenceTest(TestCase):
             test = home/"a.mp4"
             test.touch()
             settings = Settings(home/"drafts", home/"work", None)
-            for params in ({"script_lines": [""]}, {"script_lines": ["观测"]*81},
+            for params in ({"script_lines": [""]}, {"script_lines": ["观测"]*241},
                            {"script_lines": ["操作"], "start": 1.}, {"script_lines": "菜单"}):
                 with self.assertRaisesRegex(ValueError, "script_lines"):
                     inspect_recording(settings, str(test), "horror", **params)
@@ -377,6 +415,23 @@ class DraftTest(TestCase):
         self.assertNotIn("mp4_path", blocked)
         self.assertTrue(Path(result["lock_path"]).is_file())
 
+    def test_finite_source_audio_ends_exactly_at_the_last_frame(self):
+        from jianying_ai_mcp.screen_render import _source_audio
+        row = {"index": 1, "at": 0, "frames": 101, "source_frames": 101,
+               "fact": {"start": 0, "surprise": False}}
+        cue = _source_audio(self.config, self.root, self.source, row, None)
+        with wave.open(cue["source"], "rb") as source:
+            self.assertEqual(source.getnframes(), 161600)
+        self.assertEqual(cue["frames"], 101)
+        self.assertTrue(Path(cue["source"]).name.startswith("source-audio-"))
+        result = produce_screen(self.config, dict(self.form, original_audio=True,
+                                facts=[fact(start=0., end=3.38)]), delivery="draft")
+        self.assertFalse(result["audio_sources"]["synthesis_requested"])
+        self.assertTrue(result["audio_sources"]["original"])
+        self.assertEqual(result["audio_sources"]["narration"], "awaiting_voice")
+        self.assertEqual(read(result["lock_path"])["total_frames"], 101)
+        self.assertEqual(result["readback"]["main_segments"], 1)
+
     def test_voice_menu_is_opt_in_and_honours_specific_name_before_rendering(self):
         with patch("jianying_ai_mcp.screen_speaker._catalogue", return_value=([], set(), False)):
             for tier, count in (("free", 6), ("pro", 12)):
@@ -390,6 +445,16 @@ class DraftTest(TestCase):
         self.assertEqual(response["narration"]["name"], "深情诉说")
         self.assertEqual(response["speaker"], read(response["lock_path"])["voice"])
         self.assertEqual(response["speaker"], read(response["narration"]["request_path"])["speaker"])
+
+    def test_implicit_voice_honours_a_new_catalogue_restriction(self):
+        from dataclasses import replace
+        from jianying_ai_mcp.screen_speaker import DEFAULT
+        restricted = replace(DEFAULT, access="pro")
+        with patch("jianying_ai_mcp.screen_speaker._catalogue", return_value=([(restricted, "new")], set(), True)):
+            result = produce_screen(self.config, dict(self.form, membership="free"))
+        self.assertEqual(result["status"], "voice_selection_required")
+        self.assertNotIn(DEFAULT.name, [o["name"] for o in result["voice_menu"]["options"]])
+        self.assertNotIn("work", result)
 
     def test_use_source_speech_skips_all_voice_handoffs_and_plans_in_real_time(self):
         form = dict(self.form, facts=[fact()], use_source_speech=True)

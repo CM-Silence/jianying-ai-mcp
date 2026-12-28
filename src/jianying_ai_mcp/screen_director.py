@@ -15,7 +15,9 @@ from .screen_designs import DESIGNS
 from .screen_effects import ACCENTS, TRANSITIONS
 from .screen_speaker import Membership, VOICE, resolve_voice
 
-REVISION = "screen-1.3"
+REVISION = "screen-1.4"
+LOOK_REVISION = "screen-1.3"  # Timing changes must not reshuffle the visual bank.
+MAX_FACTS = 240
 FPS = 30
 Genre = Literal["software", "horror"]
 Role = Literal["context", "choice", "action", "result", "compare", "play", "clue", "pause", "reset"]
@@ -93,7 +95,9 @@ class Brief(BaseModel):
     source: str = Field(min_length=1)
     title: str = Field(min_length=1, max_length=80)
     genre: Genre
-    facts: list[Fact] = Field(min_length=1, max_length=80)
+    facts: list[Fact] = Field(min_length=1, max_length=MAX_FACTS)
+    edit_intent: Literal["complete", "highlights"] = "complete"
+    duration_range_s: tuple[Coordinate, Coordinate] | None = None
     original_audio: StrictBool = False
     use_source_speech: StrictBool = False
     voice_name: str = Field(default="", max_length=128, pattern=r"^[^\x00-\x1f]*$")
@@ -102,6 +106,10 @@ class Brief(BaseModel):
 
     @model_validator(mode="after")
     def check(self):
+        if self.duration_range_s:
+            a, b = self.duration_range_s
+            if not 0 < a <= b or not math.isfinite(b):
+                raise ValueError("duration_range_s 应为用户要求的最短与最长秒数，须为有限正数且按升序")
         if self.use_source_speech:
             if self.voice_name or self.choose_voice:
                 raise ValueError("保留源片讲解时无需配音或选音色，请移除 voice_name 和 choose_voice")
@@ -229,6 +237,14 @@ def _selection(keys, seed, previous):
     return min(keys, key=lambda k: _digest(seed, k))
 
 
+def _pair_labels(left, right):
+    """Only reuse short evidence names. A hook or instruction is not a label for a picture."""
+    if (not left or not right or left == right or max(len(left), len(right)) > 7
+            or any(re.search(r"[，。！？；、,.?!]|^(对照|注意|点击|看看|再看)", s) for s in (left, right))):
+        return []
+    return [left, right]
+
+
 def _picture(brief, f, role, seed, previous, proof, aspect=16/9):
     eligible = []
     for key, spec in DESIGNS.items():
@@ -259,13 +275,27 @@ def _picture(brief, f, role, seed, previous, proof, aspect=16/9):
         if previous[0] == "ui_join" and previous[-1] != "ui_inspect":
             return "ui_inspect"
         return best(["ui_columns", "ui_join", "ui_inspect"])
+    if proof and brief.genre == "software" and role in ("compare", "result"):
+        other = brief.facts[proof-1].label
+        if _pair_labels(other, f.label):
+            return best(["matched", "ui_baseline"])
     if brief.genre == "software" and role == "opening" and f.focus and f.label:
         return "caption_side"
     if f.on_screen and f.focus and role in ("choice", "action") and not proof:
         # An exact label must be fully visible on entry, even during a short
         # clause. A circular magnifier can crop a long horizontal key legend.
         if aspect*f.focus[2]/f.focus[3] >= 2.4:
+            # If the safe crop is already just the field, repeating the same strip
+            # under itself contributes no context and makes the letters smaller.
+            if brief.genre == "software" and f.local_focus()[2] * f.local_focus()[3] > .42:
+                return best(["ui_field", "ui_paragraph"], ["ui_read"])
             return best(["detail_strip"], ["ui_field", "ui_paragraph", "navigator"])
+    if brief.genre == "horror" and f.focus and not proof and f.on_screen:
+        # The phone HUD and chat text must be readable before attention returns to the room.
+        if f.focus[2] < .4 and f.focus[3] < .38:
+            return best(["navigator", "fear_room"], ["click_zoom", "fear_screen"])
+    if brief.genre == "horror" and role == "context" and f.still and f.focus and not proof:
+        return best(["fear_room"], ["drift", "retreat"])
     if brief.genre == "horror" and role == "clue" and f.still and f.focus and not proof:
         return best(["fear_review"], ["magnifier", "callout"])
     if brief.genre == "horror" and role == "opening" and f.focus:
@@ -345,12 +375,74 @@ def _count(line):
     return len(re.sub(r"[a-zA-Z]{4,}", "abc", re.sub(r"[\s，。！？、…,.!?]", "", line)))
 
 
-def _estimate(f, genre):
-    if not f.line:
+def _line_frames(text, genre):
+    if not text:
         return 0
     pace = 5.1 if genre == "software" else 5.8
-    breaks = len(re.findall(r"[，。！？、；,.?!]", f.line[:-1]))
-    return math.ceil(FPS*(_count(f.line)/pace+.11*breaks))
+    breaks = len(re.findall(r"[，。！？、；,.?!]", text[:-1]))
+    return math.ceil(FPS*(_count(text)/pace+.11*breaks))
+
+
+def script_budget(lines, genre):
+    return {"lines": len(lines), "estimated_speech_s": round(sum(_line_frames(s, genre) for s in lines)/FPS, 2),
+            "basis": "按文案粗估，不含操作、气口和悬念留白，接回实音后重排"}
+
+
+def _runtime(brief, rows, warnings, timing):
+    """Chapter cues and an optional duration check. Never pad or cut to hit a target."""
+    total = sum(r["frames"] for r in rows)
+    chapters = []
+    spoken, live, held = 0, 0, 0
+    for r in rows:
+        f, n = r["fact"], r["frames"]
+        if not chapters or r["change"]:
+            chapters.append({"topic": f["topic"], "at_s": round(r["at"]/FPS, 3), "first": r["index"]})
+        chapters[-1].update(end_s=round((r["at"]+n)/FPS, 3), last=r["index"])
+        spoken += r["voice_frames"]
+        if f["still"]:
+            held += n
+        else:
+            live += min(n, r["source_frames"])
+    seconds = total/FPS
+    target, fit = brief.duration_range_s, "unspecified"
+    if target:
+        fit = "short" if seconds < target[0] else "long" if seconds > target[1] else "within"
+        if fit != "within":
+            advice = ("回查缺失的步骤、尝试或结果，素材不足时保留实际长度。" if fit == "short"
+                      else "先查无关等待和重复说明，保留必要动作与气口。")
+            warnings.append(f"本版 {seconds:.1f} 秒，用户期望 {target[0]:g}–{target[1]:g} 秒。"+advice)
+    return {"edit_intent": brief.edit_intent, "target_s": list(target) if target else None, "fit": fit,
+            "seconds": round(seconds, 3), "basis": timing, "chapters": chapters,
+            "speech_s": None if timing == "source" else round(spoken/FPS, 3),
+            "motion_source_s": round(live/FPS, 3), "still_s": round(held/FPS, 3),
+            "extra_hold_s": round((total-live-held)/FPS, 3)}
+
+
+def _audit_intervals(rows, warnings):
+    """Catch uniform allocation and non-adjacent reuse without deciding what the picture means."""
+    run = []
+    seen = {}
+    def report():
+        if len(run) >= 4 and len({r["fact"]["line"] for r in run}) >= 3:
+            warnings.append(f"第 {run[0]['index']}–{run[-1]['index']} 段源区间连续近似等分。"
+                            "请逐句核对事件、动作和原片秒数，勿按文案数量均摊录屏")
+    for row in rows:
+        f = row["fact"]
+        stamp = (round(f["start"]*FPS), round(f["end"]*FPS))
+        previous = seen.get(stamp)
+        if (previous and not f["still"] and row["index"] > previous["index"]+1
+                and f["line"] != previous["fact"]["line"] and not f["compare_to"]):
+            warnings.append(f"第 {row['index']} 和第 {previous['index']} 段使用同一源区间。"
+                            "若在讲变化，请核对是否确有不同版本，并用 compare_to 关联原件")
+        seen[stamp] = row
+        if run and (not f["line"] or f["still"] or f["surprise"] or f["role"] == "pause"
+                    or abs(f["start"]-run[-1]["fact"]["end"]) > .35
+                    or abs(row["source_frames"]-run[0]["source_frames"]) > max(3, run[0]["source_frames"]*.09)):
+            report()
+            run = []
+        if f["line"] and not (f["still"] or f["surprise"] or f["role"] == "pause"):
+            run.append(row)
+    report()
 
 
 def _heading(fact, index, new, genre):
@@ -392,7 +484,7 @@ def _point_list(f, text, genre, length, heading):
 
 
 def _speech(brief, measured):
-    full = list(measured) if measured is not None else [_estimate(f, brief.genre) for f in brief.facts]
+    full = list(measured) if measured is not None else [_line_frames(f.line, brief.genre) for f in brief.facts]
     text, spans, lead = [f.line for f in brief.facts], full.copy(), set()
     for i, fact in enumerate(brief.facts):
         if (type(full[i]) is not int or (measured is not None and bool(full[i]) != bool(fact.line)) or full[i] < 0):
@@ -542,6 +634,9 @@ def compile_plan(brief, media, *, voice_frames=None, tone=None):
         line_frames = speech[i]
         # Preserve quiet beats and all real-time action. Only hold the final safe frame.
         length = line_frames if i in leads else max(n, line_frames+3, 36 if caption_texts[i] else 1)
+        if f.still and caption_texts[i] and i not in leads and role != "pause":
+            # The end of a source search window cannot dictate the reading time of one still.
+            length = max(line_frames+3, 36)
         if original:
             length = n
             line_frames = n if f.line else 0
@@ -557,8 +652,14 @@ def compile_plan(brief, media, *, voice_frames=None, tone=None):
         heading = _heading(f, i, new, brief.genre)
         shown = f.model_copy(update={"label": heading})
         # Repairing one fact need not reshuffle the rest of the film.
-        local = _digest(REVISION, brief.genre, brief.title, f.topic, f.role, f.line or f.line_tail or f.label)
+        local = _digest(LOOK_REVISION, brief.genre, brief.title, f.topic, f.role, f.line or f.line_tail or f.label)
         design = _picture(brief, shown, role, local, used["design"], proof, media["width"]/media["height"])
+        pair = []
+        if proof and design in ("matched", "ui_baseline") and brief.genre == "software":
+            first = brief.facts[proof-1].label
+            pair = _pair_labels(first, f.label)
+            if pair:
+                heading = ""
         points = _point_list(f, caption_texts[i], brief.genre, min(length, line_frames), heading)
         if points and i and used["design"][-1:] != ["caption_side"]:
             design = "caption_side"
@@ -567,6 +668,8 @@ def compile_plan(brief, media, *, voice_frames=None, tone=None):
         lead_in = ""
         if not i and heading and (design == "caption_side" or (f.columns and design == "ui_join")):
             first = re.split("[。！？.!?]", f.line, maxsplit=1)[0].strip()
+            if f.line.endswith(heading) and heading.endswith(("?", "？")):
+                first = f.line[:-len(heading)].rstrip("，,。.!！ ")
             if 2 <= len(first) <= 10 and first not in heading and heading not in first:
                 lead_in = first
         warn = f.surprise or (i+1 < len(brief.facts) and brief.facts[i+1].surprise)
@@ -587,7 +690,8 @@ def compile_plan(brief, media, *, voice_frames=None, tone=None):
             if key:
                 used[bank].append(key)
         rows.append({"index": i+1, "at": clock, "frames": length, "source_frames": n,
-                     "heading": heading, "lead_in": lead_in, "points": points, "chapter": chapter, "change": new,
+                     "heading": heading, "lead_in": lead_in, "points": points, "pair_labels": pair,
+                     "chapter": chapter, "change": new,
                      "cover": i == 0 and bool(f.columns and heading) and design == "ui_join",
                      "fact": f.model_dump(mode="json"), "design": design, "transition": tr, "accent": ac,
                      "accent_at": ac_start if ac else None, "warning": warn, "line_frames": line_frames,
@@ -600,6 +704,9 @@ def compile_plan(brief, media, *, voice_frames=None, tone=None):
                                + (" · 保护实况" if protected else "")})
         clock += length
     _pacing(brief, rows, warnings, blockers)
+    _audit_intervals(rows, warnings)
+    timing = "source" if original else "measured" if voice_frames is not None else "estimated"
+    runtime = _runtime(brief, rows, warnings, timing)
     if rows[0]["fact"]["surprise"]:
         blockers.append("首镜惊吓前缺少预警时间，应先加入可见的铺垫镜头")
     for before, hit in zip(rows, rows[1:]):
@@ -608,6 +715,6 @@ def compile_plan(brief, media, *, voice_frames=None, tone=None):
     return {"recipe": REVISION, "title": brief.title, "genre": brief.genre, "source": brief.source,
             "original_audio": brief.original_audio and media.get("has_audio", False),
             "voice": tone.speaker if tone else None, "narrator": asdict(tone) if tone else None,
-            "timing": "source" if original else "measured" if voice_frames is not None else "estimated",
+            "timing": timing, "runtime": runtime,
             "fps": FPS, "seed": seed, "total_frames": clock, "inventory": inventory(brief.genre),
             "comparisons": comparisons, "shots": rows, "warnings": warnings, "blockers": blockers}

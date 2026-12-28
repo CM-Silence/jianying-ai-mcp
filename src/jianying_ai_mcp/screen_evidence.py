@@ -14,6 +14,7 @@ import numpy as np
 from .screen_designs import crop, fit
 from .portrait_focus import _pipe
 from .screen_director import FPS, Fact, compatible
+from .screen_local_ocr import confirms
 from .screen_locator import boxes, dark_details, highlight_position, ocr_panel, recognized, risk
 from .screen_render import _frames, compose_frame
 
@@ -252,8 +253,14 @@ def _verify_words(root, plan, tasks):
                if any(clean(tasks[idx][0]) in clean(line["text"]) and _in_focus(line, limit) for line in words)}
     status = plan.setdefault("word_checks", {})
     for idx in tasks:
-        hits = [pos for pos in range(len(tasks[idx][1])) if (idx, pos) in matched]
-        status[str(idx)] = "unavailable" if lines is None else "hit" if hits else "unconfirmed"
+        token, frames, focus = tasks[idx]
+        hits = [pos for pos in range(len(frames)) if (idx, pos) in matched]
+        if not hits:
+            hits = [pos for pos, sample in enumerate(frames)
+                    if confirms(crop(sample, focus) if focus else sample, token)]
+            if hits:
+                plan.setdefault("ocr_fallback_hits", []).append(idx)
+        status[str(idx)] = "hit" if hits else "unavailable" if lines is None else "unconfirmed"
         if hits and len(hits) == 1 and len(tasks[idx][1]) == 3:
             where = ("首", "中", "尾")[hits[0]]
             plan.setdefault("warnings", []).append(
@@ -423,11 +430,118 @@ def _missing_phrases(plan, checks, words):
                                 "若在展示文字或控件，精查原片后把确有的短词填入 on_screen。识别可能漏字")
 
 
+def _near_identical(left, right):
+    """Only a review hint. Similar samples can be meaningful in a spot-the-difference edit."""
+    def normalized(img):
+        return cv2.resize(img, (144, 81), interpolation=cv2.INTER_AREA)
+    delta = cv2.absdiff(normalized(left), normalized(right))
+    return bool(delta.mean() < 2.1 and np.mean(delta > 20) < .015)
+
+
+def _scrolled_repeat(left, right):
+    """Compare the full overlap after a scroll, not just the fixed toolbar."""
+    def gray(image):
+        return cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (192, 144), interpolation=cv2.INTER_AREA)
+
+    a, b = gray(left), gray(right)
+    strip = a.shape[0]//3
+    margin = 4
+    for top in (0, 2*strip):
+        patch = a[top:top+strip, margin:-margin]
+        if patch.std() < 18:
+            continue
+        _, peak, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(b, patch, cv2.TM_CCOEFF_NORMED))
+        dy = y-top
+        if abs(dy) < 4 or peak < .95:
+            continue
+        start, end = max(0, -dy), min(len(a), len(a)-dy)
+        first = a[start:end, margin:-margin]
+        other = b[start+dy:end+dy, x:x+patch.shape[1]]
+        delta = cv2.absdiff(first, other)
+        if delta.mean() < 6.0 and np.mean(delta > 28) < .06:
+            return True
+    return False
+
+
+def _review_repeats(plan, samples):
+    """Prompt a frame check when changing commentary stays over one static screen."""
+    run = []
+
+    def finish():
+        if len(run) < 3 or len({r["caption_text"] for r, _ in run}) < 3:
+            return
+        first, last = run[0][0]["index"], run[-1][0]["index"]
+        total = sum(r["frames"] for r, _ in run)/FPS
+        note = "请确认是否仍在菜单，逐句核对实际玩法和事件轮次" if plan["genre"] == "horror" else "请确认操作与结果是否落在所选区间"
+        plan["warnings"].append(f"第 {first}–{last} 段共 {total:.1f} 秒，连续多句的源画面取样几乎相同。{note}")
+
+    for row, thumb in samples:
+        if thumb is None or (run and not _near_identical(run[0][1], thumb)):
+            finish()
+            run = []
+        if thumb is not None:
+            run.append((row, thumb))
+    finish()
+
+
+def _change_peak(frames, reference):
+    """The frame differing most from *all* anchors may be a brief switch or a scroll."""
+    def thumb(frame):
+        return cv2.resize(frame, (144, 81), interpolation=cv2.INTER_AREA)
+    anchors = [thumb(frame) for frame in reference]
+    high, peak = .11, None
+    for pos, image in enumerate(frames):
+        small = thumb(image)
+        score = min(float(np.mean(cv2.absdiff(small, ref) > 30)) for ref in anchors)
+        if score > high:
+            high, peak = score, (pos, image)
+    return peak
+
+
+def _screen_change(settings, folder, plan, row, fact, visible):
+    if fact.still or plan["genre"] != "software":
+        return None
+    n = min(row["source_frames"], row["frames"], row.get("hold_at", row["frames"]))
+    # One bounded low-rate pass over the approved crop. Never submit to a service.
+    if n < 2*FPS:
+        return None
+    rate = 4
+    frames = _frames(settings, folder, plan["source"], plan["media"], fact, n*rate//FPS, rate=rate)
+    peak = _change_peak(frames, visible)
+    if peak:
+        pos, img = peak
+        return fact.start+pos/rate, img
+    return None
+
+
+def _review_recurring(plan):
+    """A recurring region is evidence for a check, not proof that the user was in a menu."""
+    seen = set()
+    for hit in plan["candidates"].get("recurring_regions", []):
+        for a, b in hit["windows"]:
+            if b-a < 4:
+                continue
+            run = []
+            for row in plan["shots"]:
+                f = row["fact"]
+                if (a <= f["start"] <= b and f["end"] <= b+1 and f["line"] and not f["still"]
+                        and f["role"] != "reset"):
+                    run.append(row["index"])
+                    if len(run) == 3 and not any(j in seen for j in run):
+                        seen.update(run)
+                        plan["warnings"].append(
+                            f"第 {run[0]}–{run[-1]} 段都落在反复出现的界面区间 {a:g}–{b:g} 秒。"
+                            "核对是否仍在菜单，勿用重复界面代替动作、线索或实际游玩")
+                else:
+                    run = []
+
+
 def inspect_plan(settings, folder, plan, *, suggest=False):
     """Three instants and a representative composition per shot. No audio or network."""
     sheets, tiles, references, lookup_refs = [], [], {}, {}
     needed = {r["fact"]["compare_to"] for r in plan["shots"] if r["fact"]["compare_to"]}
-    checks, tasks_for_words = {}, {}
+    checks, tasks_for_words, static_samples = {}, {}, []
+    changes = []
     with TemporaryDirectory(dir=folder) as tmp, ThreadPoolExecutor(max_workers=3) as pool:
         for row in plan["shots"]:
             fact = Fact.model_validate(row["fact"])
@@ -448,6 +562,15 @@ def inspect_plan(settings, folder, plan, *, suggest=False):
             plan["warnings"].extend(warnings)
             plan["blockers"].extend(blockers)
             middle = samples[len(samples)//2]
+            if (plan["genre"] == "horror" and fact.still and effective and not fact.compare_to
+                    and fact.role in ("clue", "context") and row["index"] not in needed
+                    and np.percentile(cv2.resize(middle, (160, 90)), 95) < 45):
+                row["lift_shadows"] = True
+                row["reason"] += " · 静帧回看轻提暗部，保留黑白端点"
+            stable = (not fact.still and fact.role != "pause" and not fact.surprise
+                      and all(_near_identical(middle, other) for other in (samples[0], samples[-1])))
+            thumb = cv2.resize(middle, (144, 81), interpolation=cv2.INTER_AREA) if stable else None
+            static_samples.append((row, thumb))
             if row["index"] in needed:
                 detail = crop(middle, effective) if effective else middle
                 w, h = fit(detail, 960, 540)
@@ -472,15 +595,30 @@ def inspect_plan(settings, folder, plan, *, suggest=False):
                     plan["warnings"].append(f"第 {row['index']} 段被对照引用的原图仅 "
                                             f"{detail.shape[1]}×{detail.shape[0]}，建议回看是否有同图大图")
             proof = references.get(fact.compare_to)
+            if proof is not None:
+                current = crop(middle, effective) if effective else middle
+                if _near_identical(proof, current):
+                    plan["warnings"].append(f"第 {row['index']} 段对照与引用的第 {fact.compare_to} 段原图几乎相同。"
+                                            "若要呈现变化，请核实两处源时码、焦点和版本")
+                elif plan["genre"] == "software" and _scrolled_repeat(proof, current):
+                    plan["warnings"].append(f"第 {row['index']} 段与引用的第 {fact.compare_to} 段像是同一页滚动前后。"
+                                            "对照若要展示两版，核对新结果首次出现的位置，别用旧图的滚动代替变化")
             picture = compose_frame(row, middle, .55, plan["genre"], proof, size=(896, 504))
-            if (row["caption_text"] and fact.role in ("play", "action", "choice", "context", "pause")
-                    and not (row["warning"] or row.get("inset_focus") or proof)
+            if (row["caption_text"] and (fact.role in ("play", "action", "choice", "context", "pause")
+                    or (plan["genre"] == "software" and fact.role == "result" and not row.get("points")))
+                    and not (row["warning"] or row.get("inset_focus") or proof is not None)
                     and (_busy_caption_area(picture) or (not fact.still and _busy_caption_area(
                         compose_frame(row, samples[0], 0., plan["genre"], proof, size=(896, 504)))))):
                 row["reserve_caption"] = True
                 row["reason"] += " · 底部有密集笔画，为按键与字幕分留空间"
                 picture = compose_frame(row, middle, .55, plan["genre"], proof, size=(896, 504))
             if plan["genre"] == "software":
+                if extra := _screen_change(settings, folder, plan, row, fact, visible):
+                    at, raw = extra
+                    shown = compose_frame(row, raw, (at-fact.start)*FPS/row["frames"], plan["genre"], proof)
+                    checks[_save(Path(tmp)/f"change-{row['index']}.jpg", shown)] = row["index"]
+                    row["check_source_s"] = round(at, 3)
+                    changes.append(_preview_tile(shown, f"#{row['index']}  ~{at:.2f} s  CHECK"))
                 # Scan the visible framing, including any previous image used in comparisons.
                 for pos, img in enumerate(visible):
                     at = (0., .55, .97)[pos] if len(samples) > 1 else .55
@@ -511,10 +649,21 @@ def inspect_plan(settings, folder, plan, *, suggest=False):
                 flags = {(i, reason) for i, lines in zip(checks.values(), words) if (reason := risk(lines))}
                 for i, reason in sorted(flags):
                     plan["blockers"].append(f"第 {i} 段取样疑似出现{reason}，请重选时码或缩窄可见区域")
+    plan["change_sheets"] = []
+    for n in range(0, len(changes), 12):
+        page = changes[n:n+12]
+        page += [np.zeros_like(page[0])]*(-len(page) % 3)
+        board = np.vstack([np.hstack(page[i:i+3]) for i in range(0, len(page), 3)])
+        plan["change_sheets"].append(_save(folder/f"change-{n//12+1:02d}.jpg", board))
+    if changes:
+        plan["warnings"].append("首中尾之间另有明显画面变化。检查 change_sheets 中的源时刻，留意切窗、日志和结果滚出")
+    _review_repeats(plan, static_samples)
     if suggest:
         from .screen_scout import suggestions
 
         plan["candidates"] = suggestions(settings, folder, plan, lookup_refs)
+        if plan["genre"] == "horror":
+            _review_recurring(plan)
         if checks and words is not None:
             _missing_phrases(plan, checks, words)
     return sheets

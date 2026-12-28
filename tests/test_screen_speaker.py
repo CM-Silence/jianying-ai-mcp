@@ -78,6 +78,12 @@ class SpeakerTest(TestCase):
                 resolve_voice(name, root=self.root)
         self.assertNotIn(DEFAULT.name, [v["name"] for v in voice_menu(root=self.root)["options"]])
 
+    def test_converter_only_never_becomes_an_offered_reader(self):
+        self.catalogue(item(DEFAULT, converter=True))
+        self.assertNotIn(DEFAULT.name, [v["name"] for v in voice_menu(root=self.root)["options"]])
+        with self.assertRaises(ValueError):
+            resolve_voice(DEFAULT.name, root=self.root)
+
     def test_same_name_versions_require_id_even_with_a_free_option(self):
         entries = [item(v) for v in (DEFAULT, PRESETS[-1])]
         for entry in entries:

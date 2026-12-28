@@ -9,7 +9,7 @@ from jianying_ai_mcp.screen_designs import DESIGNS, Stage, render_design
 from jianying_ai_mcp.screen_director import (
     ACCENTS, TRANSITIONS, Brief, Fact, catalogue, compatible, compile_plan, inventory,
 )
-from jianying_ai_mcp.screen_render import _camera, _caption_lines, _captions, _label
+from jianying_ai_mcp.screen_render import _camera, _caption_lines, _captions, _label, _shadow_detail
 
 
 MEDIA = {"duration_ms": 50000, "has_video": True, "width": 1920, "height": 1080, "has_audio": True}
@@ -28,6 +28,41 @@ def brief(*items, game=False):
 
 
 class DirectorTest(TestCase):
+    def test_long_programs_keep_all_beats_without_a_short_form_ceiling(self):
+        facts = [shot(start=i*4., end=i*4.+3.9, topic=f"第{i//25}步", line=f"保留操作{i}。")
+                 for i in range(120)]
+        media = {**MEDIA, "duration_ms": 490000}
+        base = brief(*facts)
+        p = compile_plan(base, media)
+        r = p["runtime"]
+        self.assertEqual((r["edit_intent"], r["fit"], r["seconds"]), ("complete", "unspecified", 468.))
+        self.assertEqual(len(r["chapters"]), 5)
+        self.assertEqual(r["chapters"][-1]["end_s"], 468.)
+        self.assertTrue(any("等分" in m for m in p["warnings"]))
+        for bounds, expected in (([15, 60], "long"), ([470, 490], "short"), ([460, 470], "within")):
+            test = compile_plan(dict(base, duration_range_s=bounds, edit_intent="highlights"), media)
+            self.assertEqual(test["shots"], p["shots"])
+            self.assertEqual(test["runtime"]["fit"], expected)
+        for bounds in ([3, 2], [0, 1], [1, float("inf")], [True, 4]):
+            with self.assertRaises(ValueError):
+                Brief.model_validate(dict(base, duration_range_s=bounds))
+        with self.assertRaises(ValueError):
+            Brief.model_validate(brief(*(facts*2+facts[:1])))
+
+    def test_narrated_still_does_not_inherit_long_search_window_or_lose_a_quiet_beat(self):
+        p = compile_plan(brief(shot(still=True, end=31.), shot(line="", start=31., end=35., still=True)),
+                         MEDIA, voice_frames=[63, 0])
+        self.assertEqual([o["frames"] for o in p["shots"]], [66, 120])
+        self.assertEqual(p["runtime"]["still_s"], 6.2)
+        self.assertEqual(p["runtime"]["speech_s"], 2.1)
+        self.assertEqual(p["runtime"]["extra_hold_s"], 0)
+        self.assertEqual(p["runtime"]["basis"], "measured")
+
+    def test_already_tightly_cropped_control_does_not_duplicate_itself(self):
+        s = shot("action", area=(.1, .5, .4, .12), focus=(.12, .51, .36, .09), on_screen="开始")
+        row = compile_plan(brief(s), MEDIA)["shots"][0]
+        self.assertIn(row["design"], ("ui_field", "ui_paragraph", "ui_read"))
+
     def test_existing_explanation_never_requires_voice_or_extends_shots(self):
         data = dict(brief(shot(start=0., end=1.)), use_source_speech=True)
         plan = compile_plan(data, MEDIA)
@@ -141,6 +176,34 @@ class DirectorTest(TestCase):
         self.assertTrue(any("前序证据" in x for x in plan["blockers"]))
         self.assertNotEqual(DESIGNS[plan["shots"][0]["design"]].needs, "proof")
         self.assertTrue(any("解说小帅" in x for x in plan["blockers"]))
+
+    def test_reference_pair_uses_two_editable_labels_but_never_a_question_or_direction(self):
+        left = shot("result", label="原图", evidence_id="基线", focus=FOCUS, still=True)
+        right = shot("compare", 8, 12, label="修订后", compare_to="基线", focus=FOCUS, still=True)
+        row = compile_plan(brief(left, right), MEDIA)["shots"][1]
+        self.assertIn(row["design"], ("matched", "ui_baseline"))
+        self.assertEqual(row["pair_labels"], ["原图", "修订后"])
+        self.assertFalse(row["heading"])
+        data = {"overlays": []}
+        _label(row, data, False)
+        self.assertEqual([o["text"] for o in data["overlays"]], row["pair_labels"])
+        x = [o["clip"]["transform_x"] for o in data["overlays"]]
+        self.assertLess(x[0], 0)
+        self.assertGreater(x[1], 0)
+        for a, b in [("看清了吗？", "修订后"), ("原图", "对照原图"), ("初版", "初版"), ("", "图")]:
+            p = compile_plan(brief({**left, "label": a}, {**right, "label": b}), MEDIA)
+            self.assertEqual(p["shots"][1]["pair_labels"], [], (a, b))
+
+    def test_shadow_detail_preserves_black_and_white_does_not_reverse_contrast(self):
+        ramp = np.arange(256, dtype=np.uint8)
+        frame = np.tile(ramp[None, :, None], (4, 1, 3))
+        out = _shadow_detail(frame)
+        curve = out[0, :, 0].astype(int)
+        self.assertEqual((curve[0], curve[-1]), (0, 255))
+        self.assertTrue((np.diff(curve) >= 0).all())
+        self.assertGreater(curve[24], 24)
+        np.testing.assert_array_equal(out[:, :, 0], out[:, :, 2])
+        np.testing.assert_array_equal(frame[0, :, 0], ramp)
 
     def test_reference_name_survives_inserting_a_silent_menu_or_reordering(self):
         source = shot("action", evidence_id="原始图", focus=FOCUS)

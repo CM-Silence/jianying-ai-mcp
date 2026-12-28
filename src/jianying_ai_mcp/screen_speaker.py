@@ -165,10 +165,12 @@ def _catalogue(names, root=None):
 def voice_menu(tier: Membership = "unknown", *, root=None):
     tier = membership(tier)
     offered = [v for v in PRESETS if v.access == "free" or tier == "pro"]
-    rows, _, _ = _catalogue({v.name for v in offered}, root)
+    rows, converters, _ = _catalogue({v.name for v in offered}, root)
     options = []
     for tone in offered:
         matches = [v for v, _ in rows if v.name == tone.name]
+        if not matches and tone.name in converters:
+            continue
         if matches and (len(matches) != 1 or matches[0].identity() != tone.identity()
                         or matches[0].access not in (("free", "pro") if tier == "pro" else ("free",))):
             continue
