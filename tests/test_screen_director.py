@@ -28,6 +28,23 @@ def brief(*items, game=False):
 
 
 class DirectorTest(TestCase):
+    def test_existing_explanation_never_requires_voice_or_extends_shots(self):
+        data = dict(brief(shot(start=0., end=1.)), use_source_speech=True)
+        plan = compile_plan(data, MEDIA)
+        self.assertEqual((plan["total_frames"], plan["timing"], plan["voice"]), (30, "source", None))
+        self.assertTrue(plan["original_audio"])
+        self.assertFalse(plan["blockers"])
+        for opts in (dict(choose_voice=True), dict(voice_name="解说小帅"), dict(original_audio=False),
+                     dict(facts=[shot(still=True)])):
+            with self.assertRaises(ValueError):
+                compile_plan({**data, **opts}, MEDIA)
+        with self.assertRaises(ValueError):
+            compile_plan(data, dict(MEDIA, has_audio=False))
+        with self.assertRaises(ValueError):
+            compile_plan(data, MEDIA, voice_frames=[20])
+        effects_only = compile_plan(dict(brief(shot()), original_audio=True), MEDIA)
+        self.assertEqual(effects_only["narrator"]["name"], "解说小帅")
+
     def test_immediate_language_only_prompts_review_for_a_distant_game_payoff(self):
         for start, topic, line, expected in [
             (30., "对照", "你猜接下来怎样？", True),
@@ -123,7 +140,7 @@ class DirectorTest(TestCase):
         plan = compile_plan(brief(shot("compare", focus=FOCUS)), MEDIA)
         self.assertTrue(any("前序证据" in x for x in plan["blockers"]))
         self.assertNotEqual(DESIGNS[plan["shots"][0]["design"]].needs, "proof")
-        self.assertTrue(any("曼波" in x for x in plan["blockers"]))
+        self.assertTrue(any("解说小帅" in x for x in plan["blockers"]))
 
     def test_reference_name_survives_inserting_a_silent_menu_or_reordering(self):
         source = shot("action", evidence_id="原始图", focus=FOCUS)

@@ -6,7 +6,7 @@
 
 1. 调 `inspect_screen_recording(source, genre, workspace)`。只传本机绝对路径，软件用 `software`，恐怖游戏用 `horror`。同一项目两次调用使用相同的独立工作目录。先看 `sheets`，再读关键 `frames`。有不确定的瞬间，传原片秒数 `start` 和 `end` 再抽取小窗口。可直接用工具返回的路径查看图。工作目录下 `work` 存媒体，`drafts` 存新草稿，不改全局配置。
 2. 只填事实、时码和新旁白，不指定效果。若提供定稿，按定稿原文顺序一条一句，允许插入 `line=""` 的纯画面或原声。没有定稿时，把已核对的结果或玩法冲突放在前面，接操作与证据，最后展示结果或留问题。不要把猜测写成事实。只用同一录屏的真实画面，可回看先前证据。
-3. 调 `produce_screen_video(brief, workspace, delivery="plan")`。逐行看 `evidence_sheets`。前三格检查源片起点、中间与尾部，绿框标焦点，末格是构图示意，定格行展示起始画面和局部。读 `comparisons`、`blockers` 和 `warnings`。补足真实证据后用相同输入传 `delivery="preview"` 生成可改草稿与 MP4 校样。只生成草稿用 `draft`。真实曼波逐句音轨齐全、阻塞已解除才用 `mp4`。缺配音时不准换别的 TTS，不要伪造回执。
+3. 调 `produce_screen_video(brief, workspace, delivery="plan")`。逐行看 `evidence_sheets`。前三格检查源片起点、中间与尾部，绿框标焦点，末格是构图示意，定格行展示起始画面和局部。读 `comparisons`、`blockers` 和 `warnings`。补足真实证据后用相同输入传 `delivery="preview"` 生成可改草稿与 MP4 校样。只生成草稿用 `draft`。需要配音时先接回指定的逐句实音，阻塞解除后才用 `mp4`。缺配音时不准换别的 TTS，不要伪造回执。
 4. 读返回的 `review_player_path`、`review_path`、`lock_path` 和实际 MP4。按秒复查第一屏承诺、证据看清时间、字幕避让、音量及暗处。对照原片核实所有菜单、框选、危险和声音。发生误选就修正源时码或事实，重新调用生成新版本。不要代替编辑签收或发布。
 
 预览已做一次导出审片。只在需要补查具体时刻时调用 `review_export(media_path=成片路径, focus_times=[秒数], workspace=本次工作目录)`。没有传 `workspace` 时，这个通用工具继续使用本机默认目录。
@@ -108,10 +108,30 @@ $cfg = '.\runtime\installed\mcp-production.json'
 {"brief":"E:/剪辑/本期/事实.json","workspace":"E:/剪辑/本期","delivery":"preview"}
 ```
 
-## 剪映曼波
+## 剪映朗读和音色选择
 
-录屏固定使用剪映「曼波讲故事」。本地默认不连接云服务。先核对新旁白，将 `narration.srt_path` 导入空白剪映草稿，或使用 `draft` 返回的 `narration.text_draft`，在[文本朗读](https://www.jianying.com/pc/features/text-to-speech/)中批量处理。文字草稿只有新旁白。客户端实际显示免费且获授权时再生成，勿提交含密钥的文案、转写或录屏。
+| 用户的要求 | Agent 填写或执行 |
+|---|---|
+| 真人口播 | 仍用 `produce_talking_head`，保留实拍原声，不询问音色 |
+| 录屏已有可用讲解 | 填 `brief.use_source_speech=true`，按源片真实区间保留声音。`line` 仅填核对过的字幕。不要传选声、定格或额外音轨 |
+| 录屏只有游戏声、提示音或音乐 | 确认可用后填 `original_audio=true`，仍可另配旁白 |
+| 需要旁白，没提音色 | 省略全部选声参数，直接准备剪映「解说小帅」，无需多问 |
+| 指定音色 | 例如 `"voice_name":"甜美解说"`。点名优先。找不到、变声冒名或未确认可用时不自动替换 |
+| 想选、换或试听，没有点名 | 先调 `get_jianying_capabilities(choose_voice=true, membership="pro")`。普通用户传 `free`，未知省略。展示每个候选的名字、特点与权益，等用户选定后填 `voice_name` |
+
+也可直接在事实表里传 `"choose_voice":true` 和 `"membership":"free"`，收到 `voice_selection_required` 后先给用户选。会员等级取本次声明，其次取 MCP 环境变量 `JIANYING_MEMBERSHIP`，均未声明时只列免费候选。不读取登录态。Pro 用户同时看到两组。指定目录里的其他音色可用 `get_jianying_capabilities(voice_name="音色名")` 查验，遇到重名时按用户确认的 `名字#resource_id` 选择。只核对默认音色可传 `check_narrator=true`。
+
+| 剪映目录标记 | 男声 | 女声 |
+|---|---|---|
+| 免费 | **解说小帅**，平实的游戏和知识解说 · **知识讲解**，稳重的分步教学 · **沉稳男声**，低沉有磁性 | **甜美解说**，年轻可爱 · **随性女声**，自然日常 · **深情诉说**，温柔抒情 |
+| Pro | **混剪解说**，多情绪叙事 · **清晰主播**，温和播报 · **稳重男声**，低沉大气 | **亲切闺蜜**，轻松闲聊 · **成熟讲师**，稳重平实 · **影视解说女**，柔和的剧情复盘 |
+
+特点和用途依据剪映目录标签及编辑判断。工具用朗读编号和导出标记排除同名变声，不读取账号或推断剩余额度。`source=preset` 表示参考表，`local_catalogue` 表示本机目录命中。目录标记不能保证本账号能合成或免费导出，生成前核对[剪映当前权益](https://www.jianying.com/pc/help/membership/)。旧版曼波项目续作时请明确填 `voice_name="曼波讲故事"` 并沿用既有实音编号。
+
+### 从文字接回实音
+
+本地默认不连接云服务。先核对新旁白，将 `narration.srt_path` 导入空白剪映草稿，或使用 `draft` 返回的 `narration.text_draft`，在[文本朗读](https://www.jianying.com/pc/features/text-to-speech/)中批量处理。文字草稿只有新旁白。客户端实际显示免费且获授权时再生成，勿提交含密钥的文案、转写或录屏。
 
 若导出一条音频，保留原朗读 SRT 的槽位与句尾空白，不混入配乐或现场声。将音频和 `narration.request_path` 对应的清单副本放在一起，由编辑核实后在清单顶层填写 `"confirmed_by_editor":true,"aligned_audio":"朗读.wav"`。保留 `start_ms` 和 `end_ms`，不用逐个导出。工具检查每个槽位，保留句内停顿，按实际音频时长重排。
 
-`voice_path` 可传仅有逐句字幕和对应曼波音轨的明文剪映 `draft_content.json`，需有可核对的音色字段。也可由编辑将逐句音频放在同一目录，复制 `narration.request_path`，按实际文件名填好每行 `file`。仅当编辑已确认来源和逐句对应关系时，才由编辑在清单顶层添加 `"confirmed_by_editor":true`，再将清单路径作为 `voice_path`。清单模式记录为编辑确认，工具不会声称已自动识别音色。两条路径都会在入轨前测量每句的样本数并检查缺句、静音、顺序、时码及已有校验值。每句预留三帧气口。没有配音仍可先看含字幕和动作声的校样。
+`voice_path` 可传仅有逐句字幕和对应剪映朗读音轨的明文剪映 `draft_content.json`，需有可核对的音色字段。也可由编辑将逐句音频放在同一目录，复制 `narration.request_path`，按实际文件名填好每行 `file`。仅当编辑已确认来源和逐句对应关系时，才由编辑在清单顶层添加 `"confirmed_by_editor":true`，再将清单路径作为 `voice_path`。清单模式记录为编辑确认，工具不会声称已自动识别音色。两条路径都会在入轨前测量每句的样本数并检查缺句、静音、顺序、时码及已有校验值。每句预留三帧气口。没有配音仍可先看含字幕和动作声的校样。

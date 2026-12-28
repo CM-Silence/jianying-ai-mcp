@@ -16,7 +16,7 @@ mcp = FastMCP(
     "JianyingAIEditor",
     instructions=(
         "提供视频、图片、带时间码的对白、音乐和音效信息，以及剪辑、渲染与检查工具。"
-        "软件教程或恐怖游戏录屏先用 inspect_screen_recording，再按画面证据调 produce_screen_video。无需口播转写。"
+        "软件教程或恐怖游戏录屏先用 inspect_screen_recording，再按画面证据调 produce_screen_video。有讲解保留原声，新增旁白默认剪映解说小帅，用户要求挑选才问音色。"
         "实拍目录加题目的新口播优先用 produce_talking_head(sources, episode_title)，需要成片加 delivery='mp4'。"
         "指定主讲目录或只提供实拍时省略 source_scope，继承已登记的目录许可。整片限自有素材、禁联网才填 provided_only。"
         "用户单次允许剪映库可填 workflow。按 source_report 说明实际选材和降级。"
@@ -93,7 +93,7 @@ for group in (workflow, screen, status, drafts, jianying_audio, media, repeated_
 def production_server() -> FastMCP:
     """The same tools, without freeform authoring, stock browsing or project discovery."""
     server = FastMCP("JianyingTalkingHead", instructions=(
-        "软件或恐怖游戏录屏按 inspect_screen_recording 的观察表填事实，再调 produce_screen_video。无对白也能剪。"
+        "软件或恐怖游戏录屏按 inspect_screen_recording 的观察表填事实，再调 produce_screen_video。已有讲解保留原声。新旁白默认解说小帅，用户点名填 voice_name，要求挑选时才传 choose_voice。"
         "只有本期实拍和题目时调用 produce_talking_head。只传 sources 和 episode_title，委托出片加 delivery='mp4'。"
         "给实拍目录时省略 source_scope，继承此目录的本机许可。整片限制自有素材、禁联网才用 provided_only。"
         "用户另行允许使用剪映库可传 workflow。核对 source_report 和审片提示。"

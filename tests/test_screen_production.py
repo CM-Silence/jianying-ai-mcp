@@ -363,6 +363,8 @@ class DraftTest(TestCase):
 
     def test_plan_handoff_and_no_export_with_missing_voice(self):
         result = produce_screen(self.config, self.form)
+        self.assertEqual(result["narrator"]["name"], "解说小帅")
+        self.assertNotIn("voice_menu", result)
         self.assertEqual(result["status"], "planned")
         self.assertTrue(Path(result["evidence_sheets"][0]).is_file())
         self.assertTrue(Path(result["narration"]["srt_path"]).is_file())
@@ -374,6 +376,31 @@ class DraftTest(TestCase):
         self.assertEqual(read(Path(blocked["work"])/"receipt.json"), blocked)
         self.assertNotIn("mp4_path", blocked)
         self.assertTrue(Path(result["lock_path"]).is_file())
+
+    def test_voice_menu_is_opt_in_and_honours_specific_name_before_rendering(self):
+        with patch("jianying_ai_mcp.screen_speaker._catalogue", return_value=([], set(), False)):
+            for tier, count in (("free", 6), ("pro", 12)):
+                response = produce_screen(self.config, dict(self.form, choose_voice=True, membership=tier))
+                self.assertEqual(response["status"], "voice_selection_required")
+                self.assertEqual(len(response["voice_menu"]["options"]), count)
+                self.assertNotIn("work", response)
+            locked = produce_screen(self.config, dict(self.form, voice_name="混剪解说", membership="free"))
+            self.assertEqual(locked["status"], "voice_selection_required")
+            response = produce_screen(self.config, dict(self.form, choose_voice=True, voice_name="深情诉说"))
+        self.assertEqual(response["narration"]["name"], "深情诉说")
+        self.assertEqual(response["speaker"], read(response["lock_path"])["voice"])
+        self.assertEqual(response["speaker"], read(response["narration"]["request_path"])["speaker"])
+
+    def test_use_source_speech_skips_all_voice_handoffs_and_plans_in_real_time(self):
+        form = dict(self.form, facts=[fact()], use_source_speech=True)
+        with patch("jianying_ai_mcp.screen_production.request_voice") as handoff:
+            response = produce_screen(self.config, form)
+        handoff.assert_not_called()
+        self.assertNotIn("narrator", response)
+        self.assertEqual(response["timing"], "source")
+        self.assertEqual(response["seconds"], 1.5)
+        with self.assertRaisesRegex(ValueError, "voice_path"):
+            produce_screen(self.config, form, voice_path="voice.json")
 
     def test_text_audio_and_visuals_survive_real_draft_round_trip(self):
         # A transport fixture. No provider is called, inferred or represented in a real project.

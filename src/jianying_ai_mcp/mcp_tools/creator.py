@@ -8,6 +8,7 @@ from ..audio_production import create_music_bed as make_bed
 from ..config import Settings
 from ..editorial_review import animation_review
 from ..narration import list_narration_voices as list_voices, synthesize_narration as synthesize
+from ..screen_speaker import Membership, voice_menu
 from ..production_graphics import absolute_file, create_output_folder, write_contact_sheet
 from ..production_styles import AnimationMotion, StylePreset
 from ..video_animation import create_video_animation as create_animation
@@ -15,9 +16,12 @@ from .common import run_tool
 
 
 async def list_narration_voices(
-    ctx: Context, backend: Literal["sapi", "edge"] = "sapi", language: str | None = None,
+    ctx: Context, backend: Literal["sapi", "edge", "jianying"] = "sapi", language: str | None = None,
+    membership: Membership = "unknown",
 ) -> dict[str, Any]:
-    """查询本机 SAPI 或显式选择的 Edge 语音。language 可用 zh 或 zh-CN 等。"""
+    """剪映用户要求选择音色时用 jianying 和 membership 列出名字、特点。SAPI / Edge 另支持 language。"""
+    if backend == "jianying":
+        return await run_tool(ctx, ["读取剪映朗读候选"], lambda _: voice_menu(membership), threaded=True)
     return await run_tool(ctx, ["查询语音"], lambda _settings: list_voices(backend, language), threaded=True)
 
 

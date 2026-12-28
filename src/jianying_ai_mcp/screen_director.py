@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 
 from .screen_designs import DESIGNS
 from .screen_effects import ACCENTS, TRANSITIONS
+from .screen_speaker import Membership, VOICE, resolve_voice
 
 REVISION = "screen-1.3"
 FPS = 30
@@ -22,7 +23,6 @@ Coordinate = Annotated[float, Field(strict=True)]
 EvidenceName = Annotated[str, Field(min_length=1, max_length=32, pattern=r"^[^\s0-9\W][\w.-]*$")]
 Rect = tuple[Coordinate, Coordinate, Coordinate, Coordinate]
 FULL = (0., 0., 1., 1.)
-VOICE = "ICL_zh_female_manbo_jianying"
 ROLES = {"software": ("context", "choice", "action", "result", "compare"),
          "horror": ("context", "action", "result", "compare", "play", "clue", "pause", "reset")}
 SOUND_MARKS = {"fear_footfall": "footsteps", "fear_knock": "knock", "fear_drizzle": "rain"}
@@ -95,9 +95,21 @@ class Brief(BaseModel):
     genre: Genre
     facts: list[Fact] = Field(min_length=1, max_length=80)
     original_audio: StrictBool = False
+    use_source_speech: StrictBool = False
+    voice_name: str = Field(default="", max_length=128, pattern=r"^[^\x00-\x1f]*$")
+    choose_voice: StrictBool = False
+    membership: Membership = "unknown"
 
     @model_validator(mode="after")
     def check(self):
+        if self.use_source_speech:
+            if self.voice_name or self.choose_voice:
+                raise ValueError("保留源片讲解时无需配音或选音色，请移除 voice_name 和 choose_voice")
+            if "original_audio" in self.model_fields_set and not self.original_audio:
+                raise ValueError("保留讲解须允许使用录屏原声")
+            self.original_audio = True
+            if any(f.still or f.line_tail for f in self.facts):
+                raise ValueError("源片讲解按真实区间同步，请使用连续动作镜头，不要定格或分割旁白")
         if re.search(r"[\x00-\x1f]", self.title):
             raise ValueError("片名只接受单行文字")
         names = {}
@@ -462,12 +474,20 @@ def _pacing(brief, rows, warnings, blockers):
             blockers.append("多处长等待占软件演示四成以上，请核对动作范围。确需保留的实操请单独标成无旁白段")
 
 
-def compile_plan(brief, media, *, voice_frames=None):
+def compile_plan(brief, media, *, voice_frames=None, tone=None):
     """Return frame-exact shots before rendering. Missing authority never becomes a publishable job."""
     if not isinstance(brief, Brief):
         brief = Brief.model_validate(brief)
     if not media["has_video"] or min(media["width"], media["height"]) <= 0:
         raise ValueError("需要可读的录屏视频流")
+    original = brief.use_source_speech
+    if original:
+        if tone or voice_frames is not None or not media.get("has_audio"):
+            raise ValueError("保留源片讲解须有原音轨且不能再叠旁白")
+    else:
+        if brief.choose_voice and not brief.voice_name:
+            raise ValueError("请先选择音色")
+        tone = tone or resolve_voice(brief.voice_name)
     if voice_frames is not None and len(voice_frames) != len(brief.facts):
         raise ValueError("真实旁白与事实表条数不一致")
     seed = _digest(REVISION, brief.genre, brief.title, [f.model_dump() for f in brief.facts])
@@ -481,10 +501,10 @@ def compile_plan(brief, media, *, voice_frames=None):
         blockers.append("缺少实际结果镜头，不凭文案断言已成功")
     if brief.genre == "horror" and not any(f.role in ("play", "action") for f in brief.facts):
         blockers.append("缺少实际游玩片段")
-    if not any(f.line for f in brief.facts):
+    if not original and not any(f.line for f in brief.facts):
         blockers.append("没有可朗读的事实文案")
-    if voice_frames is None:
-        blockers.append("等待剪映曼波讲故事逐句音轨，当前只可审画面和原声")
+    if not original and voice_frames is None:
+        blockers.append(f"等待剪映「{tone.name}」逐句音轨，当前只可审画面和原声")
     used = {b: [] for b in ("design", "transition", "accent")}
     clock, last_tr, last_ac, chapter = 0, -999, -999, 0
     for i, f in enumerate(brief.facts):
@@ -522,6 +542,12 @@ def compile_plan(brief, media, *, voice_frames=None):
         line_frames = speech[i]
         # Preserve quiet beats and all real-time action. Only hold the final safe frame.
         length = line_frames if i in leads else max(n, line_frames+3, 36 if caption_texts[i] else 1)
+        if original:
+            length = n
+            line_frames = n if f.line else 0
+            voice_lengths[i] = 0
+            if f.line and _count(f.line)*FPS > 9*n:
+                warnings.append(f"第 {i+1} 段字幕较密，请按原声断句复核")
         if length-n > 18 and not f.still:
             warnings.append(f"第 {i+1} 段末帧延长 {(length-n)/FPS:.2f} 秒，请复核动作")
         if (f.surprise or (f.role == "play" and not f.still)) and length-n > 15:
@@ -581,6 +607,7 @@ def compile_plan(brief, media, *, voice_frames=None):
             blockers.append(f"第 {hit['index']} 段前预警不足一秒，请留出可见的铺垫")
     return {"recipe": REVISION, "title": brief.title, "genre": brief.genre, "source": brief.source,
             "original_audio": brief.original_audio and media.get("has_audio", False),
-            "voice": VOICE, "timing": "measured" if voice_frames is not None else "estimated",
+            "voice": tone.speaker if tone else None, "narrator": asdict(tone) if tone else None,
+            "timing": "source" if original else "measured" if voice_frames is not None else "estimated",
             "fps": FPS, "seed": seed, "total_frames": clock, "inventory": inventory(brief.genre),
             "comparisons": comparisons, "shots": rows, "warnings": warnings, "blockers": blockers}

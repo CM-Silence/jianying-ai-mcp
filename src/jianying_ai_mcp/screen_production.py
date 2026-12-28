@@ -15,6 +15,7 @@ from .screen_director import Brief, FPS, ROLES, catalogue, compile_plan
 from .screen_evidence import candidate_sheets, event_sheets, inspect_plan, ruler, sequence_sheets
 from .screen_locator import locate
 from .screen_render import assemble
+from .screen_speaker import NOTICE, membership, narrator_status, resolve_voice, voice_menu
 from .screen_voice import read_voice, request_voice
 from .series_player import write_player
 from .video_observer import _probe, analyze_video
@@ -104,7 +105,9 @@ def inspect_recording(settings, source, genre, *, workspace=None, start=None, en
                 "允许 still=true 回看已核对的线索。不要因游戏暗场自行补画面。",
                 "先用 plan，逐行看 evidence_sheets，检查绿框、成图四边和构图。"
                 "开头不要给静止菜单或等待。操作口令、倒计时和提示字要逐字对照真实界面，悬念不能提前揭晓。"
-                "核对 source_candidates 后再做 preview。没有曼波音轨会生成朗读稿和 SRT。"
+                "核对 source_candidates 后再做 preview。录屏已有讲解设 use_source_speech=true，只保留原声。"
+                "需配音默认剪映解说小帅。点名时填 voice_name，只有要求挑选且未点名才传 choose_voice=true 和 membership。"
+                "没有实音会生成朗读稿和 SRT。"
                 "不要用其他 TTS 或将字幕当成配音。"]}
 
 
@@ -165,19 +168,40 @@ def produce_screen(settings, brief, *, delivery="plan", workspace=None, voice_pa
             raise ValueError("仅支持本地小型 JSON 事实表")
         brief = json.loads(file.read_text(encoding="utf-8-sig"))
     brief = Brief.model_validate(brief)
+    tone = None
+    if brief.use_source_speech:
+        if voice_path:
+            raise ValueError("保留讲解时不能再传 voice_path")
+    else:
+        tier = membership(brief.membership)
+        def choose(reason, **details):
+            return {"status": "voice_selection_required", "reason": reason,
+                    "voice_menu": voice_menu(tier), **details}
+        if brief.choose_voice and not brief.voice_name:
+            return choose("按用户要求先选音色，尚未制作")
+        try:
+            tone = resolve_voice(brief.voice_name)
+        except ValueError as exc:
+            info = narrator_status(name=brief.voice_name)
+            choices = [v for v in info.get("matches", []) if v["access"] == "free"
+                       or (tier == "pro" and v["access"] == "pro")]
+            return choose(str(exc), matches=choices)
+        if tier == "free" and tone.access != "free" and not voice_path:
+            return choose(f"「{tone.name}」未确认可免费使用，请重新选择")
     path = absolute_file(brief.source, "录屏")
     brief.source = str(path)
     if not settings.ffprobe_exe or not settings.ffmpeg_exe:
         raise ValueError("录屏制作需要配置 FFmpeg 和 ffprobe")
     meta, _ = _probe(settings.ffprobe_exe, path)
     folder = create_output_folder(settings, "screen")
-    voice = read_voice(settings, folder, voice_path, brief.facts) if voice_path else None
+    voice = read_voice(settings, folder, voice_path, brief.facts, tone=tone) if voice_path else None
     lengths = [(v or {}).get("frames", 0) for v in voice["takes"]] if voice else None
-    plan = compile_plan(brief, meta, voice_frames=lengths)
+    plan = compile_plan(brief, meta, voice_frames=lengths, tone=tone)
     plan["media"] = {**meta, "bytes": path.stat().st_size, "mtime_ns": path.stat().st_mtime_ns}
     sheets = inspect_plan(settings, folder, plan, suggest=delivery == "plan")
     if voice:
         plan["voice_receipt"] = voice
+        plan["voice"] = voice["speaker"]
     lock = _write(folder/"lock.json", plan)
     facts = _write(folder/"brief.json", brief.model_dump(mode="json"))
     result = {"success": True, "status": "planned", "review_required": True, "blockers": plan["blockers"],
@@ -187,16 +211,18 @@ def produce_screen(settings, brief, *, delivery="plan", workspace=None, voice_pa
               "timing": plan["timing"], "speaker": plan["voice"], "voice_attached": bool(voice),
               "inventory": plan["inventory"], "seconds": round(plan["total_frames"]/FPS, 3),
               "catalogue_path": _write(folder/"catalogue.json", catalogue(brief.genre))}
-    if not voice:
+    if tone:
+        result["narrator"] = {**plan["narrator"], "speaker": plan["voice"], "notice": NOTICE}
+    if tone and not voice:
         result["narration"] = request_voice(settings, folder, [f.line for f in brief.facts],
-                                            make_draft=delivery in ("draft", "mp4"))
+                                            make_draft=delivery in ("draft", "mp4"), tone=tone)
     if delivery == "plan":
         result["source_candidates"] = plan.get("candidates", {})
         result["elapsed_s"] = round(perf_counter()-started, 2)
         _write(folder/"receipt.json", result)
         return result
     if delivery == "mp4" and plan["blockers"]:
-        result.update(status="review_required", next_action="补齐缺失证据和曼波音轨。只审画面时传 delivery=preview")
+        result.update(status="review_required", next_action="按 blockers 补齐证据或指定旁白。只审画面时传 delivery=preview")
         result["elapsed_s"] = round(perf_counter()-started, 2)
         _write(folder/"receipt.json", result)
         return result

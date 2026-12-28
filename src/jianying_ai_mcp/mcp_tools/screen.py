@@ -28,7 +28,9 @@ async def produce_screen_video(brief: Brief | str, ctx: Context, workspace: str 
     """录屏介绍。brief 是事实对象或其本机绝对 JSON 路径，含 source、genre、title、facts、original_audio。
     facts 仅填已核实的原片起止秒、子主题、用途、文案及可展示区域，见 inspect_screen_recording。
     依赖界面原字时在 on_screen 填可逐字核对的短词。label 直接上屏，不写镜头备注。
-    workspace 指定本机输出目录。只用剪映曼波讲故事，voice_path 为对应逐句音轨清单或纯朗读草稿 JSON。
+    workspace 指定本机输出目录。源片已有讲解填 brief.use_source_speech=true，免选音色。
+    需新配音且未提音色默认剪映解说小帅。用户点名填 brief.voice_name，要求挑选才传 brief.choose_voice=true
+    和 brief.membership（free / pro / unknown），展示名字和特点后等用户选。voice_path 是逐句音轨清单或纯朗读草稿 JSON。
     先用 plan 看 evidence_sheets，逐行确认子主题、源区间和焦点。source_candidates 提示更清晰的同图、
     旁白里出现的屏幕文字和暗处亮点，须复核原片后再选。draft 生成新草稿，
     preview 导出画面校样，mp4 缺音轨或关键证据时停止。不要代签。"""

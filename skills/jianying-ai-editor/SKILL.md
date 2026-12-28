@@ -13,7 +13,9 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 游戏还要逐行看 `sequence_sheets`。同一个提示可能出现多次，先核实随后几秒的结果，选前后动作一致的那一次。图中 `#` 是句序，`D` 是暗部候选，`R` 是重复出现的界面区域。短暂线索先精查再定格，不要让回答先于问题入画。
 
-先看总览和 `events`，再传 `start`、`end` 精查。按 `regions_path`、`ruler` 和 `detail_path` 核准原片坐标及控件。只填事实、可见范围、文案和时码。先调 `produce_screen_video(delivery="plan")`，逐行看 `evidence_sheets` 并核对 `comparisons`。无配音可用 `preview` 做校样。固定剪映曼波讲故事，禁止换音色、伪造确认或把校样称为可发版。真实朗读通过检查后用 `voice_path` 和 `mp4`，回读成片再交编辑签收。
+先看总览和 `events`，再传 `start`、`end` 精查。按 `regions_path`、`ruler` 和 `detail_path` 核准原片坐标及控件。只填事实、可见范围、文案和时码。先调 `produce_screen_video(delivery="plan")`，逐行看 `evidence_sheets` 并核对 `comparisons`。无配音可用 `preview` 做校样。真实朗读通过检查后用 `voice_path` 和 `mp4`，回读成片再交编辑签收。禁止换音色、代签或把校样当成可发版。
+
+已有真人口播只用原声，不问音色。已有讲解的录屏传 `brief.use_source_speech=true`，游戏声效或音乐不等于讲解。新增旁白没提音色就默认剪映「解说小帅」，别多问。点名时用 `brief.voice_name`。只有想选、换、试听又没点名才调用 `get_jianying_capabilities(choose_voice=true, membership="free")`，Pro 用 `pro`，不清楚则省略会员参数。展示 `screen_video.voice_menu.options` 中每个名字和特点，等用户选定再做。遇到 `voice_selection_required` 按提示处理，不代选。不能用同名变声、SAPI 或 Edge 充当剪映实音。
 
 预览已附 `review_path` 和 `review_player_path`，先用本次回执。额外检查其他时刻用 `review_export`，单独读轨道用 `analyze_reference_draft`，都要传相同的 `workspace`。对照取原件中帧，定格取起始帧。中帧为空或读秒只闪一下需核对并缩短源区间。
 

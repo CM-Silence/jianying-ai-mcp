@@ -2,7 +2,9 @@
 
 在 Windows x64 上，让 Agent 从本机素材生成可编辑的剪映草稿。支持离线转写、批量口播、软件教程、恐怖游戏介绍、分镜、字幕、混音和 MP4 导出。
 
-**现有录屏直接开工**　先读[录屏工作流](docs/screen_workflow.md)。软件用 `software`，恐怖游戏用 `horror`。调用 `inspect_screen_recording`，有定稿就传本期的 `script_lines`，先看逐句候选与原片。再用事实表调用 `produce_screen_video`，先 `plan` 后 `preview`。两个工具传同一个 `workspace`，例如 `E:/剪辑/本期`。真实剪映曼波配音另行接回。已有真人口播继续用 `produce_talking_head`。
+**现有录屏直接开工**　先读[录屏工作流](docs/screen_workflow.md)。软件用 `software`，恐怖游戏用 `horror`。调用 `inspect_screen_recording`，有定稿就传本期的 `script_lines`，先看逐句候选与原片。再用事实表调用 `produce_screen_video`，先 `plan` 后 `preview`。两个工具传同一个 `workspace`，例如 `E:/剪辑/本期`。已有真人口播继续用 `produce_talking_head`，保留原声。
+
+**旁白规则**　源片已有讲解直接保留。需要配音时，没提音色就用剪映「解说小帅」，不用每次提问。点名其他音色时填 `brief.voice_name`。只有用户想挑选又没点名时，调 `get_jianying_capabilities(choose_voice=true, membership="free")`，Pro 用户把 `free` 换成 `pro`，权益未知时省略。按返回的名字和特点给用户选。详见[音色表和实音接回](docs/screen_workflow.md#剪映朗读和音色选择)。
 
 ## 一句话交给 Agent
 

@@ -13,13 +13,15 @@ from ..narration import narration_status
 from ..managed_fonts import FONT_REVISION, font_path
 from ..openfilm import openfilm_status
 from ..openfilm_runtime import runtime_home
+from ..screen_speaker import Membership, narrator_status, voice_menu
 from ..series_recipes import VERSION
 from ..speaker_matte import available as presenter_available
 from ..video_observer import observer_status
 from .common import run_tool
 
 
-def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[str, Any]:
+def _capabilities(settings: Settings, *, production_only: bool = False, check_narrator: bool = False,
+                  voice_name: str = "", choose_voice: bool = False, membership: Membership = "unknown") -> dict[str, Any]:
     from ..scene_director import BANKS
     from ..screen_director import ROLES, REVISION, inventory
     browser = runtime_home() / "browsers"
@@ -29,7 +31,7 @@ def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[
         "package_version": __version__,
         "screen_video": {"inspect": "inspect_screen_recording", "tool": "produce_screen_video",
                          "recipe_version": REVISION, "genres": {g: dict(inventory(g)) for g in ROLES},
-                         "voice": "剪映曼波讲故事，未接入时仅导出画面校样"},
+                         "voice": "已有讲解保留原声。新增旁白默认剪映解说小帅，点名填 voice_name，要求挑选才用 choose_voice。"},
         "talking_head": {
             "tool": "produce_talking_head", "recipe_version": VERSION,
             "motion_library": {bank: len(choices) for bank, choices in BANKS.items()},
@@ -54,6 +56,10 @@ def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[
             "font_revision": FONT_REVISION if all(path.is_file() for path in fonts) else None,
         },
     }
+    if check_narrator or voice_name.strip():
+        shared["screen_video"]["narrator_check"] = narrator_status(name=voice_name)
+    if choose_voice and not voice_name.strip():
+        shared["screen_video"]["voice_menu"] = voice_menu(membership)
     if production_only:
         return {**shared, "profile": "production", "headless_export": headless_export_status(settings)}
     return {
@@ -71,15 +77,22 @@ def _capabilities(settings: Settings, *, production_only: bool = False) -> dict[
     }
 
 
-async def get_jianying_capabilities(ctx: Context) -> dict[str, Any]:
-    """检测本机剪映、媒体工具和可选 OpenFilm 运行时。"""
-    return await run_tool(ctx, ["读取本机配置", "返回可用能力"], _capabilities, threaded=True)
+async def get_jianying_capabilities(ctx: Context, check_narrator: bool = False, voice_name: str = "",
+                                    choose_voice: bool = False, membership: Membership = "unknown") -> dict[str, Any]:
+    """检测本机剪映、媒体工具和可选 OpenFilm。check_narrator 或 voice_name 只读朗读目录。用户要求挑选才用 choose_voice 和会员等级 membership。"""
+    return await run_tool(ctx, ["读取本机配置", "返回可用能力"],
+                          lambda s: _capabilities(s, check_narrator=check_narrator,
+                                                  voice_name=voice_name, choose_voice=choose_voice, membership=membership),
+                          threaded=True)
 
 
-async def get_production_capabilities(ctx: Context) -> dict[str, Any]:
-    """检查本机口播配方、转写、完整人物模型和后台导出能力。"""
+async def get_production_capabilities(ctx: Context, check_narrator: bool = False, voice_name: str = "",
+                                    choose_voice: bool = False, membership: Membership = "unknown") -> dict[str, Any]:
+    """检查本机口播、录屏与后台导出能力。check_narrator 或 voice_name 只查本机朗读目录。要求挑选才用 choose_voice 和 membership。"""
     return await run_tool(ctx, ["检查本机配置", "返回口播制作能力"],
-                          lambda s: _capabilities(s, production_only=True), threaded=True)
+                          lambda s: _capabilities(s, production_only=True, check_narrator=check_narrator,
+                                                  voice_name=voice_name, choose_voice=choose_voice, membership=membership),
+                          threaded=True)
 
 
 TOOLS = (get_jianying_capabilities,)

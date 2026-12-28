@@ -14,9 +14,8 @@ import numpy as np
 from .draft_ops import build_manifest
 from .production import _srt_time
 from .production_graphics import absolute_file
-from .screen_director import FPS, VOICE
-
-SPEAKER = "曼波讲故事"
+from .screen_director import FPS
+from .screen_speaker import DEFAULT, VOICE, draft_speaker
 
 
 def _normal(text):
@@ -28,7 +27,7 @@ def _sha256(file):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def request_voice(settings, folder, lines, *, make_draft=False):
+def request_voice(settings, folder, lines, *, make_draft=False, tone=DEFAULT):
     """Only the newly authored lines go in this sidecar. Slots are deliberately roomy."""
     lines = [s for s in lines if s]
     if not lines:
@@ -43,7 +42,7 @@ def request_voice(settings, folder, lines, *, make_draft=False):
                       "style": {"size": 7., "align": 1, "bold": True, "auto_wrapping": True,
                                 "max_line_width": .85}})
         clock = end+300
-    receipt = {"speaker": VOICE, "name": SPEAKER, "provider": "jianying", "lines": slots}
+    receipt = {**tone.identity(), "provider": "jianying", "lines": slots}
     path = folder/"voice-request.json"
     path.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding="utf-8")
     text = folder/"朗读稿.txt"
@@ -51,16 +50,17 @@ def request_voice(settings, folder, lines, *, make_draft=False):
     srt = folder/"逐句朗读.srt"
     srt.write_text("\n".join(cues), encoding="utf-8")
     result = {"request_path": str(path), "text_path": str(text), "srt_path": str(srt),
-              "speaker": VOICE, "count": len(lines)}
+              **tone.identity(), "count": len(lines),
+              "notice": "仅供文字朗读，留意同名变声。不能从目录判断账户权益，未确认免费时不提交合成。"}
     if make_draft:
-        title = f"曼波待朗读-{folder.name}"
+        title = f"逐句待朗读-{folder.name}"
         manifest = {"draft": {"name": title, "width": 1920, "height": 1080, "fps": FPS},
                     "tracks": [{"name": "逐句朗读", "type": "text", "segments": block}]}
         result["text_draft"] = build_manifest(settings, manifest)["draft_path"]
     return result
 
 
-def _draft_rows(path, lines):
+def _draft_rows(path, lines, speakers=None, *, tone=DEFAULT):
     """Accept a voice-only draft, not a mixed music/ambience/video project."""
     doc = json.loads(path.read_text(encoding="utf-8-sig"))
     materials = doc["materials"]
@@ -76,10 +76,9 @@ def _draft_rows(path, lines):
         if _normal(text[caption["material_id"]]) != _normal(line) or abs(start(caption)-start(seg)) > 150_000:
             raise ValueError("朗读草稿的字幕或时码与旁白顺序不匹配")
         item = by_id[seg["material_id"]]
-        labels = {str(item.get(k, "")) for k in ("speaker_id", "speaker", "tone_speaker", "tone_type",
-                                                    "tone_type_name", "tone_name", "tts_speaker")}
-        if VOICE not in labels and SPEAKER not in labels:
-            raise ValueError("剪映草稿未包含可核实的曼波讲故事音色信息。请由编辑核实后导入音频清单")
+        speaker = draft_speaker(item, tone)
+        if speakers is not None:
+            speakers.add(speaker)
         source = absolute_file(item["path"], "剪映朗读文件")
         span = seg.get("source_timerange") or {}
         if seg.get("speed", 1.) != 1. or seg.get("reverse", False):
@@ -87,13 +86,16 @@ def _draft_rows(path, lines):
         yield source, int(span.get("start", 0))/1e6, int(span.get("duration", 0))/1e6, None, False
 
 
-def _pack_rows(path, lines):
+def _pack_rows(path, lines, speakers=None, *, tone=DEFAULT):
     pack = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not (isinstance(pack, dict) and pack.get("provider") == "jianying" and pack.get("speaker") == VOICE
+    if not (isinstance(pack, dict) and pack.get("provider") == "jianying" and pack.get("name", tone.name) == tone.name
+            and pack.get("speaker") and draft_speaker(pack, tone) == pack["speaker"]
             and pack.get("confirmed_by_editor") is True):
-        raise ValueError("只接收编辑核实的剪映曼波讲故事配音，不接受其他音色或自动降级")
+        raise ValueError(f"只接收编辑核实的剪映「{tone.name}」配音，不接受其他音色或自动降级")
     if not isinstance(pack.get("lines"), list) or len(pack["lines"]) != len(lines):
         raise ValueError("旁白音频必须与朗读稿逐句对应")
+    if speakers is not None:
+        speakers.add(pack["speaker"])
     aligned = "aligned_audio" in pack
     last = 0
     for line, row in zip(lines, pack["lines"]):
@@ -149,7 +151,7 @@ def _pcm(settings, index, args, data=None):
     return samples
 
 
-def read_voice(settings, folder: Path, origin: str, facts):
+def read_voice(settings, folder: Path, origin: str, facts, *, tone=DEFAULT):
     """Normalize individual, checked voice files locally and measure actual PCM frames."""
     path = absolute_file(origin, "剪映旁白清单")
     if path.suffix.lower() != ".json" or path.stat().st_size > 32_000_000:
@@ -159,7 +161,10 @@ def read_voice(settings, folder: Path, origin: str, facts):
         raise ValueError("事实表没有需要朗读的文案")
     native = path.name == "draft_content.json"
     try:
-        rows = list((_draft_rows if native else _pack_rows)(path, lines))
+        speakers = set()
+        rows = list((_draft_rows if native else _pack_rows)(path, lines, speakers, tone=tone))
+        if len(speakers) != 1:
+            raise ValueError("多种音色编号不能混在同一条片中，请检查来源")
     except (KeyError, TypeError, AttributeError, json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError("朗读清单或草稿无法解析，请核对明文内容和音色信息") from exc
     files, checksums, seen = {}, {}, {}
@@ -191,5 +196,5 @@ def read_voice(settings, folder: Path, origin: str, facts):
                         "source_offset_s": offset, "samples": len(samples),
                         "frames": math.ceil(FPS*len(samples)/48000)}
     it = iter(files.values())
-    return {"speaker": VOICE, "verification": "draft_metadata" if native else "editor_confirmed",
+    return {**tone.identity(), "speaker": speakers.pop(), "verification": "draft_metadata" if native else "editor_confirmed",
             "takes": [next(it) if f.line else None for f in facts]}
