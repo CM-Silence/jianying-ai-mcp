@@ -106,6 +106,28 @@ class DirectorTest(TestCase):
         p = compile_plan(brief(clue, shot("action", 9., 10., compare_to=1), game=True), MEDIA)
         self.assertFalse(any("早于" in b for b in p["blockers"]))
 
+    def test_a_clue_freeze_is_not_evidence_of_a_second_occurrence(self):
+        start = shot("clue", 9., 10., still=True, evidence_id="first", line="这里亮了。")
+        next_round = shot("play", 11., 13., topic="新一局")
+        for t, line, expected in [(9., "这次又亮了。", True), (9., "回放一下。", False),
+                                  (15., "这次又亮了。", False)]:
+            second = shot("clue", t, t+2., still=True, topic="新一局", line=line, evidence_id="another")
+            p = compile_plan(brief(start, next_round, second, game=True), MEDIA)
+            self.assertEqual(any("线索定格" in w for w in p["warnings"]), expected)
+            self.assertFalse(any("线索定格" in w for w in p["blockers"]))
+            self.assertEqual(p["shots"][2]["fact"]["start"], t)
+
+    def test_backtracking_after_a_reaction_only_prompts_review_within_one_event(self):
+        first = [shot("clue", 20., 21., still=True), shot("play", 21., 22.)]
+        for topic, role, text, expected in [
+            ("对照", "play", "它来了。", True), ("下一局", "play", "它来了。", False),
+            ("对照", "reset", "又开始了。", False), ("对照", "action", "再看一遍。", False),
+        ]:
+            last = shot(role, 9., 11., line=text, topic=topic)
+            p = compile_plan(brief(*first, last, game=True), MEDIA)
+            self.assertEqual(any("在线索和反应后" in w for w in p["warnings"]), expected)
+            self.assertFalse(any("在线索和反应后" in w for w in p["blockers"]))
+
     def test_distant_reset_prompts_continuity_review_on_game_only(self):
         for start, expected in [(5., False), (24., True)]:
             shots = [shot("play", 1., 4.), shot("reset", start, start+2.)]

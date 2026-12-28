@@ -89,24 +89,31 @@ def _scan(settings, folder, plan, terms, refs):
     media = plan["media"]
     game = plan["genre"] == "horror"
     step = max(1, math.ceil(media["duration_ms"]/450000))
+    # A clue can appear and disappear between two menu samples. Interleave
+    # detail checks in the same decode without doubling the OCR workload.
+    stride = 2 if game else 1
     args = [str(settings.ffmpeg_exe), "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
             "-noautorotate", "-i", plan["source"], "-an", "-sn", "-vf",
-            f"fps=1/{step}:round=up,scale='min(1920,iw)':-2", "-frames:v", "450",
+            f"fps={stride}/{step}:round=up,scale='min(1920,iw)':-2", "-frames:v", str(450*stride),
             "-threads", "2", "-q:v", "3", str(folder/"sample-%04d.jpg")]
     subprocess.run(args, timeout=600, capture_output=True, check=True)
     paths, mapping, details, similar = [], [], [], defaultdict(list)
     previous, landmarks = None, []
-    for i, p in enumerate(sorted(folder.glob("sample-*.jpg"))):
-        at = i*step
+    samples = sorted(folder.glob("sample-*.jpg"))
+    for i, p in enumerate(samples):
+        at = i*step//stride if i % stride == 0 else i*step/stride
         frame = cv2.imdecode(np.frombuffer(p.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        if game:
+            for box in dark_details(frame):
+                details.append({"at": at, "box": box, **(highlight_position(frame, box) or {})})
+            if i % stride:
+                continue
         rect = (0., 0., 1., 1.)
         panels = boxes(frame) if game or refs else []
         image_for_ocr = frame
         if game:
             landmarks.append(cv2.cvtColor(cv2.resize(frame, (480, 270), interpolation=cv2.INTER_AREA),
                                           cv2.COLOR_BGR2GRAY))
-            for box in dark_details(frame):
-                details.append({"at": at, "box": box, **(highlight_position(frame, box) or {})})
             # Give text inside a small game or device the full OCR canvas.
             panel = next((b for b in panels if .13 < b[2] < .75 and .1 < b[3] < .7), None)
             if panel:
@@ -143,12 +150,15 @@ def _scan(settings, folder, plan, terms, refs):
                 if any(term != other and term in other for other in tokens):
                     continue
                 matches[term].append({"at": at, "box": _position(line, rect)})
-    return {"step_s": step, "sample_count": len(list(folder.glob("sample-*.jpg"))),
+    details.sort(key=lambda d: (not d.get("placement"), d["at"]))
+    details = sorted(_nearest_distinct(details, 2, 24), key=lambda d: d["at"])
+    return {"step_s": step, "sample_count": len(samples[::stride]),
+            "dark_step_s": step/stride if game else None, "dark_samples": len(samples) if game else 0,
             "ocr_samples": len(mapping) if result is not None else 0, "ocr": result is not None,
             "returns": _recurring(landmarks, matches, step) if game else [],
             "matches": {k: _nearest_distinct(v, 2, 12) for k, v in sorted(matches.items())},
             "larger": {k: _nearest_distinct(sorted(v, key=lambda r: -r["similarity"]), 8, 3)
-                       for k, v in similar.items()}, "dark": _nearest_distinct(details, 2, 24)}
+                       for k, v in similar.items()}, "dark": details}
 
 
 def suggestions(settings, folder, plan, references, *, explicit=False, cache_only=False):
@@ -164,7 +174,7 @@ def suggestions(settings, folder, plan, references, *, explicit=False, cache_onl
     identities = {k: [shape, hashlib.sha256(thumb.tobytes()).hexdigest()] for k, (shape, thumb) in refs.items()}
     identity = {k: plan["media"].get(k) for k in ("duration_ms", "width", "height", "bytes", "mtime_ns")}
     def cache(ids):
-        key = json.dumps([4 if plan["genre"] == "horror" else 3, plan["source"], identity,
+        key = json.dumps([5 if plan["genre"] == "horror" else 3, plan["source"], identity,
                           plan["genre"], sorted(terms), ids], sort_keys=True)
         return settings.work_root/"screen-lookups"/(hashlib.sha256(key.encode()).hexdigest()+".json")
 
@@ -201,6 +211,7 @@ def suggestions(settings, folder, plan, references, *, explicit=False, cache_onl
                 hints.append({"index": i, "match": k, "candidates": _nearest_distinct(hits, 5, 5)})
         return {"sample_step_s": found["step_s"], "sample_count": found["sample_count"], "ocr": found["ocr"],
                 "recurring_regions": found["returns"],
+                "dark_step_s": found.get("dark_step_s"), "dark_samples": found.get("dark_samples", 0),
                 "ocr_samples": found["ocr_samples"],
                 "larger_candidates": found["larger"], "dark_candidates": found["dark"], "text_candidates": hints,
                 "guidance": "候选仅用于回看原片。at 为原片约秒数，box 为所在文字行或区域。较清晰候选按原镜号列出。"

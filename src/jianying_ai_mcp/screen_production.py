@@ -10,7 +10,7 @@ from .desktop_export import export_or_handoff
 from .draft_ops import build_manifest
 from .export_review import review_export
 from .file_io import atomic_text_writer
-from .production_graphics import absolute_file, create_output_folder, write_contact_sheet
+from .production_graphics import ProductionError, absolute_file, create_output_folder, write_contact_sheet
 from .screen_director import Brief, FPS, MAX_FACTS, ROLES, catalogue, compile_plan, script_budget
 from .screen_evidence import candidate_sheets, event_sheets, inspect_plan, ruler, sequence_sheets
 from .screen_locator import locate
@@ -219,6 +219,15 @@ def produce_screen(settings, brief, *, delivery="plan", workspace=None, voice_pa
                                             make_draft=delivery in ("draft", "mp4"), tone=tone)
     if delivery == "plan":
         result["source_candidates"] = plan.get("candidates", {})
+        hits = result["source_candidates"].get("dark_candidates", [])
+        if brief.genre == "horror" and hits:
+            # A full-frame contact sheet can hide a clue just a few pixels wide.
+            # Reuse the overview's local crops. No additional full scan or OCR.
+            try:
+                result["candidate_sheets"] = candidate_sheets(settings, folder, plan, {"dark_candidates": hits})
+                result["check"] += "先看 candidate_sheets 中 D 标记的原片局部，再对照事发前后的完整画面。"
+            except ProductionError:
+                result["warnings"].append("暗处局部图无法解码。请用原片时码和候选框逐处核实")
         result["elapsed_s"] = round(perf_counter()-started, 2)
         _write(folder/"receipt.json", result)
         return result

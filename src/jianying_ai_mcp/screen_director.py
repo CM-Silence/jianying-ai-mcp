@@ -509,8 +509,38 @@ def _speech(brief, measured):
     return full, text, spans, lead
 
 
+def _review_game_clues(rows, warnings):
+    """Separate a replay of a freeze from evidence of a second event."""
+    freezes = {}
+    for i, row in enumerate(rows):
+        f = row["fact"]
+        replay = f["compare_to"] or re.search(r"回放|回看|回顾|再看一遍|倒回|慢放|重播", f["line"] or f["line_tail"])
+        if f["role"] == "clue" and f["still"]:
+            # A still uses the first frame, regardless of the chosen search interval.
+            frame = round(f["start"]*1000)
+            if frame in freezes and not replay:
+                first = freezes[frame]
+                if row["index"] > first+1:
+                    warnings.append(f"第 {first}、{row['index']} 段线索定格取自同一时刻（原片 {f['start']:.3f} 秒）。"
+                                    "若是不同事件，按 dark_candidates 和 sequence_sheets 核对每次线索前后的动作。"
+                                    "确为回放时请在解说中说明")
+            if not replay:
+                freezes.setdefault(frame, row["index"])
+        if i < 2 or replay or f["role"] not in ("play", "action", "result"):
+            continue
+        clue, reaction = rows[i-2]["fact"], rows[i-1]["fact"]
+        if (clue["role"] == "clue" and reaction["role"] in ("play", "action", "result")
+                and clue["topic"] == reaction["topic"] == f["topic"]
+                and not reaction["compare_to"] and reaction["start"] >= clue["start"]
+                and f["start"] < clue["start"]-1/FPS):
+            warnings.append(f"第 {row['index']} 段在线索和反应后跳回更早的原片。"
+                            f"请连看第 {rows[i-2]['index']}–{row['index']} 段，核对是否混入另一局")
+
+
 def _pacing(brief, rows, warnings, blockers):
     """Screen only. A sustained play, a pause or a silent demo can be intentional."""
+    if brief.genre == "horror":
+        _review_game_clues(rows, warnings)
     if len(rows) >= 5 and sum(bool(f.label) for f in brief.facts) > .75*len(rows):
         warnings.append("大部分镜头都填了 label，这些短词会直接上屏。请删除制作笔记和重复旁白的标签")
     if len(rows) >= 4 and brief.facts[0].role == "context":

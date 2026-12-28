@@ -286,6 +286,31 @@ class EvidenceTest(TestCase):
             self.assertEqual(json.dumps(plan), before)
             self.assertFalse(list(home.rglob("*.jpg")))
 
+    def test_dark_probe_between_menu_samples_does_not_shift_ocr_or_repeat_windows(self):
+        from jianying_ai_mcp.screen_scout import _scan
+        source = frame()
+        def sample(args, **kw):
+            for n, value in enumerate((0, 35, 90, 120), 1):
+                payload = cv2.imencode(".jpg", np.full_like(source, value))[1].tobytes()
+                Path(args[-1] % n).write_bytes(payload)
+
+        def details(image):
+            return [[.25, .25, .2, .2]] if 30 < image.mean() < 40 else []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cfg = Settings(home/"drafts", home/"work", None)
+            p = {"genre": "horror", "media": {"duration_ms": 2000}, "source": "local.mp4"}
+            with (patch("jianying_ai_mcp.screen_scout.subprocess.run", side_effect=sample),
+                  patch("jianying_ai_mcp.screen_scout.dark_details", side_effect=details),
+                  patch("jianying_ai_mcp.screen_scout.highlight_position", return_value={"placement": "右"}),
+                  patch("jianying_ai_mcp.screen_scout.recognized", return_value=[[], []]) as ocr):
+                result = _scan(cfg, home, p, {"菜单"}, {})
+        self.assertEqual(result["dark"][0]["at"], .5)
+        self.assertEqual(result["dark"][0]["placement"], "右")
+        self.assertEqual((result["sample_count"], result["dark_samples"]), (2, 4))
+        self.assertEqual([p.name for p in ocr.call_args.args[0]], ["sample-0001.jpg", "sample-0003.jpg"])
+
     def test_scout_is_optional_and_skips_a_short_clip(self):
         plan = {"shots": [], "media": {"duration_ms": 1000}}
         self.assertEqual(suggestions(None, None, plan, {}), {})
@@ -441,6 +466,18 @@ class DraftTest(TestCase):
                         "-threads", "1", str(self.source)], capture_output=True, check=True)
         self.form = {"genre": "software", "source": str(self.source), "title": "录屏校验",
                      "facts": [fact(label="结果"), fact(start=1.7, end=3.6, line="", still=True, compare_to=1)]}
+
+    def test_game_plan_shows_local_clue_crops_without_changing_the_cut(self):
+        form = dict(self.form, genre="horror", facts=[fact(role="play", area=None, focus=None)])
+        hit = {"at": 2.5, "box": [.45, .15, .15, .31], "placement": "左"}
+        with patch("jianying_ai_mcp.screen_scout.suggestions", return_value={"dark_candidates": [hit]}) as find:
+            result = produce_screen(self.config, form)
+            find.assert_called_once()
+            self.assertEqual(len(result["candidate_sheets"]), 1)
+            self.assertTrue(Path(result["candidate_sheets"][0]).is_file())
+            self.assertEqual(read(result["lock_path"])["shots"][0]["fact"]["start"], .1)
+            self.assertIn("candidate_sheets", result["check"])
+            self.assertNotIn("candidate_sheets", produce_screen(self.config, self.form))
 
     def test_plan_handoff_and_no_export_with_missing_voice(self):
         result = produce_screen(self.config, self.form)
