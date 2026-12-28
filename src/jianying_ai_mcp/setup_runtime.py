@@ -117,7 +117,17 @@ def _presenter(install: bool) -> dict:
         return {"ready": False, "reason": str(exc), "fallback": "保留完整主讲原画"}
 
 
-def setup(*, whole_presenter: bool = False) -> dict:
+def _screen_ocr(install: bool) -> dict:
+    from .screen_local_ocr import available, install_models
+    try:
+        if install:
+            install_models()
+        return {"ready": available()}
+    except (OSError, ValueError) as exc:
+        return {"ready": False, "reason": str(exc), "fallback": "Windows 本机识别与原帧复核"}
+
+
+def setup(*, whole_presenter: bool = False, screen_ocr: bool = False) -> dict:
     from ffmpeg import init as init_ffmpeg
 
     root = openfilm_runtime.runtime_home()
@@ -139,6 +149,7 @@ def setup(*, whole_presenter: bool = False) -> dict:
     from .managed_fonts import install_fonts
     install_fonts(root)
     portrait = _presenter(whole_presenter)
+    screen_words = _screen_ocr(screen_ocr)
     env = {
         "JIANYING_RUNTIME_HOME": str(root),
         "JIANYING_MCP_WORK_ROOT": str(Path(os.environ.get("JIANYING_MCP_WORK_ROOT") or root / "work").resolve()),
@@ -155,5 +166,6 @@ def setup(*, whole_presenter: bool = False) -> dict:
             env[name] = os.environ[name]
     return {"ready": True, **write_client_configs(root, sys.executable, env),
             "versions": {**versions, "node": _run([node, "--version"]), "openfilm": runtime["version"]},
-            "model": str(model), "whole_presenter": portrait, "desktop_cli": str(desktop) if desktop else None,
+            "model": str(model), "whole_presenter": portrait, "screen_ocr": screen_words,
+            "desktop_cli": str(desktop) if desktop else None,
             "jianying_exe": str(settings.jianying_exe) if settings.jianying_exe else None}

@@ -10,12 +10,12 @@
 
 适用于 WorkBuddy、Claude Code、VS Code、OpenCode、Codex 和其他支持本地 MCP 的客户端。把下面这段发给能运行本机 PowerShell 的 Agent。
 
-> 请按 https://github.com/CM-Silence/jianying-ai-mcp/blob/codex/cold-start-editing/README.md 的「给 AI 的安装指令」安装剪映 AI MCP v1.0.0，使用当前分支的口播配方 1.14。识别当前客户端，只为它接入 MCP，保留已有设置。启用完整人物模型，支持 Skill 时安装 jianying-ai-editor。实际调用 get_jianying_capabilities，报告本机服务、客户端加载、离线转写、人物模型和后台导出状态，并核对 talking_head.recipe_version 与 motion_library。不要读取我的素材或更改素材库许可。
+> 请按 https://github.com/CM-Silence/jianying-ai-mcp/blob/codex/cold-start-editing/README.md 的「给 AI 的安装指令」安装剪映 AI MCP v1.0.0，使用当前分支的口播配方 1.14。识别当前客户端，只为它接入 MCP，保留已有设置。启用完整人物模型和离线录屏文字复核，支持 Skill 时安装 jianying-ai-editor。实际调用 get_jianying_capabilities，报告本机服务、客户端加载、离线转写、人物模型和后台导出状态，并核对 talking_head.recipe_version 与 motion_library。不要读取我的素材或更改素材库许可。
 
 **已有仓库** 在根目录运行通用安装命令，然后按[客户端配置表](#其他客户端)接入。所有客户端可共用同一套运行时。
 
 ```powershell
-.\install.ps1 -WholePresenter
+.\install.ps1 -WholePresenter -ScreenOCR
 ```
 
 [全新安装](#给-ai-的安装指令) · [客户端配置表](#其他客户端) · [验证与排错](#验证与排错) · [第一条口播](#安装与第一次交付) · [批量制作](docs/series_workflow.md)
@@ -34,7 +34,7 @@ if (Test-Path -LiteralPath $repo) { throw '目录已存在，请按下文检查�
 git clone --branch codex/cold-start-editing --depth 1 https://github.com/CM-Silence/jianying-ai-mcp.git $repo
 if ($LASTEXITCODE -ne 0) { throw '克隆失败，请检查网络、仓库权限和目标目录' }
 Set-Location -LiteralPath $repo -ErrorAction Stop
-.\install.ps1 -WholePresenter
+.\install.ps1 -WholePresenter -ScreenOCR
 if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 ```
 
@@ -45,6 +45,8 @@ if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 **已有仓库** 先在原目录检查 `git remote -v`、`git status -sb` 和 `git rev-parse HEAD`。分支和版本相符时复用。在当前开发分支且工作区干净时可用 `git pull --ff-only` 更新，再运行安装命令。若本地版本不同，保留现有分支和修改，可将上面的目标改为新的空目录 `jianying-ai-mcp-v1.0.0`。切换安装位置后重新生成配置，核对客户端实际使用的路径。
 
 `-WholePresenter` 从[上游发行页](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)下载约 15 MB 的人物模型并校验摘要，见[第三方说明](THIRD_PARTY_NOTICES.md)。无需人物分层时可省略。缺少模型时保留主讲原画。
+
+`-ScreenOCR` 可选，下载并核验约 15 MB 的 [RapidOCR 模型包](https://pypi.org/project/rapidocr-onnxruntime/1.4.4/)，仅保留两份 ONNX 权重。检查 `installation.screen_ocr.ready`。未安装时仍使用 Windows 本机 OCR。制作时不下载模型或上传录屏。
 
 ### 2. 接入当前客户端
 
@@ -78,7 +80,7 @@ $entry | ConvertTo-Json -Depth 10
 
 **其他配置格式**　表内 VS Code、OpenCode 和 Codex 专用文件默认启动完整服务。要切换到口播服务，按宿主原格式替换启动参数和环境变量，保留宿主专用字段。只支持终端的 Agent 可直接使用[本机 CLI](#安装与第一次交付)，交付时说明实际使用的入口。
 
-**Codex 专用选项**　首次安装可将前两步合并为 `.\install.ps1 -Codex -WholePresenter`。其他客户端跳过本段。
+**Codex 专用选项**　首次安装可将前两步合并为 `.\install.ps1 -Codex -WholePresenter -ScreenOCR`。其他客户端跳过本段。
 
 - 安装器用 `runtime/installed/codex-mcp.toml` 配置 `$CODEX_HOME/config.toml`，未设置 `CODEX_HOME` 时使用 `~/.codex/config.toml`。仅管理 `jianying-ai` 条目，保留其他服务器、注释、环境变量和超时。
 - 完整复制 [jianying-ai-editor](skills/jianying-ai-editor/) 到 `~/.agents/skills/jianying-ai-editor/`。重复运行会跳过相同内容。更新已管理的内容时，输出 `backups` 列出旧版本。发现同名自定义配置或手改 Skill 时停止并保留本地版本。

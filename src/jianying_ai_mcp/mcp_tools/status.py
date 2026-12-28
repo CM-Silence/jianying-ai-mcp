@@ -14,6 +14,7 @@ from ..managed_fonts import FONT_REVISION, font_path
 from ..openfilm import openfilm_status
 from ..openfilm_runtime import runtime_home
 from ..screen_speaker import Membership, narrator_status, voice_menu
+from ..screen_local_ocr import available as screen_ocr_available
 from ..series_recipes import VERSION
 from ..speaker_matte import available as presenter_available
 from ..video_observer import observer_status
@@ -52,6 +53,7 @@ def _capabilities(settings: Settings, *, production_only: bool = False, check_na
             "yt_dlp": str(settings.yt_dlp_exe) if settings.yt_dlp_exe else None,
             "local_asr": observer["transcription"]["local_whisper"],
             "whole_presenter": {"ready": presenter_available()},
+            "screen_ocr": {"ready": screen_ocr_available()},
             "managed_browser": str(browser) if (browser / "ready").is_file() else None,
             "font_revision": FONT_REVISION if all(path.is_file() for path in fonts) else None,
         },

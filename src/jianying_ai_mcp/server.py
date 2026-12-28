@@ -136,7 +136,7 @@ def main() -> None:
               "tools 和 call 可传 --url 连接本地 HTTP 服务。无子命令时启动 MCP stdio。serve-production 仅暴露口播生产与复核工具。\n"
               "口播剪辑用 produce 实拍目录 原题 [--delivery trial|draft|mp4]，默认建稿，按目录继承素材许可。\n"
               "本机口播素材许可用 episode-sources {show,allow,forget}，allow 可加 --pin-from。\n"
-              "安装与验收命令有 setup [--whole-presenter]、doctor、self-test、openfilm-status、install-openfilm 和 compile-episode。")
+              "安装与验收命令有 setup [--whole-presenter] [--screen-ocr]、doctor、self-test、openfilm-status、install-openfilm 和 compile-episode。")
         return
     if command == "serve-production":
         production_server().run(transport="stdio")
@@ -157,7 +157,8 @@ def main() -> None:
         return
     if command == "setup":
         from .setup_runtime import setup
-        print(json.dumps(setup(whole_presenter="--whole-presenter" in sys.argv[2:]), ensure_ascii=False, indent=2))
+        print(json.dumps(setup(whole_presenter="--whole-presenter" in sys.argv[2:],
+                               screen_ocr="--screen-ocr" in sys.argv[2:]), ensure_ascii=False, indent=2))
         return
     if command == "doctor":
         from .config import Settings, compatibility_notice
