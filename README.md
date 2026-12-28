@@ -352,8 +352,8 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | `list_motion_recipes` | 查看开场、章节、流程等 HTML 动效配方的数据字段和默认时长。 |
 | `create_motion_clip` | 用动效配方生成 HTML 项目，并可渲染为可入轨的 MP4。 |
 | `list_sound_cues` | 列出本地合成音效和适用场景。 |
-| `list_narration_voices` | 按语言查询 Windows SAPI 或在线 Edge TTS 的语音。 |
-| `synthesize_narration` | 生成分段旁白 WAV 并返回各段时长。 |
+| `list_narration_voices` | 默认按 `membership` 列出剪映朗读的音色名、性别、特点和权益标记。 |
+| `synthesize_narration` | 默认准备「解说小帅」的本地朗读稿和 SRT。点名用 `voice`，要求挑选用 `choose_voice`。`awaiting_jianying_audio` 仍缺剪映实音。 |
 | `create_music_bed` | 本地合成指定时长和风格的配乐 WAV。 |
 
 ### 渲染、桌面导出与验收
@@ -506,7 +506,9 @@ Windows 使用文首的[安装指令](#给-ai-的安装指令)。已有 uv 的�
 
 Python 的主环境和桌面 CLI 分别使用自己的 uv 锁。Node 来自 Python wheel，OpenFilm 与 Playwright 使用包内 npm 锁。安装阶段下载对应的 Chromium、固定提交的 Whisper large-v3-turbo 权重及 Noto Sans/Serif SC 字体，校验字体 SHA-256，并实际启动浏览器、加载语音模型。生成的绝对路径配置可用于从其他工作目录启动的客户端。
 
-Skill 位于 `skills/jianying-ai-editor`。未安装 Skill 的客户端可通过 `get_video_workflow` 读取同一工作方式。Windows 使用已安装的 SAPI 语音；显式调用 Edge TTS 或在线转写时需能访问对应服务。下载 URL 素材需要能访问源站。剪映首页发布、桌面导出及在线素材依赖本机应用和对应账号权限。
+Skill 位于 `skills/jianying-ai-editor`。未安装 Skill 的客户端可通过 `get_video_workflow` 读取同一工作方式。下载 URL 素材需要能访问源站。剪映首页发布、桌面导出及在线素材依赖本机应用和对应账号权限。
+
+**旧版调用迁移**　通用旁白工具省略 `backend` 时改用剪映本地交接。只有用户明确要求使用其他语音服务时才选择它。沿用旧的 Windows 本地 WAV 流程请显式传 `backend="sapi"`。指定 `backend="edge"` 会向在线服务提交文案。两者均不可冒充剪映音色。
 
 ## OpenFilm 集成
 

@@ -15,7 +15,7 @@ from .screen_director import Brief, FPS, MAX_FACTS, ROLES, catalogue, compile_pl
 from .screen_evidence import candidate_sheets, event_sheets, inspect_plan, ruler, sequence_sheets
 from .screen_locator import locate
 from .screen_render import assemble
-from .screen_speaker import DEFAULT, NOTICE, membership, narrator_status, resolve_voice, voice_menu
+from .screen_speaker import NOTICE, select_narrator
 from .screen_voice import read_voice, request_voice
 from .series_player import write_player
 from .video_observer import _probe, analyze_video
@@ -177,24 +177,10 @@ def produce_screen(settings, brief, *, delivery="plan", workspace=None, voice_pa
         if voice_path:
             raise ValueError("保留讲解时不能再传 voice_path")
     else:
-        tier = membership(brief.membership)
-        def choose(reason, **details):
-            return {"status": "voice_selection_required", "reason": reason,
-                    "voice_menu": voice_menu(tier), **details}
-        if brief.choose_voice and not brief.voice_name:
-            return choose("按用户要求先选音色，尚未制作")
-        try:
-            # A newly requested default is subject to the same availability
-            # check as a named tone. Existing audio keeps its recorded identity.
-            tone = resolve_voice(brief.voice_name or ("" if voice_path else DEFAULT.name))
-        except ValueError as exc:
-            info = narrator_status(name=brief.voice_name)
-            choices = [v for v in info.get("matches", []) if v["access"] == "free"
-                       or (tier == "pro" and v["access"] == "pro")]
-            return choose(str(exc), matches=choices)
-        free_only = tier == "free" or (tier == "unknown" and not brief.voice_name)
-        if free_only and tone.access != "free" and not voice_path:
-            return choose(f"「{tone.name}」未确认可免费使用，请重新选择")
+        tone = select_narrator(brief.voice_name, brief.membership, choose=brief.choose_voice,
+                                existing_audio=bool(voice_path))
+        if isinstance(tone, dict):
+            return tone
     path = absolute_file(brief.source, "录屏")
     brief.source = str(path)
     if not settings.ffprobe_exe or not settings.ffmpeg_exe:

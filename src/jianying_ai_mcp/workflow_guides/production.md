@@ -125,7 +125,8 @@
 - 如需标注身份或当句重点，使用 `shots[].overlays[].role` 的 `person` 或 `emphasis`，用 `offset_frame` 和 `frames` 排期。
 - `list_video_editing_modules` 可按 `category="caption"` 或 `category="callout"` 查字幕或文字标注模块。传入所选 `module_id` 可查看参数和示例。
 - 直接用 `build_draft` 导入 SRT 时，`srt_imports[].highlights` 可传 `[{"cue": 1, "ranges": [[0, 2]]}]` 对第一条字幕的前两个字符着色。区间以清理后的字幕文本计数，从 0 开始，右端不含。
-- `list_narration_voices` 和 `synthesize_narration` 查询及生成旁白。配乐可用本期允许的本地文件、`create_music_bed` 或官方素材。`list_jianying_audio_assets` 列出独立音频采集草稿里的已选音乐与音效及本地可用状态，可将引用交给时间线的 `bgm`、`audio`。
+- 真人已有讲解保留原声，跳过配音。新增旁白默认剪映「解说小帅」，点名用 `voice`。用户要挑选才用 `list_narration_voices` 传 `membership` 展示名字及特点。普通或未知只列免费，Pro 同时列出两组。`synthesize_narration` 默认准备本地 SRT 与朗读清单。`awaiting_jianying_audio` 仍需接回实音，禁止用其他后端替代。录屏工作流已经返回朗读稿时不用再做一份。
+- 配乐可用本期允许的本地文件、`create_music_bed` 或官方素材。`list_jianying_audio_assets` 列出独立音频采集草稿里的已选音乐与音效及本地可用状态，可将引用交给时间线的 `bgm`、`audio`。
 - 时间线支持对白期间压低配乐和输出混音。`srt_imports` 可导入成片时间线的字幕，`mode="native"` 可写入剪映原生字幕任务。
 
 <!-- section: review -->

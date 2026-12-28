@@ -8,7 +8,7 @@ from ..audio_production import create_music_bed as make_bed
 from ..config import Settings
 from ..editorial_review import animation_review
 from ..narration import list_narration_voices as list_voices, synthesize_narration as synthesize
-from ..screen_speaker import Membership, voice_menu
+from ..screen_speaker import Membership
 from ..production_graphics import absolute_file, create_output_folder, write_contact_sheet
 from ..production_styles import AnimationMotion, StylePreset
 from ..video_animation import create_video_animation as create_animation
@@ -16,22 +16,26 @@ from .common import run_tool
 
 
 async def list_narration_voices(
-    ctx: Context, backend: Literal["sapi", "edge", "jianying"] = "sapi", language: str | None = None,
+    ctx: Context, backend: Literal["jianying", "sapi", "edge"] = "jianying", language: str | None = None,
     membership: Membership = "unknown",
 ) -> dict[str, Any]:
-    """剪映用户要求选择音色时用 jianying 和 membership 列出名字、特点。SAPI / Edge 另支持 language。"""
-    if backend == "jianying":
-        return await run_tool(ctx, ["读取剪映朗读候选"], lambda _: voice_menu(membership), threaded=True)
-    return await run_tool(ctx, ["查询语音"], lambda _settings: list_voices(backend, language), threaded=True)
+    """用户要挑选时，默认按会员等级列出剪映朗读名字及特点。显式指定 sapi 或 edge 时支持 language。"""
+    return await run_tool(ctx, ["查询语音"], lambda _: list_voices(backend, language, membership=membership),
+                          threaded=True)
 
 
 async def synthesize_narration(
-    segments: list[str], ctx: Context, backend: Literal["sapi", "edge"] = "sapi", voice: str | None = None,
-    language: str | None = None, rate: int = 0,
+    segments: list[str], ctx: Context, backend: Literal["jianying", "sapi", "edge"] = "jianying",
+    voice: str | None = None, language: str | None = None, rate: int = 0, membership: Membership = "unknown",
+    choose_voice: bool = False, workspace: str | None = None,
 ) -> dict[str, Any]:
-    """批量将旁白生成为带准确时长的本地 WAV。SAPI 默认离线。显式选择 edge 会把文案发给在线服务。"""
-    return await run_tool(ctx, ["合成旁白", "返回 WAV 和准确时长"], lambda settings: synthesize(
-        settings, segments, backend=backend, voice=voice, language=language, rate=rate,
+    """源片已有讲解不调用。默认剪映解说小帅，点名填 voice，要挑选填 choose_voice 和 membership。
+    剪映只准备本地朗读稿和 SRT，awaiting_jianying_audio 仍缺实音。仅在用户明确要求时指定
+    sapi 或 edge 生成 WAV，language 与 rate 用于这些后端。edge 会将文案发往在线服务。"""
+    stages = ["准备剪映旁白", "返回音色候选或待朗读稿"] if backend == "jianying" else ["合成旁白", "返回 WAV 和准确时长"]
+    return await run_tool(ctx, stages, lambda settings: synthesize(
+        settings, segments, backend=backend, voice=voice, language=language, rate=rate, membership=membership,
+        choose_voice=choose_voice, workspace=workspace,
     ), threaded=True)
 
 

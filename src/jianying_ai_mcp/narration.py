@@ -14,8 +14,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .config import Settings
+from .config import Settings, workspace_settings
 from .media_prepare import run_ffmpeg
+from .screen_speaker import DEFAULT, Membership, select_narrator, voice_menu
 
 
 _SAPI_COMMAND = """
@@ -62,7 +63,9 @@ def _sapi(values: dict[str, Any]) -> str:
 
 
 def narration_status() -> dict[str, Any]:
-    return {"sapi": os.name == "nt" and bool(shutil.which("powershell.exe")), "edge_installed": importlib.util.find_spec("edge_tts") is not None}
+    return {"default_backend": "jianying", "default_voice": DEFAULT.name, "jianying_mode": "text_handoff",
+            "sapi": os.name == "nt" and bool(shutil.which("powershell.exe")),
+            "edge_installed": importlib.util.find_spec("edge_tts") is not None}
 
 
 def _edge_module() -> Any:
@@ -73,7 +76,11 @@ def _edge_module() -> Any:
     return edge_tts
 
 
-def list_narration_voices(backend: str = "sapi", language: str | None = None) -> dict[str, Any]:
+def list_narration_voices(backend: str = "jianying", language: str | None = None, *,
+                          membership: Membership = "unknown") -> dict[str, Any]:
+    if backend == "jianying":
+        menu = voice_menu(membership)
+        return {"backend": backend, "total": len(menu["options"]), **menu}
     if backend == "sapi":
         voices = json.loads(_sapi({"list": True}))
     elif backend == "edge":
@@ -85,7 +92,7 @@ def list_narration_voices(backend: str = "sapi", language: str | None = None) ->
 
         voices = asyncio.run(asyncio.wait_for(fetch(), timeout=45))
     else:
-        raise ValueError("backend 请选择 sapi 或 edge")
+        raise ValueError("backend 请选择 jianying、sapi 或 edge")
     if language:
         locale = language.casefold()
         voices = [row for row in voices if row["language"].casefold().split("-")[0] == locale or row["language"].casefold() == locale]
@@ -129,13 +136,39 @@ def synthesize_narration(
     settings: Settings,
     segments: list[str],
     *,
-    backend: str = "sapi",
+    backend: str = "jianying",
     voice: str | None = None,
     language: str | None = None,
     rate: int = 0,
+    membership: Membership = "unknown",
+    choose_voice: bool = False,
+    workspace: str | None = None,
 ) -> dict[str, Any]:
-    if backend not in {"sapi", "edge"}:
-        raise ValueError("backend 请选择 sapi 或 edge")
+    if backend not in {"jianying", "sapi", "edge"}:
+        raise ValueError("backend 请选择 jianying、sapi 或 edge")
+    settings = workspace_settings(settings, workspace)
+    if backend == "jianying":
+        from .production_graphics import create_output_folder
+        from .screen_director import MAX_FACTS
+        from .screen_voice import request_voice
+
+        if voice and (len(voice) > 128 or re.search(r"[\x00-\x1f]", voice)):
+            raise ValueError("请用单行剪映朗读音色名")
+        selection = select_narrator(voice or "", membership, choose=choose_voice)
+        if isinstance(selection, dict):
+            return selection
+        if rate:
+            raise ValueError("请在剪映朗读面板调整语速，再按实际朗读时长入轨")
+        if not 1 <= len(segments) <= MAX_FACTS or any(not t.strip() or len(t) > 1500 for t in segments):
+            raise ValueError(f"需要 1–{MAX_FACTS} 段非空旁白，每段最多 1500 字符")
+        lines = [" ".join(t.strip().splitlines()) for t in segments]
+        folder = create_output_folder(settings, "narration")
+        handoff = request_voice(settings, folder, lines, tone=selection)
+        return {"status": "awaiting_jianying_audio", "backend": backend, "voice": selection.name,
+                "voice_attached": False, "synthesis_requested": False, "narration": handoff,
+                "next": "只准备了朗读稿和 SRT。请在剪映中核实权益和音色，接回真实语音后再用音频时长排时。"}
+    if choose_voice and not voice:
+        raise ValueError("请先用 list_narration_voices 挑选对应后端的音色")
     if type(rate) is not int or not -50 <= rate <= 100:
         raise ValueError("rate 必须是 -50 到 100 的整数百分比")
     if not 1 <= len(segments) <= 80 or any(not text.strip() or len(text) > 1500 for text in segments):

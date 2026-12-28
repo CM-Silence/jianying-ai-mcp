@@ -226,6 +226,31 @@ def resolve_voice(name="", *, root=None):
     raise ValueError(f"请在剪映文字朗读中核对「{name}」的唯一音色和权益，无法确认时不自动换声")
 
 
+def select_narrator(name: str, tier: Membership, *, choose=False, existing_audio=False) -> Tone | dict:
+    """One intake policy for screen production and standalone narration."""
+    name = name.strip()
+    tier = membership(tier)
+
+    def prompt(reason, **details):
+        return {"status": "voice_selection_required", "reason": reason, "voice_menu": voice_menu(tier), **details}
+
+    if choose and not name:
+        return prompt("按用户要求先选音色，尚未制作")
+    if not name and existing_audio:
+        return DEFAULT  # Verify the actual recording against the expected identity at import.
+    try:
+        tone = resolve_voice(name or DEFAULT.name)
+    except ValueError as exc:
+        info = narrator_status(name=name)
+        choices = [v for v in info.get("matches", []) if v["access"] == "free"
+                   or (tier == "pro" and v["access"] == "pro")]
+        return prompt(str(exc), matches=choices)
+    free_only = tier == "free" or (tier == "unknown" and not name)
+    if free_only and tone.access != "free" and not existing_audio:
+        return prompt(f"「{tone.name}」未确认可免费使用，请重新选择")
+    return tone
+
+
 def draft_speaker(item, tone=DEFAULT):
     """A display name can also match a voice changer. Require corroborating IDs."""
     keys = ("speaker_id", "speaker", "tone_speaker", "tone_type", "voice_type", "tts_speaker")

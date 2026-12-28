@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from contextlib import closing
 import json
@@ -8,7 +9,10 @@ from pathlib import Path
 import sqlite3
 import tempfile
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+from jianying_ai_mcp.config import Settings
+from jianying_ai_mcp.narration import list_narration_voices, synthesize_narration
 
 from jianying_ai_mcp.screen_speaker import (
     DEFAULT, LEGACY_VOICE, MANBO, PRESETS, VC_RESOURCE, draft_speaker, narrator_status, resolve_voice, voice_menu,
@@ -64,6 +68,46 @@ class SpeakerTest(TestCase):
         os.environ["JIANYING_MEMBERSHIP"] = "pro"
         self.assertEqual(len(voice_menu(root=self.root)["options"]), 12)
         self.assertEqual(len(voice_menu("free", root=self.root)["options"]), 6)
+
+    def test_standalone_mcp_defaults_to_same_menu_and_only_prepares_local_text(self):
+        from jianying_ai_mcp.mcp_tools import creator
+        cfg = Settings(self.root/"drafts", self.root/"work", None)
+        ctx = AsyncMock()
+        with patch.object(Settings, "from_env", return_value=cfg), \
+                patch("jianying_ai_mcp.screen_speaker._catalogue", return_value=([], set(), False)), \
+                patch("jianying_ai_mcp.narration._sapi") as sapi, \
+                patch("jianying_ai_mcp.narration._edge_module") as edge:
+            free = asyncio.run(creator.list_narration_voices(ctx))
+            pro = asyncio.run(creator.list_narration_voices(ctx, membership="pro"))
+            self.assertEqual((free["backend"], free["total"], pro["total"]), ("jianying", 6, 12))
+            for args in [dict(choose_voice=True), dict(voice="清晰主播", membership="free")]:
+                result = asyncio.run(creator.synthesize_narration(["第一句"], ctx, **args))
+                self.assertEqual(result["status"], "voice_selection_required")
+                self.assertFalse(cfg.work_root.exists())
+            for options, expected in (({}, DEFAULT), (dict(voice="随性女声"), PRESETS[4]),
+                                      (dict(voice="清晰主播", membership="pro"), PRESETS[7])):
+                job = asyncio.run(creator.synthesize_narration(["第一句", "第二句"], ctx,
+                                  workspace=str(self.root/"episode"), **options))
+                self.assertEqual(job["status"], "awaiting_jianying_audio")
+                self.assertFalse(job["voice_attached"] or job["synthesis_requested"])
+                self.assertNotIn("segments", job)
+                path = Path(job["narration"]["request_path"])
+                self.assertTrue(path.is_relative_to(self.root/"episode"))
+                data = json.loads(path.read_text("utf-8"))
+                self.assertEqual(data["speaker"], expected.speaker)
+                self.assertEqual(len(data["lines"]), 2)
+                self.assertNotIn("confirmed_by_editor", data)
+            sapi.assert_not_called()
+            edge.assert_not_called()
+        self.assertFalse(list(self.root.rglob("*.wav")))
+
+    def test_standalone_explicit_backend_is_not_replaced(self):
+        with patch("jianying_ai_mcp.narration._sapi", return_value='[{"name":"demo","language":"zh-CN"}]'):
+            self.assertEqual(list_narration_voices("sapi", "zh")["voices"][0]["name"], "demo")
+        cfg = Settings(self.root/"drafts", self.root/"work", None)
+        with self.assertRaisesRegex(ValueError, "edge"):
+            synthesize_narration(cfg, ["文案"], backend="edge")
+
 
     def test_offline_explicit_choice_and_missing_or_expired_catalogue(self):
         self.assertEqual(resolve_voice(), DEFAULT)
