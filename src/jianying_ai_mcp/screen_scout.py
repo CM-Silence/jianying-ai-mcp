@@ -151,7 +151,7 @@ def _scan(settings, folder, plan, terms, refs):
                        for k, v in similar.items()}, "dark": _nearest_distinct(details, 2, 24)}
 
 
-def suggestions(settings, folder, plan, references, *, explicit=False):
+def suggestions(settings, folder, plan, references, *, explicit=False, cache_only=False):
     """One bounded offline pass per recording and text set. Never cache unrequested screen text."""
     if not explicit and (len(plan["shots"]) < 4 or plan["media"]["duration_ms"] < 15000):
         return {}
@@ -172,6 +172,11 @@ def suggestions(settings, folder, plan, references, *, explicit=False):
     try:
         if data.is_file():
             found = json.loads(data.read_text(encoding="utf-8"))
+        elif cache_only:
+            if not base.is_file():
+                return {}
+            found = json.loads(base.read_text(encoding="utf-8"))
+            found["larger"] = {}
         else:
             with TemporaryDirectory(dir=folder) as tmp:
                 if refs and base.is_file():

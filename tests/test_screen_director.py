@@ -190,6 +190,10 @@ class DirectorTest(TestCase):
         x = [o["clip"]["transform_x"] for o in data["overlays"]]
         self.assertLess(x[0], 0)
         self.assertGreater(x[1], 0)
+        unlabelled = brief({**left, "label": ""}, {**right, "label": "", "role": "result"})
+        result = compile_plan(unlabelled, MEDIA)["shots"][1]
+        self.assertIn(result["design"], ("matched", "ui_baseline"))
+        self.assertEqual(result["pair_labels"], [])
         for a, b in [("看清了吗？", "修订后"), ("原图", "对照原图"), ("初版", "初版"), ("", "图")]:
             p = compile_plan(brief({**left, "label": a}, {**right, "label": b}), MEDIA)
             self.assertEqual(p["shots"][1]["pair_labels"], [], (a, b))

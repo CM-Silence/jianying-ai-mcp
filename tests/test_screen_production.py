@@ -41,6 +41,30 @@ def frame():
 
 
 class EvidenceTest(TestCase):
+    def test_comparison_reference_only_fits_a_single_matching_panel_inside_the_allowed_area(self):
+        from jianying_ai_mcp.screen_evidence import _aligned_reference
+        from jianying_ai_mcp.screen_director import Fact
+        image = np.zeros((600, 960, 3), dtype=np.uint8)
+        left = Fact.model_validate(fact(area=(.1, .1, .8, .8), focus=(.18, .18, .48, .6)))
+        right = Fact.model_validate(fact(area=(.1, .1, .8, .8), focus=(.2, .18, .24, .60), compare_to=1))
+        row = {"index": 1, "fact": left.model_dump()}
+        plan = {"genre": "software", "media": {"width": 1920, "height": 1200},
+                "shots": [row, {"index": 2, "design": "matched", "fact": right.model_dump()}]}
+        original = json.dumps(plan)
+        rect = [.12, .05, .30, .75]
+        with patch("jianying_ai_mcp.screen_evidence.boxes", return_value=[rect]) as detector:
+            self.assertEqual(_aligned_reference(row, left, image, plan), rect)
+            self.assertEqual(original, json.dumps(plan))
+            self.assertIsNone(_aligned_reference(row, left.model_copy(update={"label": "局部"}), image, plan))
+            self.assertIsNone(_aligned_reference(row, left.model_copy(update={"area": None}), image, plan))
+            detector.return_value = [rect, [.4, .06, .3, .75]]
+            self.assertIsNone(_aligned_reference(row, left, image, plan))
+            detector.return_value = [[.12, .05, .22, .75]]
+            self.assertIsNone(_aligned_reference(row, left, image, plan))
+            detector.return_value = [rect]
+            plan["genre"] = "horror"
+            self.assertIsNone(_aligned_reference(row, left, image, plan))
+
     def test_same_result_scrolled_out_of_frame_is_distinct_from_a_new_version(self):
         from jianying_ai_mcp.screen_evidence import _scrolled_repeat
         rng = np.random.default_rng(25)
@@ -66,6 +90,22 @@ class EvidenceTest(TestCase):
         _review_recurring(plan)
         self.assertEqual(len(plan["warnings"]), 1)
         self.assertIn("菜单", plan["warnings"][0])
+
+    def test_isolated_menu_and_unlocated_visual_claims_are_review_hints_only(self):
+        from jianying_ai_mcp.screen_evidence import _review_recurring
+        shots = [fact(role="play", start=9, end=13, line="左下角有个光斑。", focus=None, still=False),
+                 fact(role="reset", start=9, end=13, line="重新出发。", focus=None, still=False),
+                 fact(role="play", start=14, end=17, line="右边的按钮。", focus=None, still=False)]
+        plan = {"shots": [{"index": i+1, "fact": f} for i, f in enumerate(shots)],
+                "warnings": [], "candidates": {"recurring_regions": [{"windows": [[11, 12]]}],
+                "dark_candidates": [{"at": 6, "placement": "左下"}, {"at": 9, "placement": "右"}]}}
+        before = json.dumps(shots)
+        _review_recurring(plan)
+        self.assertEqual(len(plan["warnings"]), 2)
+        self.assertTrue(all("第 1 段" in note for note in plan["warnings"]))
+        self.assertIn("6 秒", plan["warnings"][1])
+        self.assertNotIn("9 秒", plan["warnings"][1])
+        self.assertEqual(json.dumps(shots), before)
 
     def test_nonadjacent_looks_and_three_similar_samples_only_request_review(self):
         from jianying_ai_mcp.screen_evidence import _near_identical, _review_repeats
@@ -232,9 +272,12 @@ class EvidenceTest(TestCase):
             lines = [[{"text": "复 活 未请求内容", "x": .2, "y": .1, "w": .4, "h": .1}]]
             with (patch("jianying_ai_mcp.screen_scout.subprocess.run", side_effect=sample) as proc,
                   patch("jianying_ai_mcp.screen_scout.recognized", return_value=lines)):
+                self.assertEqual(suggestions(settings, home, plan, {}, cache_only=True), {})
                 first = suggestions(settings, home, plan, {})
-                again = suggestions(settings, home, plan, {})
+                again = suggestions(settings, home, plan, {}, cache_only=True)
                 self.assertEqual(first, again)
+                changed = {**plan, "media": {**plan["media"], "bytes": 99}}
+                self.assertEqual(suggestions(settings, home, changed, {}, cache_only=True), {})
                 self.assertEqual(proc.call_count, 1)
             self.assertEqual(first["text_candidates"][0]["match"], "复活")
             self.assertEqual(first["text_candidates"][0]["candidates"][0]["at"], 0)

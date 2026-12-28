@@ -276,8 +276,10 @@ def _picture(brief, f, role, seed, previous, proof, aspect=16/9):
             return "ui_inspect"
         return best(["ui_columns", "ui_join", "ui_inspect"])
     if proof and brief.genre == "software" and role in ("compare", "result"):
-        other = brief.facts[proof-1].label
-        if _pair_labels(other, f.label):
+        other = brief.facts[proof-1]
+        # Give two finished results equal visual weight even without labels.
+        # An input control paired with its output can still use an inset.
+        if _pair_labels(other.label, f.label) or other.role in ("compare", "result"):
             return best(["matched", "ui_baseline"])
     if brief.genre == "software" and role == "opening" and f.focus and f.label:
         return "caption_side"

@@ -129,7 +129,7 @@ def _picture(settings, folder, source, meta, row, genre, previous, references):
     key = row["design"]
     path = folder/f"shot-{row['index']:03d}.mp4"
     proof = previous.get(f.compare_to)
-    focus = row.get("panel_focus") or f.local_focus()
+    reference_focus = row.get("reference_focus") or row.get("panel_focus") or f.local_focus()
     native = _camera(key, f, length)
     area = f.area or FULL
     aspect = area[2]*meta["width"]/(area[3]*meta["height"])
@@ -147,7 +147,7 @@ def _picture(settings, folder, source, meta, row, genre, previous, references):
                     if current is not None:
                         frame = current
                 if i == min(length-1, row["source_frames"]//2) and row["index"] in references:
-                    previous[row["index"]] = (crop(frame, focus) if focus else frame).copy()
+                    previous[row["index"]] = (crop(frame, reference_focus) if reference_focus else frame).copy()
                 t = i/(length-1)
                 if native:
                     output = cv2.resize(frame, CANVAS, interpolation=cv2.INTER_LINEAR)

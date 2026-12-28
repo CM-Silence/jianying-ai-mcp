@@ -89,11 +89,18 @@ def _guard_scroll(row, frames, plan):
                                 "若需展示滚动过程请将移动部分单列为 action")
 
 
+def _bright_direction(text):
+    if not re.search(r"[亮白红光蓝绿黄小]点|光斑|亮斑", text):
+        return None
+    target = re.findall(r"[左右][上下]?(?=角|方|侧|边|面)", text)
+    return target[0] if len(target) == 1 else None
+
+
 def _check_placement(fact, sample):
     """Only flag explicit spatial claims about a small bright detail."""
     text = fact.line or fact.line_tail
-    target = re.findall(r"[左右][上下](?=角|方|侧)", text)
-    if len(target) != 1 or not re.search(r"[亮白红光蓝绿黄小]点|光斑|亮斑", text):
+    target = _bright_direction(text)
+    if not target or len(target) != 2:
         return None
     x, y, u, v = fact.local_focus()
     for mark in dark_details(sample):
@@ -104,8 +111,8 @@ def _check_placement(fact, sample):
         if not measured:
             continue
         opposite = dict(zip("左右上下", "右左下上"))
-        if any(opposite[ch] in measured["placement"] for ch in target[0]):
-            return (f"旁白说「{target[0]}」，亮点在候选矩形的{measured['placement']}侧。请复查参照物、"
+        if any(opposite[ch] in measured["placement"] for ch in target):
+            return (f"旁白说「{target}」，亮点在候选矩形的{measured['placement']}侧。请复查参照物、"
                     "dark_candidates 的 placement 及前后动作，不能凭亮点猜测对象")
     return None
 
@@ -210,6 +217,35 @@ def _fit_result(row, fact, samples, plan):
     row["reason"] += " · 在可展示区域内保留原焦点和完整结果框"
     plan["warnings"].append(f"第 {row['index']} 段原焦点切到稳定图框，已在 area 内扩大构图。"
                             "请核对证据图，若只需局部可收紧 area")
+
+
+def _aligned_reference(row, fact, sample, plan):
+    """Frame only the comparison copy, never the original shot or the submitted facts."""
+    if (plan["genre"] != "software" or fact.role != "result" or not fact.focus or not fact.area
+            or fact.on_screen or fact.label or fact.columns or fact.compare_to or row.get("panel_focus")):
+        return None
+    pairs = [s for s in plan["shots"] if s["fact"]["compare_to"] == row["index"]]
+    if len(pairs) != 1 or pairs[0]["design"] not in ("matched", "ui_baseline"):
+        return None
+    right = Fact.model_validate(pairs[0]["fact"])
+    if not right.focus or right.on_screen or right.label or right.role not in ("compare", "result"):
+        return None
+    x, y, w, h = fact.local_focus()
+    media = plan["media"]
+    goal = right.focus[2]*media["width"]/(right.focus[3]*media["height"])
+    ratio = sample.shape[1]/sample.shape[0]
+    if .75 < (w/h)*ratio/goal < 1.33:
+        return None
+    panels = []
+    for a, b, u, v in boxes(sample):
+        iw = min(a+u, x+w)-max(a, x)
+        ih = min(b+v, y+h)-max(b, y)
+        if (min(iw, ih) > 0 and .3*w*h <= u*v <= .85*w*h and iw*ih >= .78*u*v
+                and min(sample.shape[1]*u, sample.shape[0]*v) >= 120):
+            panels.append((a, b, u, v))
+    if len(panels) == 1 and .90 <= (panels[0][2]/panels[0][3])*ratio/goal <= 1.10:
+        return list(panels[0])
+    return None
 
 
 def _verify_words(root, plan, tasks):
@@ -517,9 +553,15 @@ def _screen_change(settings, folder, plan, row, fact, visible):
 def _review_recurring(plan):
     """A recurring region is evidence for a check, not proof that the user was in a menu."""
     seen = set()
+    isolated = set()
     for hit in plan["candidates"].get("recurring_regions", []):
         for a, b in hit["windows"]:
             if b-a < 4:
+                for row in plan["shots"]:
+                    f = row["fact"]
+                    middle = f["start"] if f["still"] else (f["start"]+f["end"])/2
+                    if f["role"] in ("play", "action", "clue") and f["line"] and a <= middle < b+1:
+                        isolated.add(row["index"])
                 continue
             run = []
             for row in plan["shots"]:
@@ -534,6 +576,24 @@ def _review_recurring(plan):
                             "核对是否仍在菜单，勿用重复界面代替动作、线索或实际游玩")
                 else:
                     run = []
+    if isolated-seen:
+        ids = "、".join(str(i) for i in sorted(isolated-seen))
+        plan["warnings"].append(f"第 {ids} 段的中心时刻落在短暂重现的界面。请精查是否仍在菜单或重开画面")
+    # A spatial claim can be buried in an ordinary play shot. The positions
+    # below are hints for inspection, never evidence to move a cut automatically.
+    candidates = plan["candidates"].get("dark_candidates", [])
+    for row in plan["shots"]:
+        f = row["fact"]
+        if f["role"] not in ("play", "action") or f.get("focus") or f.get("sound"):
+            continue
+        direction = _bright_direction(f["line"])
+        if not direction:
+            continue
+        hits = [c["at"] for c in candidates if c.get("placement", "").startswith(direction)]
+        nearby = sorted(hits, key=lambda t: abs(t-f["start"]))[:3]
+        note = "。相同方位候选约在 " + "、".join(f"{t:g}" for t in nearby) + " 秒" if nearby else ""
+        plan["warnings"].append(f"第 {row['index']} 段提到{direction}侧亮点却没有定位{note}。"
+                                "请核对原片的参照物和前后动作，确认后填 clue 和 focus，勿凭候选移镜")
 
 
 def inspect_plan(settings, folder, plan, *, suggest=False):
@@ -572,7 +632,13 @@ def inspect_plan(settings, folder, plan, *, suggest=False):
             thumb = cv2.resize(middle, (144, 81), interpolation=cv2.INTER_AREA) if stable else None
             static_samples.append((row, thumb))
             if row["index"] in needed:
-                detail = crop(middle, effective) if effective else middle
+                ref_focus = _aligned_reference(row, fact, middle, plan)
+                if ref_focus:
+                    row["reference_focus"] = ref_focus
+                    row["reason"] += " · 仅并排回看时使用可展示区内的同形结果框"
+                    plan["warnings"].append(f"第 {row['index']} 段的对照副本按结果框取景。请核实两版是否完整、口径一致")
+                view = ref_focus or effective
+                detail = crop(middle, view) if view else middle
                 w, h = fit(detail, 960, 540)
                 # Keep the true resolution for small evidence. Enlarging a thumbnail
                 # here concealed low quality and defeated the source lookup.
@@ -658,10 +724,12 @@ def inspect_plan(settings, folder, plan, *, suggest=False):
     if changes:
         plan["warnings"].append("首中尾之间另有明显画面变化。检查 change_sheets 中的源时刻，留意切窗、日志和结果滚出")
     _review_repeats(plan, static_samples)
-    if suggest:
-        from .screen_scout import suggestions
+    from .screen_scout import suggestions
 
-        plan["candidates"] = suggestions(settings, folder, plan, lookup_refs)
+    # Preserve evidence warnings at export without repeating the recording scan.
+    found = suggestions(settings, folder, plan, lookup_refs, cache_only=not suggest)
+    if found or suggest:
+        plan["candidates"] = found
         if plan["genre"] == "horror":
             _review_recurring(plan)
         if checks and words is not None:
