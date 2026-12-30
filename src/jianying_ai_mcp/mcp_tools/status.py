@@ -30,6 +30,8 @@ def _capabilities(settings: Settings, *, production_only: bool = False, check_na
     observer = observer_status(settings)
     shared = {
         "package_version": __version__,
+        "ai_video": {"tool": "produce_ai_video", "required": ["clips"], "mp4": {"delivery": "mp4"},
+                     "transitions": "默认直切。按从 1 开始的 after 指定接缝，可用叠化或闪黑。"},
         "screen_video": {"inspect": "inspect_screen_recording", "tool": "produce_screen_video",
                          "recipe_version": REVISION, "genres": {g: dict(inventory(g)) for g in ROLES},
                          "voice": "已有讲解保留原声。新增旁白默认剪映解说小帅，点名填 voice_name，要求挑选才用 choose_voice。"},
@@ -90,8 +92,8 @@ async def get_jianying_capabilities(ctx: Context, check_narrator: bool = False, 
 
 async def get_production_capabilities(ctx: Context, check_narrator: bool = False, voice_name: str = "",
                                     choose_voice: bool = False, membership: Membership = "unknown") -> dict[str, Any]:
-    """检查本机口播、录屏与后台导出能力。check_narrator 或 voice_name 只查本机朗读目录。要求挑选才用 choose_voice 和 membership。"""
-    return await run_tool(ctx, ["检查本机配置", "返回口播制作能力"],
+    """检查本机口播、录屏、AI 视频拼接与后台导出能力。check_narrator 或 voice_name 只查本机朗读目录。要求挑选才用 choose_voice 和 membership。"""
+    return await run_tool(ctx, ["检查本机配置", "返回视频制作能力"],
                           lambda s: _capabilities(s, production_only=True, check_narrator=check_narrator,
                                                   voice_name=voice_name, choose_voice=choose_voice, membership=membership),
                           threaded=True)

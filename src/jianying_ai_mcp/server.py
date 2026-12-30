@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 
 from . import openfilm_runtime
 from .mcp_tools import (
-    creator, design, desktop, drafts, jianying_audio, media, openfilm, production, repeated_takes, screen, status, workflow,
+    ai_video, creator, design, desktop, drafts, jianying_audio, media, openfilm, production, repeated_takes, screen, status, workflow,
 )
 
 
@@ -16,6 +16,7 @@ mcp = FastMCP(
     "JianyingAIEditor",
     instructions=(
         "提供视频、图片、带时间码的对白、音乐和音效信息，以及剪辑、渲染与检查工具。"
+        "拼接已生成的本地 AI 视频用 produce_ai_video(clips)，按顺序保留原声，默认直切，指定接缝才填 transitions。"
         "软件教程或恐怖游戏录屏先用 inspect_screen_recording，再按画面证据调 produce_screen_video。有讲解保留原声，新增旁白默认剪映解说小帅，用户要求挑选才问音色。"
         "实拍目录加题目的新口播优先用 produce_talking_head(sources, episode_title)，需要成片加 delivery='mp4'。"
         "指定主讲目录或只提供实拍时省略 source_scope，继承已登记的目录许可。整片限自有素材、禁联网才填 provided_only。"
@@ -85,7 +86,7 @@ mcp = FastMCP(
     ),
 )
 
-for group in (workflow, screen, status, drafts, jianying_audio, media, repeated_takes, creator, design, production, openfilm, desktop):
+for group in (workflow, screen, ai_video, status, drafts, jianying_audio, media, repeated_takes, creator, design, production, openfilm, desktop):
     for tool in group.TOOLS:
         mcp.add_tool(tool)
 
@@ -93,6 +94,7 @@ for group in (workflow, screen, status, drafts, jianying_audio, media, repeated_
 def production_server() -> FastMCP:
     """The same tools, without freeform authoring, stock browsing or project discovery."""
     server = FastMCP("JianyingTalkingHead", instructions=(
+        "拼接已生成的本地 AI 视频用 produce_ai_video(clips)，按顺序保留原声，默认直切，指定接缝才填 transitions。"
         "软件或恐怖游戏录屏按 inspect_screen_recording 的观察表填事实，再调 produce_screen_video。已有讲解保留原声。新旁白默认解说小帅，用户点名填 voice_name，要求挑选时才传 choose_voice。"
         "只有本期实拍和题目时调用 produce_talking_head。只传 sources 和 episode_title，委托出片加 delivery='mp4'。"
         "给实拍目录时省略 source_scope，继承此目录的本机许可。整片限制自有素材、禁联网才用 provided_only。"
@@ -101,7 +103,7 @@ def production_server() -> FastMCP:
         "只用本地转写。交付前说明复核项，不自动发布。"
     ))
     for tool in (workflow.produce_talking_head, media.get_media_batch_context, workflow.assemble_series_episode,
-                 media.review_export, *screen.TOOLS):
+                 media.review_export, *screen.TOOLS, *ai_video.TOOLS):
         server.add_tool(tool)
     server.add_tool(status.get_production_capabilities, name="get_jianying_capabilities")
     server.add_tool(desktop.export_episode_mp4, name="export_jianying_mp4")
@@ -133,7 +135,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     if command in {"-h", "--help", "help"}:
         print("jianying-ai-mcp [tools [工具名] | call 工具名 [--args JSON | --args-file 文件] | serve-http [--port 端口]]\n"
-              "tools 和 call 可传 --url 连接本地 HTTP 服务。无子命令时启动 MCP stdio。serve-production 仅暴露口播生产与复核工具。\n"
+              "tools 和 call 可传 --url 连接本地 HTTP 服务。无子命令时启动 MCP stdio。serve-production 提供口播、录屏、AI 视频拼接与复核工具。\n"
               "口播剪辑用 produce 实拍目录 原题 [--delivery trial|draft|mp4]，默认建稿，按目录继承素材许可。\n"
               "本机口播素材许可用 episode-sources {show,allow,forget}，allow 可加 --pin-from。\n"
               "安装与验收命令有 setup [--whole-presenter] [--screen-ocr]、doctor、self-test、openfilm-status、install-openfilm 和 compile-episode。")
