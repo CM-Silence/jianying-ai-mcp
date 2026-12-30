@@ -41,13 +41,13 @@ def sequence():
             plan(8, "claim", tag="pair"), plan(9, "evidence"), plan(10, "step", "detail_portrait")]
 
 
-def direct(plans=None, *, modules=None, recent=(), **options):
+def direct(plans=None, *, modules=None, recent=(), rotate=False, **options):
     plans = sequence() if plans is None else plans
     audit = {"modules": modules or dict(picture="camera", motion="speaker"),
              "timeline": [{} for p in plans],
              "illustrations": [deepcopy(s) for p in plans for s in p["illustrations"]]}
     job = SimpleNamespace(title="产品演示", subject="新品", required_terms={}, overrides=Overrides(**options))
-    select_motion(job, {"speaker_edit": plans}, audit, recent)
+    select_motion(job, {"speaker_edit": plans}, audit, recent, rotate=rotate)
     return plans, audit
 
 
@@ -96,6 +96,26 @@ class DirectorTests(unittest.TestCase):
                 self.assertFalse(any(a == b for a, b in zip(ids, ids[1:])), ids)
         for bank, ids in seen.items():
             self.assertEqual(ids, set(BANKS[bank]), bank)
+
+    def test_whole_arrangement_retry_keeps_the_same_seats_and_reduces_repeats(self):
+        def repeats(history, info):
+            keys = info["modules"]["motion_ids"]
+            return [sum(k in old["motion_ids"][bank] for bank in keys for k in keys[bank]) for old in history]
+
+        history = []
+        improved = 0
+        for variant in range(20):
+            base, initial = direct(recent=history, motion_variant=variant)
+            plans, result = direct(recent=history, motion_variant=variant, rotate=True)
+            self.assertEqual((plans, result), direct(recent=history, motion_variant=variant, rotate=True))
+            self.assertEqual(initial["modules"]["motion_style"], result["modules"]["motion_style"])
+            self.assertEqual([(s.name, s.start) for s, _ in validate_plan(plans)],
+                             [(s.name, s.start) for s, _ in validate_plan(base)])
+            before, after = repeats(history, initial), repeats(history, result)
+            self.assertLessEqual(after, before)
+            improved += int(after < before)
+            history = [result["scene_history"], *history[:2]]
+        self.assertGreater(improved, 0)
 
     def test_no_visual_action_on_same_topic_splice_screens_or_protected_proof(self):
         for flag in (dict(continuous_source=True), dict(join="continue"), dict(topic=0),

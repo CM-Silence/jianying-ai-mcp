@@ -1,10 +1,12 @@
 """One recurring-show entry point over plan_script → execute_script. Never exports or updates a draft."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import replace
 import json
 from pathlib import Path
+import sqlite3
 from time import perf_counter
 
 from .asset_batch import _write_batch_transcript, load_batch_catalog
@@ -22,6 +24,7 @@ from .series_finish import clean_handles, finish, isolated_ordinal
 from .series_intake import apply_readings, expand_candidate, spoken_terms
 from .series_recipes import VERSION, IllustrationCatalog, Intake, SeriesFacts, SeriesJob, rank_recipes, repeat_cost
 from .series_scene_review import compact, report_scenes, scene_state, source_report
+from .series_variation import begin_rotation, variation_key
 from .storyboard import _normalise
 from .video_script import execute_script, plan_script
 
@@ -396,7 +399,7 @@ def _options(settings, job, clips, options, recent, folder):
 
 
 def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: bool,
-              pending: list[dict] | None) -> dict:
+              pending: list[dict] | None, stack: ExitStack) -> dict:
     try:
         job = Intake.model_validate(_read(absolute_file(intake_path, "本期进料")))
         _safe_name(job.episode)
@@ -416,6 +419,7 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
         if standalone:
             settings = replace(settings, use_transcript_pool=False)
         clips = read_clips(settings, resolved, form)
+        key = variation_key(job, clips, form.content_type, policy)
         resolved, original_inputs, prep_notes = isolated_ordinal(settings, resolved, form, clips, folder)
         if original_inputs:
             clips = read_clips(settings, resolved, form)
@@ -470,7 +474,18 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                 and job.overrides.illustration_policy == "story" and not job.overrides.motion
                 and job.overrides.pace != "adaptive"):
             fallback = deepcopy((spec, audit))
-        scene_notes = finish(settings, resolved, spec, audit, folder, recent=recent, library=library)
+        rotation = None
+        if key and audit["modules"].get("motion") == "speaker":
+            try:
+                rotation = begin_rotation(stack, settings.work_root, key, dry_run)
+            except (OSError, ValueError, sqlite3.Error):
+                audit["notes"].append("本期动效轮换记录不可用，按默认顺序选配，可能与前版重复")
+            if rotation:
+                overrides = resolved.overrides.model_copy(update={"motion_variant": rotation.variant})
+                resolved = resolved.model_copy(update={"overrides": overrides})
+                expanded = expanded.model_copy(update={"overrides": overrides})
+        scene_notes = finish(settings, resolved, spec, audit, folder, recent=recent, library=library,
+                             motion_recent=rotation.recent if rotation else None)
         if fallback and not audit.get("illustrations"):
             spec, audit = fallback
             audit["notes"].extend(scene_notes)
@@ -479,6 +494,9 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
             finish(settings, resolved.model_copy(update={"illustrations": []}), spec, audit, folder, recent=recent)
         if job.overrides.motion_pins and not audit.get("motion_direction"):
             raise NeedsReview("素材降级后没有可承载指定动效的镜头，请复核或取消指定")
+        if rotation and (direction := audit.get("motion_direction")):
+            direction.update(lookback=len(rotation.recent),
+                             reason="按叙事用途、风格和读时筛选，同等适合时避开本片相邻动作和同素材最近三版")
         if scene_history := audit.pop("scene_history", None):
             pick["signature"].update(scene_history)
         plan = plan_script(settings, job.title, spec, check_library=False, open_login_if_needed=False)
@@ -507,6 +525,11 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
                 "script_path": str(path), "script_table_path": plan["script_table_path"],
                 "script_hash": _digest(path), "inputs": {p: _digest(Path(p)) for p in sorted(_sources(spec))}}
         result = _run(settings, folder, lock, dry_run)
+        if rotation and result["success"] and not dry_run:
+            try:
+                rotation.record(lock.get("motion_state", {}))
+            except sqlite3.Error:
+                result["rotation_notice"] = "草稿已创建，轮换记录未写入，下次选配可能重复"
         if pending is not None and dry_run and result["success"]:
             pending.append({k: lock[k] for k in ("series", "episode", "signature")})
         return result
@@ -521,7 +544,8 @@ def _assemble(settings: Settings, intake_path: str, form: SeriesFacts, dry_run: 
 def assemble(settings: Settings, intake_path: str, form: SeriesFacts, *, dry_run: bool = True,
              pending: list[dict] | None = None) -> dict:
     start = perf_counter()
-    result = _assemble(settings, intake_path, form, dry_run, pending)
+    with ExitStack() as stack:
+        result = _assemble(settings, intake_path, form, dry_run, pending, stack)
     return {**result, "assembly_s": round(perf_counter() - start, 3)}
 
 

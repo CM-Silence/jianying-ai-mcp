@@ -144,7 +144,7 @@ def produce(settings: Settings, sources: list[str], episode_title: str, *,
     response.update({k: result[k] for k in ("success", "status", "recipe", "version", "assembly_s",
                     "source_report", "modules", "notes", "draft_path", "lock_path", "receipt_path", "caption_count",
                     "script_table_path", "timeline_path", "export_args", "export_args_path", "next_action",
-                    "review_notice", "reason", "alternatives") if k in result})
+                    "review_notice", "rotation_notice", "reason", "alternatives") if k in result})
     checks = result.get("checks", {})
     response.update({key: checks[key] for key in ("scene_review", "decision_windows") if key in checks})
     if checks.get("listen"):

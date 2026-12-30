@@ -219,6 +219,7 @@ async def produce_talking_head(
     明确要求整片仅用自有素材、禁联网时才传 provided_only。用户单次允许用剪映库可传 workflow。
     不自行选分镜、音效或写脚本。本机转写后沿用栏目装配，只有可核对的完整候选才继续，缺候选交回事实表。
     trial 仅试编译，draft 新建可编辑草稿，mp4 另用后台引擎导出并在本机复核。均不覆盖、不发布。
+    用户要换一版时再用原参数新建，自动避开同工作区同选段近期用过的兼容动效。试编译不占轮次。原样复刻保留 lock_path。
     看 source_report 的素材范围、library_selections 实际采用和降级原因。按 candidate_facts、listen 和 review_path 复核。
     按 source_report.motion 查看实际动效。music_check 和 action_check 核对成片配乐与动作声。
     review_summary.completed 中已完成的检查不必重跑。附上 review_player_path 本机审片页，按 review_flags 和 listen_ms 复听。

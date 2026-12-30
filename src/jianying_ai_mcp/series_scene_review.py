@@ -161,6 +161,9 @@ def source_report(lock: dict, report: dict, ok: bool) -> dict:
         result["motion"] = {"style": motion["style"],
                             "placed": [s["bank"]+"."+s["id"] for s in motion["placed"]],
                             "omitted": len(motion["omitted"])}
+        direction = lock.get("motion_direction", {})
+        if "lookback" in direction:
+            result["motion"].update(variant=direction["variant"], lookback=direction["lookback"])
     if lock.get("music_mix"):
         result["music_mix"] = lock["music_mix"]
     selected = []

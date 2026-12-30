@@ -167,6 +167,48 @@ class ColdStart(TestCase):
         self.assertEqual(lock["recipe"], "choice_first")
         self.assertEqual(lock["intake"]["batch_rights"], "local_edit")
 
+    def test_new_cuts_rotate_after_readback_but_keep_facts_and_skip_missing_inserts(self):
+        # The fixture has only a speaker. One choice label is appropriate here.
+        def cut(*, trial=False, success=True, placed=True):
+            def compile_draft(settings, folder, lock, dry_run):
+                direction = lock["motion_direction"]
+                lock["motion_state"] = {"style": direction["style"],
+                                        "placed": direction["selections"] if placed else []}
+                return {"success": success, "lock": lock}
+
+            with (patch("jianying_ai_mcp.series_assembly.parse_media_info", return_value={"media_info": INFO}),
+                  patch("jianying_ai_mcp.series._recent", side_effect=AssertionError),
+                  patch("jianying_ai_mcp.series._run", side_effect=compile_draft)):
+                result = assemble(self.settings, self.result["intake_path"], self.form, dry_run=trial)
+            self.assertEqual(result["success"], success, result)
+            return result["lock"]
+
+        first = cut(trial=True)
+        self.assertFalse((self.settings.work_root / "production/motion_variants").exists())
+        self.assertEqual(first["motion_direction"], cut()["motion_direction"])
+        second = cut(trial=True)
+        self.assertEqual(second["motion_direction"], cut(success=False)["motion_direction"])
+        self.assertEqual(second["motion_direction"], cut(placed=False)["motion_direction"])
+        self.assertEqual(second["motion_direction"], cut()["motion_direction"])
+        self.assertNotEqual(first["modules"]["motion_ids"], second["modules"]["motion_ids"])
+        self.assertEqual(first["form"], second["form"])
+        self.assertEqual(first["timeline"], second["timeline"])
+        self.assertEqual(second["recent"], [])
+        self.assertEqual(second["intake"]["overrides"]["motion_variant"], 1)
+        self.assertEqual(second["modules"]["motion_ids"]["design"], [])
+        self.assertEqual(second["modules"]["motion_ids"]["transition"], [])
+        self.assertEqual(len(second["modules"]["motion_ids"]["accent"]), 1)
+
+        # Explicit zero must pin the original selection, without consuming version 2.
+        intake = Path(self.result["intake_path"])
+        original = intake.read_bytes()
+        intake.write_text(json.dumps({**json.loads(original), "overrides": {"motion_variant": 0}}), encoding="utf8")
+        pinned = cut()
+        self.assertEqual(pinned["modules"], first["modules"])
+        self.assertNotIn("lookback", pinned["motion_direction"])
+        intake.write_bytes(original)
+        self.assertEqual(cut()["motion_direction"]["variant"], 2)
+
     def test_options_come_from_spoken_question_not_a_new_title(self):
         job = _resolve_batch(self.settings, self.job, self.out)
         with patch("jianying_ai_mcp.series_assembly.parse_media_info", return_value={"media_info": INFO}):

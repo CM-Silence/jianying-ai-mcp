@@ -348,6 +348,42 @@ def _pick(style, seat, used, pin, recent, seed):
     return None
 
 
+def _rotate_arrangement(style, used, recent, seed):
+    """An early choice can force a repeat at a later cut. Compare whole sets
+    on exactly the same seats and style, before generating any media.
+    """
+    def cost(items):
+        reuse = adjacent = 0
+        repeats = [0] * len(recent[:3])
+        ordered = sorted(items, key=lambda item: item[0].start)
+        for bank, catalogue in BANKS.items():
+            keys = [key for seat, key in ordered if seat.bank == bank]
+            families = [catalogue[key]["family"] for key in keys]
+            reuse += len(keys) - len(set(keys))
+            adjacent += sum(a == b for a, b in zip(families, families[1:]))
+            for i, old in enumerate(recent[:3]):
+                repeats[i] += sum(k in old["motion_ids"].get(bank, ()) for k in keys)
+        return reuse, adjacent, repeats
+
+    best = used
+    reuse, adjacent, repeats = cost(best)
+    for offset in range(1, 9):
+        if not any(repeats):
+            break
+        trial, tie = [], _unit(seed, offset)
+        for seat, _ in used:
+            key = _pick(style, seat, trial, None, recent, tie)
+            if key is None:
+                break
+            trial.append((seat, key))
+        else:
+            new_reuse, new_adjacent, new_repeats = cost(trial)
+            if new_reuse <= reuse and new_adjacent <= adjacent and new_repeats < repeats:
+                best = trial
+                reuse, adjacent, repeats = new_reuse, new_adjacent, new_repeats
+    return best
+
+
 def _entry(seat, key):
     meta = BANKS[seat.bank][key]
     a, b = seat.bounds(key)
@@ -357,7 +393,7 @@ def _entry(seat, key):
                if seat.bank != "design" else {})}
 
 
-def select_motion(job, spec, audit, recent=()):
+def select_motion(job, spec, audit, recent=(), *, rotate=False):
     """Editor overrides are preferences for a compatible cut, never additional scenes."""
     plans = spec.get("speaker_edit") or []
     ov, modules = job.overrides, audit["modules"]
@@ -394,13 +430,16 @@ def select_motion(job, spec, audit, recent=()):
                 raise ProductionError("指定的附加动作没有可兼容的主分镜")
             skipped.append({"seat": seat.name, "at": seat.start, "reason": "保留主动作、稳定读时或相邻去重"})
             continue
+        used.append((seat, key))
+    if not used:
+        return
+    if rotate and recent and not ov.motion_pins:
+        used = _rotate_arrangement(style, used, recent, seed)
+    for seat, key in used:
         for owner in seat.owners:
             owner[seat.field] = key
             if seat.field == "bridge":
                 owner["bridge_role"] = seat.role
-        used.append((seat, key))
-    if not used:
-        return
     plans[0]["motion_style"] = style
     used = validate_plan(plans)
     entries = sorted((_entry(*pair) for pair in used), key=lambda e: e["frames"][0])

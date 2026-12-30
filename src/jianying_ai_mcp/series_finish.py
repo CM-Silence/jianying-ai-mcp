@@ -608,7 +608,8 @@ def _direct(job: Intake, row: dict, cues: list[dict]) -> dict:
             "options": options, "stress": sorted(set(stress)), "hits": sorted(set(hits)), "tags": tags}
 
 
-def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=(), library=None) -> list[str]:
+def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Path, *, recent=(), library=None,
+           motion_recent=None) -> list[str]:
     """Finish the winning order and return the illustration decisions for an optional fallback."""
     timeline = audit["timeline"]
     beats = spec["beats"]
@@ -707,7 +708,8 @@ def finish(settings: Settings, job: Intake, spec: dict, audit: dict, folder: Pat
             labelled = mark_steps(directions, total, timeline)
             audit["modules"]["step_display"] = "item" if labelled else "caption"
         from .scene_director import select_motion
-        select_motion(job, spec, audit, recent)
+        select_motion(job, spec, audit, recent if motion_recent is None else motion_recent,
+                      rotate=motion_recent is not None)
         set_actions(job, spec, audit, folder, inputs, library=library)
     elif job.illustrations:
         audit["notes"].append("非主讲动效配方保留原分镜，不添加示意镜头")
