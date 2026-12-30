@@ -1,9 +1,13 @@
 ---
 name: jianying-ai-editor
-description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚本、制作并验收可编辑剪映草稿。用于口播访谈、录屏教程、产品短片和参考模板。
+description: 使用剪映 AI MCP 分析本地素材、拼接 AI 视频片段、写带时码的视听脚本、制作并验收可编辑剪映草稿。用于口播访谈、录屏教程、产品短片和参考模板。
 ---
 
 # 剪映 AI 剪辑
+
+## 拼接已生成的 AI 视频
+
+用户提供现成片段要求拼接时，调用 `produce_ai_video(clips=[本机视频绝对路径])`。保持用户的播放顺序和重复片段，保留原声，不走口播、录屏或配音流程。默认直切。需要时只为指定接缝传 `transitions=[{"after":2,"name":"叠化","duration_s":0.4}]`，表示第二段接第三段。支持叠化或闪黑，0.1 到 1 秒。要 MP4 加 `delivery="mp4"`，指定输出目录用 `workspace`。报告草稿和成片路径。有转场时提醒保留返回的 `transition_dir` 和原片。
 
 ## 从一份软件演示或恐怖游戏实录开始
 
@@ -25,7 +29,9 @@ description: 使用剪映 AI MCP 分析本地素材、写带时码的视听脚�
 
 ## 从实拍制作口播
 
-收到明确的口播制作委托，优先调 `produce_talking_head(sources=[实拍目录], episode_title=用户原题)`。要成片加 `delivery="mp4"`，只试编译用 `delivery="trial"`。指定实拍目录、以实拍为主或只有实拍可提供时，省略 `source_scope` 和 `include_jianying`，继承本机目录许可。未登记默认只用自有素材。明确限制整片只能用自有素材、禁联网时才传 `provided_only`。单次授权剪映库可传 `workflow`。按 `source_report` 说明实际补镜、配乐、动作声和降级。按 `review_path` 和 `listen` 复核成片。生产 Agent 不改许可，不写脚本，不设计镜头。已出片就不要重复建稿或导出。
+收到明确的口播制作委托，优先调 `produce_talking_head(sources=[实拍目录], episode_title=用户原题)`。要成片加 `delivery="mp4"`，只试编译用 `delivery="trial"`。指定实拍目录、以实拍为主或只有实拍可提供时，省略 `source_scope` 和 `include_jianying`，继承本机目录许可。未登记默认只用自有素材。明确限制整片只能用自有素材、禁联网时才传 `provided_only`。单次授权剪映库可传 `workflow`。按 `source_report` 说明实际补镜、配乐、动作声和降级。按 `review_path` 和 `listen` 复核成片。生产 Agent 不改许可，不写脚本，不设计镜头。
+
+每次委托默认只交一版。用户想看另一版时，用原参数再次建稿，工具会轮换同组选段可用的分镜、转场和题签。试编译不占轮次。照原版复刻用 `lock_path` 和完整服务的 `replay_series_episode`。
 
 一键成片后先读 `review_summary.completed`。对同一文件，已完成的 `review_export`、`verify_audio_dialogue` 无需重跑。核对 `source_report.motion` 的实际采用和撤下数量、`music_check`、`action_check` 和 `review_flags`。交付时附上 `review_player_path` 本机审片页。有 `listen_ms` 时按该窗口复听。保留近音异文供编辑判断。没有匹配的素材就接受原画降级，勿另写脚本补特效。生成 MP4 后仍需人工签收。
 

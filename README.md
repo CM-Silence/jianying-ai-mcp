@@ -1,6 +1,8 @@
 # 剪映 AI 编辑 MCP + Skill · v1.0.0
 
-在 Windows x64 上，让 Agent 从本机素材生成可编辑的剪映草稿。支持离线转写、批量口播、软件教程、恐怖游戏介绍、分镜、字幕、混音和 MP4 导出。
+在 Windows x64 上，让 Agent 从本机素材生成可编辑的剪映草稿。支持 AI 视频片段拼接、离线转写、批量口播、软件教程、恐怖游戏介绍、分镜、字幕、混音和 MP4 导出。
+
+**拼接已生成的 AI 视频**　调用 [`produce_ai_video`](#拼接已生成的-ai-视频)，按播放顺序传 `clips` 即可。默认直切、保留原声。只在需要的接缝加叠化或闪黑。
 
 **现有录屏直接开工**　先读[录屏工作流](docs/screen_workflow.md)。软件用 `software`，恐怖游戏用 `horror`。调用 `inspect_screen_recording`，有定稿就传本期的 `script_lines`，先看逐句候选与原片。再用事实表调用 `produce_screen_video`，先 `plan` 后 `preview`。两个工具传同一个 `workspace`，例如 `E:/剪辑/本期`。已有真人口播继续用 `produce_talking_head`，保留原声。
 
@@ -50,7 +52,7 @@ if ($LASTEXITCODE -ne 0) { throw '安装失败，请查看上方日志' }
 
 ### 2. 接入当前客户端
 
-先选一个服务。默认使用完整服务 `mcp-stdio.json`。只做口播或录屏装配可用 `mcp-production.json`，它保留 9 个工具，包括制作、补事实、导出和复核。两者使用同一个服务名 `jianying-ai`，只注册一次。
+先选一个服务。默认使用完整服务 `mcp-stdio.json`。只做口播、录屏或 AI 片段拼接可用 `mcp-production.json`，它保留 10 个工具，包括制作、补事实、导出和复核。两者使用同一个服务名 `jianying-ai`，只注册一次。
 
 在安装仓库根目录执行下面的命令，读取本机生成的配置。自定义了 `JIANYING_RUNTIME_HOME` 时沿用该路径。
 
@@ -124,6 +126,25 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 
 [制作流程与维护入口](docs/editing_workflow.md)记录各项行为对应的参数、实现和回归方法。[剪辑与设计提示词](src/jianying_ai_mcp/workflow_guides/prompts.md)含可直接复用的分镜、取材、设计和审片模板。
 
+### 拼接已生成的 AI 视频
+
+两个服务都支持 `produce_ai_video`。只需 `{"clips":["E:/镜头/01.mp4","E:/镜头/02.mp4"]}` 就能新建剪映草稿。按列表顺序保留每段完整画面和原声，可以重复使用同一个文件。画布跟随第一段。无需转写、生成旁白或选择口播配方。
+
+比如第一段接第二段直切，第二段接第三段叠化，指定输出到 E 盘并导出 MP4。
+
+```json
+{
+  "clips": ["E:/镜头/01.mp4", "E:/镜头/02.mp4", "E:/镜头/03.mp4"],
+  "transitions": [{"after": 2, "name": "叠化", "duration_s": 0.4}],
+  "workspace": "E:/剪辑/本期",
+  "delivery": "mp4"
+}
+```
+
+- `after` 从 1 开始。一个接缝只能指定一次。可用 `叠化` 或 `闪黑`，默认 0.4 秒，范围 0.1 到 1 秒，且不能超过相邻两段中较短的一段。
+- 不传 `workspace` 使用已配置的草稿库。传入本机绝对路径时，草稿放在 `drafts`，导出和转场素材放在 `work`。默认自动起名，也可以传 `name`。同名稿不会被覆盖。
+- 交付时查看 `draft_path` 和 `mp4_path`。后台导出不可用时，按 `manual_export_required` 从草稿手动导出。转场在独立的无声视频轨上，移除后恢复直切。继续编辑需要保留原片和返回的 `transition_dir`。改变接缝或替换原片时要重新生成相应的转场。
+
 ## 安装与第一次交付
 
 **只有原片和题目时**，可以直接把下面这条发给全新会话，替换目录和题目即可。
@@ -135,6 +156,8 @@ Jianying AI MCP 让 Codex、VS Code、OpenCode 等 MCP 客户端根据本地素�
 ```json
 {"sources":["D:/拍摄/本期"],"episode_title":"通勤买车还是租车","delivery":"mp4"}
 ```
+
+**想看另一版**，在同一工作区用原参数再建一稿。工具会在适合当前讲述的分镜、转场和题签中轮换，优先避开同组选段最近三版的搭配。试编译不占轮次。**想照原版复刻**，保留 `lock_path`，用完整服务的 `replay_series_episode`。[轮换与复刻规则](docs/series_motion.md#保持多样性与复刻)
 
 如果客户端只支持终端或内置工具超时较短，可在仓库根目录执行等价命令。二者只运行一次。
 
@@ -285,6 +308,7 @@ $jy = '.\runtime\python\Scripts\jianying-ai-mcp.exe'
 | `get_video_workflow` | 按剪辑场景或环节读取操作指南。 |
 | `get_jianying_capabilities` | 查看已配置的后端和当前可用能力。 |
 | `produce_talking_head` | 实拍目录和原题直接装配口播，可选试编译、建稿或导出并复核。 |
+| `produce_ai_video` | 依次拼接已经生成的本地视频，可指定接缝叠化或闪黑，默认保留原声并新建草稿。 |
 | `assemble_series_episode` | 根据本地进料与事实表选配单期口播，默认试编译。 |
 | `assemble_series_batch` | 按期序批量装配，缺关键证据的期次单独交复核。 |
 | `replay_series_episode` | 校验锁定脚本和素材，按原剪序复刻独立草稿。 |
